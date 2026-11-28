@@ -473,6 +473,32 @@ class P9PilotTest(unittest.TestCase):
         self.assertEqual("UNAVAILABLE",
                          unavailable["network_blocked"]["status"])
 
+    def test_p9_runtime_bundle_is_immutable_and_manifested(self):
+        with tempfile.TemporaryDirectory() as root:
+            source = os.path.join(root, "source")
+            target = os.path.join(root, "runtime")
+            os.makedirs(source)
+            for name in ("pilot.py", "wrapper.py", "test_skip.py"):
+                with open(os.path.join(source, name), "w",
+                          encoding="utf-8") as handle:
+                    handle.write("x = 1\n")
+            manifest = p9w.prepare_p9_runtime(source, target)
+            self.assertIn("pilot.py", manifest)
+            self.assertIn("wrapper.py", manifest)
+            self.assertNotIn("test_skip.py", manifest)
+            self.assertEqual(0o444, os.stat(
+                os.path.join(target, "pilot.py")).st_mode & 0o777)
+            self.assertEqual(0o555, os.stat(target).st_mode & 0o777)
+            self.assertTrue(os.path.isfile(
+                os.path.join(target, "p9-runtime-manifest.json")))
+            self.assertEqual(64, len(manifest["pilot.py"]))
+
+    def test_exit_code_distinguishes_pass_blocked_fail(self):
+        self.assertEqual(0, p9w.exit_code_for_summary({"overall": "PASS"}))
+        self.assertEqual(2, p9w.exit_code_for_summary(
+            {"overall": "BLOCKED"}))
+        self.assertEqual(1, p9w.exit_code_for_summary({"overall": "FAIL"}))
+
     def test_signer_helper_protocol_has_no_private_key_in_output(self):
         trust_store = os.path.join(self.root, "trust-store.json")
         svc.write_trust_store(trust_store, self.signer.allowlist)

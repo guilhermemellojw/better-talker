@@ -171,11 +171,13 @@ class SignerPort(Protocol):
 class SubprocessSigner:
     """Chama um helper externo; não lê chave nem aceita caminho de chave."""
 
-    def __init__(self, command: Sequence[str], *, timeout: float = 30.0) -> None:
+    def __init__(self, command: Sequence[str], *, timeout: float = 30.0,
+                 extra_env: Optional[Mapping[str, str]] = None) -> None:
         if not command:
             raise ValueError("signer helper vazio")
         self.command = list(command)
         self.timeout = float(timeout)
+        self.extra_env = dict(extra_env or {})
 
     def _call(self, request: Mapping[str, Any]) -> Mapping[str, Any]:
         try:
@@ -190,6 +192,7 @@ class SubprocessSigner:
                     "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                     "LANG": "C",
                     "LC_ALL": "C",
+                    **self.extra_env,
                 },
             )
         except (OSError, subprocess.SubprocessError) as exc:

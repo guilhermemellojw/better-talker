@@ -53,13 +53,50 @@ def _setpriv_prefix(uid: int, gid: int) -> list[str]:
             "--clear-groups", "--no-new-privs"]
 
 
+def prepare_p9_runtime(source: str, target: str) -> dict[str, str]:
+    """Copia módulos P9 para bundle imutável e devolve manifesto SHA-256."""
+    source = os.path.abspath(source)
+    target = os.path.abspath(target)
+    if os.path.lexists(target):
+        raise RuntimeError("p9 runtime já existe")
+    os.makedirs(target, mode=0o700)
+    names = sorted(
+        name for name in os.listdir(source)
+        if name.endswith(".py") and not name.startswith("test_")
+    )
+    manifest: dict[str, str] = {}
+    for name in names:
+        path = os.path.join(source, name)
+        info = os.lstat(path)
+        if (os.path.islink(path) or not os.path.isfile(path)
+                or info.st_nlink != 1):
+            raise RuntimeError("módulo P9 inválido: " + name)
+        with open(path, "rb") as handle:
+            payload = handle.read()
+        destination = os.path.join(target, name)
+        with open(destination, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(destination, 0o444)
+        manifest[name] = __import__("hashlib").sha256(payload).hexdigest()
+    manifest_path = os.path.join(target, "p9-runtime-manifest.json")
+    common.write_json(manifest_path, {
+        "schema": "BT-COORD-P9-RUNTIME-V1",
+        "files": manifest,
+        "source": "<path>",
+    }, mode=0o444)
+    os.chmod(target, 0o555)
+    return manifest
+
+
 def role_command(role: str, *, socket_path: str,
-                 service_id: str) -> list[str]:
+                 service_id: str, wrapper_path: Optional[str] = None) -> list[str]:
     if role not in ROLES:
         raise ValueError("papel inválido")
     uid, gid = ROLES[role]
     return _setpriv_prefix(uid, gid) + [
-        sys.executable, os.path.abspath(__file__),
+        sys.executable, os.path.abspath(wrapper_path or __file__),
         "--role", "service-client",
         "--socket", socket_path,
         "--service-uid", str(SERVICE_UID),
@@ -164,10 +201,13 @@ def identity_probe_main(args: argparse.Namespace) -> int:
 
 class RoleClient:
     def __init__(self, role: str, *, socket_path: str, service_id: str,
+                 wrapper_path: Optional[str] = None, run_id: str = "",
                  timeout: float = 30.0) -> None:
         self.role = role
+        self.run_id = run_id
         self.command = role_command(
-            role, socket_path=socket_path, service_id=service_id)
+            role, socket_path=socket_path, service_id=service_id,
+            wrapper_path=wrapper_path)
         self.timeout = timeout
         self.observations: dict[str, int] = {
             "http_events": 0, "llm_imports": 0, "open_code_imports": 0}
@@ -181,7 +221,8 @@ class RoleClient:
             capture_output=True, timeout=self.timeout, check=False,
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                  "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C",
-                 "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1"})
+                 "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1",
+                 "COORD_P9_RUN_ID": self.run_id})
         if result.returncode not in {0, 1}:
             raise RuntimeError("role client falhou")
         try:
@@ -199,9 +240,11 @@ class RoleClient:
 
 class Probe:
     def __init__(self, uid: int, gid: int, paths: Sequence[str],
+                 wrapper_path: Optional[str] = None, run_id: str = "",
                  timeout: float = 30.0) -> None:
+        self.run_id = run_id
         self.command = _setpriv_prefix(uid, gid) + [
-            sys.executable, os.path.abspath(__file__),
+            sys.executable, os.path.abspath(wrapper_path or __file__),
             "--role", "identity-probe",
             "--path", *paths,
         ]
@@ -212,7 +255,7 @@ class Probe:
             self.command, capture_output=True, text=True, timeout=self.timeout,
             check=False, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                              "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C",
-                             "LC_ALL": "C"})
+                             "LC_ALL": "C", "COORD_P9_RUN_ID": self.run_id})
         if result.returncode != 0:
             raise RuntimeError("probe de identidade falhou")
         value = json.loads(result.stdout)
@@ -289,6 +332,8 @@ class P9Wrapper:
         self.trust_store_signer = os.path.join(self.signer_dir, "trust-store.json")
         self.signer_passwd = os.path.join(self.signer_dir, "passwd")
         self.signer_group = os.path.join(self.signer_dir, "group")
+        self.p9_runtime = os.path.join(self.work_root, "p9-runtime")
+        self.p9_runtime_manifest: dict[str, str] = {}
         os.makedirs(self.output, mode=0o755, exist_ok=True)
         os.makedirs(self.work_root, mode=0o711, exist_ok=True)
         os.chmod(self.work_root, 0o711)
@@ -340,6 +385,8 @@ class P9Wrapper:
         harness.prepare_runtime_bundle()
         if not harness.verify_runtime_bundle():
             raise RuntimeError("runtime bundle inválido")
+        self.p9_runtime_manifest = prepare_p9_runtime(
+            os.path.dirname(PILOT), self.p9_runtime)
         os.makedirs(self.signer_dir, mode=0o700, exist_ok=True)
         os.chmod(self.signer_dir, 0o700)
         if os.geteuid() == 0:
@@ -379,11 +426,16 @@ class P9Wrapper:
         for role in ("executor", "observer", "coordinator", "maintainer"):
             self.role_clients[role] = RoleClient(
                 role, socket_path=layout.plan.socket_path,
-                service_id=common.service_id())
+                service_id=common.service_id(),
+                wrapper_path=os.path.join(
+                    self.p9_runtime, "coord_ops_p9_wrapper.py"),
+                run_id=self.run_id)
 
     def _signer_command(self) -> list[str]:
         command = _setpriv_prefix(SIGNER_UID, SERVICE_GID) + [
-            sys.executable, PILOT, "--mode", "synthetic",
+            sys.executable, os.path.join(
+                self.p9_runtime, "coord_ops_p9_pilot.py"),
+            "--mode", "synthetic",
             "--role", "signer-helper", "--key-dir", self.signer_dir,
             "--trust-store", self.trust_store_signer,
         ]
@@ -406,7 +458,11 @@ class P9Wrapper:
         probes = {}
         for role, (uid, gid) in ROLES.items():
             try:
-                probes[role] = Probe(uid, gid, paths).run()
+                probes[role] = Probe(
+                    uid, gid, paths,
+                    wrapper_path=os.path.join(
+                        self.p9_runtime, "coord_ops_p9_wrapper.py"),
+                    run_id=self.run_id).run()
             except Exception as exc:  # noqa: BLE001
                 probes[role] = {"error": type(exc).__name__}
         network = _network_probe()
@@ -498,7 +554,9 @@ class P9Wrapper:
         self._prepare()
         driver = p9.PilotDriver(
             role_clients=self.role_clients,
-            signer=p9.SubprocessSigner(self._signer_command()),
+            signer=p9.SubprocessSigner(
+                self._signer_command(),
+                extra_env={"COORD_P9_RUN_ID": self.run_id}),
             work_dir=os.path.join(self.work_root, "p9-work"),
             artifacts_dir=os.path.join(self.work_root, "artifacts"),
             source_head=self.source_head,
@@ -584,18 +642,32 @@ class P9Wrapper:
                               "uid": SERVICE_UID, "gid": SERVICE_GID,
                               "signer_uid": SIGNER_UID,
                               "executor_uid": EXECUTOR_UID,
+                              "run_id": self.run_id,
+                              "p9_runtime_manifest_sha256": __import__(
+                                  "hashlib").sha256(common.canonical_json(
+                                      self.p9_runtime_manifest).encode(
+                                          "utf-8")).hexdigest(),
                               "measured": True}
         sanitized = common.sanitize_value(
             summary, (self.work_root, self.repo, self.output))
         common.write_json(
             os.path.join(self.output, "p9-wrapper-summary.json"), sanitized,
-            mode=0o600)
+            mode=0o644)
         self.driver = driver
         return sanitized
 
     def cleanup(self) -> None:
         if self.harness is not None:
             self.harness.cleanup()
+
+
+def exit_code_for_summary(summary: Mapping[str, Any]) -> int:
+    overall = summary.get("overall")
+    if overall == "PASS":
+        return 0
+    if overall == "BLOCKED":
+        return 2
+    return 1
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -642,7 +714,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         summary = wrapper.execute()
         print(common.canonical_json(summary), flush=True)
-        return 0 if summary.get("overall") in {"PASS", "BLOCKED"} else 1
+        return exit_code_for_summary(summary)
     finally:
         wrapper.cleanup()
 
