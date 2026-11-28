@@ -75,6 +75,7 @@ import com.bettertalker.app.data.copilot.DeliveryProvenance
 import com.bettertalker.app.data.copilot.RewriteHandoff
 import com.bettertalker.app.data.copilot.provenanceForMessage
 import com.bettertalker.app.data.copilot.cancelledPayload
+import com.bettertalker.app.data.copilot.isCancelledTurn
 import com.bettertalker.app.data.copilot.QUICK_ACTIONS
 import com.bettertalker.app.data.copilot.buildTurnContext
 import com.bettertalker.app.data.copilot.applyStructurePartMessage
@@ -1592,15 +1593,23 @@ class CopilotViewModel(
      * Sem vínculo vigente (restart, troca de nota/seção), falha fechada: o
      * texto permanece no registro, mas não é copiado nem reinserido.
      */
+    /** P10.2 — vínculo utilizável: cancelada nunca é conteúdo final. */
+    private fun eligibleBound(messageId: String, text: String): DeliveryProvenance? {
+        val payload = messagePayloads[messageId] ?: return null
+        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
+            ?: return null
+        if (!bound.usableForFinalUse(payload)) return null
+        if (payload["text"].orEmpty() != text) return null
+        return bound.takeIf { it.authorizesMessage(noteId, text, turnScope ?: _chatScope.value) }
+    }
+
     fun eligibleTextForUse(
         messageId: String,
         text: String,
         fromMe: Boolean = false,
     ): String {
         if (fromMe) return text
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return ""
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return ""
+        val bound = eligibleBound(messageId, text) ?: return ""
         val decision = ContentEligibilityGate.forHistory(
             text, bound.corpus, bound.questionRefs,
         )
@@ -1609,11 +1618,23 @@ class CopilotViewModel(
 
     /** P3/P4 — rota real de inserção usa `forTopicInsert`, não `forHistory`. */
     fun insertEligibleTextIntoScope(messageId: String, text: String) {
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return
+        val bound = eligibleBound(messageId, text) ?: return
         val decision = ContentEligibilityGate.forTopicInsert(
             text, bound.corpus, bound.questionRefs,
+        )
+        if (decision.allowed && decision.text.isNotBlank()) {
+            insertTextIntoScope(decision.text)
+        }
+    }
+
+    /** P10.2 — recorte da última resposta: mantém o vínculo, mas não exige
+     * hash do texto integral (o recorte é, por definição, um subconjunto). */
+    fun insertEligibleSnippetIntoScope(messageId: String, snippet: String) {
+        val payload = messagePayloads[messageId] ?: return
+        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId) ?: return
+        if (!bound.usableForFinalUse(payload)) return
+        val decision = ContentEligibilityGate.forTopicInsert(
+            snippet, bound.corpus, bound.questionRefs,
         )
         if (decision.allowed && decision.text.isNotBlank()) {
             insertTextIntoScope(decision.text)
@@ -1634,9 +1655,7 @@ class CopilotViewModel(
         fromMe: Boolean = false,
     ): String {
         if (fromMe) return text
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return ""
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return ""
+        val bound = eligibleBound(messageId, text) ?: return ""
         val decision = ContentEligibilityGate.forResponseCopy(
             text, bound.corpus, bound.questionRefs,
         )
@@ -1645,9 +1664,7 @@ class CopilotViewModel(
 
     /** BETA-TRUST/P2 — cópia de card usa a entrada específica da rota. */
     fun eligibleCardCopyText(messageId: String, text: String): String {
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return ""
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return ""
+        val bound = eligibleBound(messageId, text) ?: return ""
         val decision = ContentEligibilityGate.forCardCopy(text, bound.corpus, bound.questionRefs)
         return if (decision.allowed) decision.text else ""
     }
@@ -1660,7 +1677,9 @@ class CopilotViewModel(
      */
     suspend fun deliveryProvenanceFor(messageId: String): DeliveryProvenance? {
         val entity = db.chatDao().get(messageId) ?: return null
-        return DeliveryProvenance.fromPayload(ChatCodec.unescMap(entity.payload))
+        val map = ChatCodec.unescMap(entity.payload)
+        if (map.isCancelledTurn()) return null
+        return DeliveryProvenance.fromPayload(map)
             ?.takeIf { it.messageId == messageId }
     }
 
@@ -2118,13 +2137,18 @@ class CopilotViewModel(
     private var activeQuestionRefs: List<String> = emptyList()
     /** P2: cache hidratado do payload persistido; nunca autoridade própria. */
     private val deliveryProvenance = mutableMapOf<String, DeliveryProvenance>()
+    /** P10.2 — espelho do payload persistido para detectar cancelamento legado. */
+    private val messagePayloads = mutableMapOf<String, Map<String, String>>()
 
     /** Fonte de verdade é o payload; o mapa só evita I/O nos call sites de UI. */
     private fun hydrateDeliveryProvenance(entities: List<com.bettertalker.app.data.db.ChatEntity>) {
         val ids = entities.map { it.id }.toSet()
         deliveryProvenance.clear()
+        messagePayloads.clear()
         entities.forEach { entity ->
-            DeliveryProvenance.fromPayload(ChatCodec.unescMap(entity.payload))
+            val map = ChatCodec.unescMap(entity.payload)
+            messagePayloads[entity.id] = map
+            DeliveryProvenance.fromPayload(map)
                 ?.takeIf { it.messageId == entity.id && it.noteId == noteId }
                 ?.let { deliveryProvenance[entity.id] = it }
         }
@@ -3506,6 +3530,7 @@ class CopilotViewModel(
                 scopeMismatch ||
                 !source.binds(sourceBody) ||
                 source.targetKey != sourceTargetKey ||
+                messagePayloads[source.messageId]?.isCancelledTurn() == true ||
                 !sourceEligible
             if (invalidSource) {
                 postText(
@@ -4468,7 +4493,10 @@ class CopilotViewModel(
             _runState.value = ChatRunState.Sending
             try {
                 val target = db.chatDao().all(nid)
-                    .firstOrNull { it.id == messageId && !it.fromMe && it.kind == "text" }
+                    .firstOrNull {
+                        it.id == messageId && !it.fromMe && it.kind == "text" &&
+                            !ChatCodec.unescMap(it.payload).isCancelledTurn()
+                    }
                     ?: return@launch
                 // C1: o orçamento do "Continuar" olha para o que FALTA da meta,
                 // não para o tamanho da resposta anterior. A meta é persistida
@@ -4855,13 +4883,8 @@ class CopilotViewModel(
         val messageId = newId("msg")
         // P1-B: trecho rejeitado continua visível como parcial seguro, mas
         // nunca vira conteúdo copiável/inserível após o cancelamento.
-        val partialDecision = if (looksLikeOutlineJson(turn.partialText)) {
-            null
-        } else {
-            ContentEligibilityGate.forCancelledPartial(
-                turn.partialText, activeDeliveryCorpus, activeQuestionRefs,
-            )
-        }
+        // P10.2 — TODA parcial cancelada é inelegível, mesmo quando o gate
+        // a considera fundamentada. A decisão não depende só de novas gravações.
         val provenance = DeliveryProvenance.newForMessage(
             messageId = messageId,
             turnId = safeTurn.turnId,
@@ -4872,9 +4895,10 @@ class CopilotViewModel(
             questionRefs = activeQuestionRefs,
             content = safeTurn.partialText,
             boundAt = System.currentTimeMillis(),
-            rejected = partialDecision?.allowed == false,
+            rejected = true,
         )
         payload.putAll(provenance.toPayload())
+        messagePayloads[messageId] = payload
         deliveryProvenance[messageId] = provenance
         db.chatDao().put(
             ChatEntity(
@@ -5010,6 +5034,7 @@ class CopilotViewModel(
         // cache hidratado do banco (copiar/inserir usa o payload após restart).
         if (storedProvenance != null) {
             withOrigin.putAll(storedProvenance.toPayload())
+            messagePayloads[messageId] = withOrigin
             deliveryProvenance[messageId] = storedProvenance
         }
         // Card-first: se a resposta tem <texto-do-card>, o alvo capturado na
@@ -8959,16 +8984,20 @@ class CopilotViewModel(
         val snippet = parseInsertSnippet(text)
         if (snippet != null) {
             val last = lastCopilotText()
-            if (last.isBlank()) {
+            if (last.cancelled) {
+                postText("A última resposta foi cancelada; gere o texto novamente.")
+                return true
+            }
+            if (last.text.isBlank()) {
                 postText("Não há uma resposta minha recente para inserir. Gere o texto e tente de novo.")
                 return true
             }
-            val cut = extractSnippet(last, snippet)
+            val cut = extractSnippet(last.text, snippet)
             if (cut.isNullOrBlank()) {
                 postText("Não encontrei ${snippetLabel(snippet)} na última resposta.")
                 return true
             }
-            insertTextIntoScope(cut)
+            insertEligibleSnippetIntoScope(last.messageId, cut)
             postText(insertConfirmation(currentTopicName()) + " ✔")
             return true
         }
@@ -8976,29 +9005,39 @@ class CopilotViewModel(
             return false
         }
         val last = lastCopilotText()
-        if (last.isBlank()) {
+        if (last.cancelled) {
+            postText("A última resposta foi cancelada; gere o texto novamente.")
+            return true
+        }
+        if (last.text.isBlank()) {
             postText("Não há uma resposta minha recente para inserir. Gere o texto e tente de novo.")
             return true
         }
-        insertTextIntoScope(last)
+        insertEligibleTextIntoScope(last.messageId, last.text)
         val topic = currentTopicName()
         postText(insertConfirmation(topic) + " ✔")
         return true
     }
 
-    /** Última resposta de texto do Copilot no fio da nota ("" se não houver). */
-    private suspend fun lastCopilotText(): String {
-        val nid = noteId ?: return ""
-        return db.chatDao().all(nid)
+    private data class LastCopilot(
+        val messageId: String = "",
+        val text: String = "",
+        val cancelled: Boolean = false,
+    )
+
+    /** Última resposta de texto do Copilot; cancelada nunca é candidata. */
+    private suspend fun lastCopilotText(): LastCopilot {
+        val nid = noteId ?: return LastCopilot()
+        val entity = db.chatDao().all(nid)
             .asReversed()
             .firstOrNull { !it.fromMe && it.kind == "text" }
-            ?.let { entity ->
-                eligibleTextForUse(
-                    entity.id, ChatCodec.unescMap(entity.payload)["text"].orEmpty(),
-                )
-            }
-            ?.trim()
-            .orEmpty()
+            ?: return LastCopilot()
+        val payload = ChatCodec.unescMap(entity.payload)
+        if (payload.isCancelledTurn()) return LastCopilot(entity.id, "", true)
+        return LastCopilot(
+            messageId = entity.id,
+            text = eligibleTextForUse(entity.id, payload["text"].orEmpty()).trim(),
+        )
     }
 
     /** Título do tópico em foco (null = conversa sem alvo). */
