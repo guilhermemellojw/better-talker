@@ -142,7 +142,8 @@ jobs:
               r"-----BEGIN (?:OPENSSH )?PRIVATE KEY-----.*?"
               r"-----END (?:OPENSSH )?PRIVATE KEY-----", re.S)
           os.makedirs(out, exist_ok=True)
-          for name in ("p9-wrapper-summary.json", "p9-plan.json", "p9-execute.log"):
+          for name in ("p9-wrapper-summary.json", "p9-driver-summary.json",
+                       "p9-cleanup.json", "p9-plan.json", "p9-execute.log"):
               source = os.path.join(out, name)
               if not os.path.isfile(source):
                   continue

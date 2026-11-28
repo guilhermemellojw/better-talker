@@ -460,38 +460,35 @@ class P9PilotTest(unittest.TestCase):
             "socket": {"is_socket": True},
             "key": {"executor_denied": True, "signer_readable": True},
             "network": {"observed": True, "status": "OBSERVED"},
-            "traffic": {"http_events": 0, "llm_imports": 0,
-                        "open_code_imports": 0},
+            "traffic": {"audit_available": True, "http_events": 0,
+                        "imports": []},
             "signer_uid": 65528, "executor_uid": 65534,
         })
-        for name in ("real_transport", "http_posts", "llm_calls",
-                     "open_code_calls", "signer_separate",
+        for name in ("real_transport", "http_posts", "signer_separate",
                      "private_key_accessed", "socket_real"):
             self.assertEqual("OBSERVED", props[name]["status"])
+        for name in ("llm_calls", "open_code_calls"):
+            self.assertEqual("UNAVAILABLE", props[name]["status"])
         unavailable = p9w.P9Wrapper._properties({})
         self.assertEqual("FAIL", unavailable["real_transport"]["status"])
         self.assertEqual("UNAVAILABLE",
                          unavailable["network_blocked"]["status"])
 
-    def test_p9_runtime_bundle_is_immutable_and_manifested(self):
-        with tempfile.TemporaryDirectory() as root:
-            source = os.path.join(root, "source")
-            target = os.path.join(root, "runtime")
-            os.makedirs(source)
-            for name in ("pilot.py", "wrapper.py", "test_skip.py"):
-                with open(os.path.join(source, name), "w",
-                          encoding="utf-8") as handle:
-                    handle.write("x = 1\n")
-            manifest = p9w.prepare_p9_runtime(source, target)
-            self.assertIn("pilot.py", manifest)
-            self.assertIn("wrapper.py", manifest)
-            self.assertNotIn("test_skip.py", manifest)
-            self.assertEqual(0o444, os.stat(
-                os.path.join(target, "pilot.py")).st_mode & 0o777)
-            self.assertEqual(0o555, os.stat(target).st_mode & 0o777)
-            self.assertTrue(os.path.isfile(
-                os.path.join(target, "p9-runtime-manifest.json")))
-            self.assertEqual(64, len(manifest["pilot.py"]))
+    def test_runtime_bundle_includes_new_p9_modules(self):
+        import coord_trust_crossuid_harness as harness_module
+
+        required = {
+            "coord_trust_crossuid_harness.py",
+            "coord_ops_p9_pilot.py",
+            "coord_ops_p9_wrapper.py",
+            "coord_p14b.py",
+            "coord_p14_adapter.py",
+            "coord_pilot.py",
+            "coord_pilot_cli.py",
+            "coord_model_policy.py",
+            "coord_checkpoint.py",
+        }
+        self.assertTrue(required <= set(harness_module.RUNTIME_FILES))
 
     def test_exit_code_distinguishes_pass_blocked_fail(self):
         self.assertEqual(0, p9w.exit_code_for_summary({"overall": "PASS"}))

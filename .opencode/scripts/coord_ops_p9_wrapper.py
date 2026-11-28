@@ -53,43 +53,6 @@ def _setpriv_prefix(uid: int, gid: int) -> list[str]:
             "--clear-groups", "--no-new-privs"]
 
 
-def prepare_p9_runtime(source: str, target: str) -> dict[str, str]:
-    """Copia módulos P9 para bundle imutável e devolve manifesto SHA-256."""
-    source = os.path.abspath(source)
-    target = os.path.abspath(target)
-    if os.path.lexists(target):
-        raise RuntimeError("p9 runtime já existe")
-    os.makedirs(target, mode=0o700)
-    names = sorted(
-        name for name in os.listdir(source)
-        if name.endswith(".py") and not name.startswith("test_")
-    )
-    manifest: dict[str, str] = {}
-    for name in names:
-        path = os.path.join(source, name)
-        info = os.lstat(path)
-        if (os.path.islink(path) or not os.path.isfile(path)
-                or info.st_nlink != 1):
-            raise RuntimeError("módulo P9 inválido: " + name)
-        with open(path, "rb") as handle:
-            payload = handle.read()
-        destination = os.path.join(target, name)
-        with open(destination, "wb") as handle:
-            handle.write(payload)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.chmod(destination, 0o444)
-        manifest[name] = __import__("hashlib").sha256(payload).hexdigest()
-    manifest_path = os.path.join(target, "p9-runtime-manifest.json")
-    common.write_json(manifest_path, {
-        "schema": "BT-COORD-P9-RUNTIME-V1",
-        "files": manifest,
-        "source": "<path>",
-    }, mode=0o444)
-    os.chmod(target, 0o555)
-    return manifest
-
-
 def role_command(role: str, *, socket_path: str,
                  service_id: str, wrapper_path: Optional[str] = None) -> list[str]:
     if role not in ROLES:
@@ -125,9 +88,14 @@ def _status_values() -> dict[str, Any]:
     return values
 
 
-def _audit_observations() -> dict[str, int]:
-    counts = {"http_events": 0, "llm_imports": 0, "open_code_imports": 0}
-    if not hasattr(sys, "addaudithook"):
+def _audit_observations() -> dict[str, Any]:
+    counts: dict[str, Any] = {
+        "audit_available": hasattr(sys, "addaudithook"),
+        "http_events": 0,
+        "imports": [],
+    }
+    if not counts["audit_available"]:
+        counts["http_events"] = None
         return counts
 
     def hook(event: str, args: tuple[Any, ...]) -> None:
@@ -139,10 +107,10 @@ def _audit_observations() -> dict[str, int]:
                 counts["http_events"] += 1
         elif event == "import" and args:
             name = str(args[0])
-            if name.startswith(("openai", "anthropic", "litellm")):
-                counts["llm_imports"] += 1
-            if name.startswith(("coord_pilot", "opencode")):
-                counts["open_code_imports"] += 1
+            if name.startswith(("openai", "anthropic", "litellm",
+                                "coord_pilot", "opencode")):
+                if name not in counts["imports"]:
+                    counts["imports"].append(name)
 
     sys.addaudithook(hook)
     return counts
@@ -202,15 +170,18 @@ def identity_probe_main(args: argparse.Namespace) -> int:
 class RoleClient:
     def __init__(self, role: str, *, socket_path: str, service_id: str,
                  wrapper_path: Optional[str] = None, run_id: str = "",
+                 runtime_dir: Optional[str] = None,
                  timeout: float = 30.0) -> None:
         self.role = role
         self.run_id = run_id
+        self.runtime_dir = runtime_dir or ""
         self.command = role_command(
             role, socket_path=socket_path, service_id=service_id,
             wrapper_path=wrapper_path)
         self.timeout = timeout
-        self.observations: dict[str, int] = {
-            "http_events": 0, "llm_imports": 0, "open_code_imports": 0}
+        self.http_events: Optional[int] = 0
+        self.audit_available = True
+        self.imports: list[str] = []
 
     def request(self, action: str, payload: Mapping[str, Any], *,
                 request_id: Optional[str] = None) -> dict[str, Any]:
@@ -222,7 +193,8 @@ class RoleClient:
             env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                  "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C",
                  "LC_ALL": "C", "PYTHONDONTWRITEBYTECODE": "1",
-                 "COORD_P9_RUN_ID": self.run_id})
+                 "COORD_P9_RUN_ID": self.run_id,
+                 "PYTHONPATH": self.runtime_dir})
         if result.returncode not in {0, 1}:
             raise RuntimeError("role client falhou")
         try:
@@ -230,8 +202,15 @@ class RoleClient:
         except ValueError as exc:
             raise RuntimeError("role client devolveu JSON inválido") from exc
         observations = value.get("observations") or {}
-        for key in self.observations:
-            self.observations[key] += int(observations.get(key, 0))
+        if observations.get("audit_available") is not True:
+            self.audit_available = False
+            self.http_events = None
+        elif self.http_events is not None:
+            count = observations.get("http_events")
+            self.http_events += int(count) if isinstance(count, int) else 0
+            for name in observations.get("imports") or ():
+                if name not in self.imports:
+                    self.imports.append(str(name))
         response = value.get("response")
         if not isinstance(response, Mapping):
             raise RuntimeError("role client sem resposta")
@@ -241,8 +220,10 @@ class RoleClient:
 class Probe:
     def __init__(self, uid: int, gid: int, paths: Sequence[str],
                  wrapper_path: Optional[str] = None, run_id: str = "",
+                 runtime_dir: Optional[str] = None,
                  timeout: float = 30.0) -> None:
         self.run_id = run_id
+        self.runtime_dir = runtime_dir or ""
         self.command = _setpriv_prefix(uid, gid) + [
             sys.executable, os.path.abspath(wrapper_path or __file__),
             "--role", "identity-probe",
@@ -255,7 +236,8 @@ class Probe:
             self.command, capture_output=True, text=True, timeout=self.timeout,
             check=False, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
                              "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C",
-                             "LC_ALL": "C", "COORD_P9_RUN_ID": self.run_id})
+                             "LC_ALL": "C", "COORD_P9_RUN_ID": self.run_id,
+                             "PYTHONPATH": self.runtime_dir})
         if result.returncode != 0:
             raise RuntimeError("probe de identidade falhou")
         value = json.loads(result.stdout)
@@ -281,9 +263,15 @@ def _network_probe() -> dict[str, Any]:
     except (OSError, subprocess.SubprocessError):
         return {"status": "UNAVAILABLE", "observed": None}
     output = (result.stdout + result.stderr).strip()
-    observed = result.returncode != 0 or output.startswith("BLOCKED:")
-    return {"status": "OBSERVED" if observed else "FAIL",
-            "observed": observed, "detail": output[-200:]}
+    if "CONNECTED" in output:
+        return {"status": "FAIL", "observed": False,
+                "detail": output[-200:]}
+    if not output.startswith("BLOCKED:"):
+        return {"status": "UNAVAILABLE", "observed": None,
+                "detail": output[-200:] or
+                "unshare/python não comprovou bloqueio"}
+    return {"status": "OBSERVED", "observed": True,
+            "detail": output[-200:]}
 
 
 @dataclass
@@ -308,8 +296,7 @@ class WrapperPlan:
             "roles": {name: {"uid": uid, "gid": gid}
                       for name, (uid, gid) in self.roles.items()},
             "signer_uid": self.signer_uid,
-            "limites": {"real_transport": False, "http_posts": 0,
-                        "llm_calls": 0, "open_code_calls": 0},
+            "declared": {"real_transport": False},
             "notice": "PLANO; nenhum processo de serviço foi iniciado",
         }
 
@@ -332,7 +319,7 @@ class P9Wrapper:
         self.trust_store_signer = os.path.join(self.signer_dir, "trust-store.json")
         self.signer_passwd = os.path.join(self.signer_dir, "passwd")
         self.signer_group = os.path.join(self.signer_dir, "group")
-        self.p9_runtime = os.path.join(self.work_root, "p9-runtime")
+        self.p9_runtime: Optional[str] = None
         self.p9_runtime_manifest: dict[str, str] = {}
         os.makedirs(self.output, mode=0o755, exist_ok=True)
         os.makedirs(self.work_root, mode=0o711, exist_ok=True)
@@ -385,8 +372,8 @@ class P9Wrapper:
         harness.prepare_runtime_bundle()
         if not harness.verify_runtime_bundle():
             raise RuntimeError("runtime bundle inválido")
-        self.p9_runtime_manifest = prepare_p9_runtime(
-            os.path.dirname(PILOT), self.p9_runtime)
+        self.p9_runtime = harness.runtime_dir
+        self.p9_runtime_manifest = dict(harness.runtime_manifest)
         os.makedirs(self.signer_dir, mode=0o700, exist_ok=True)
         os.chmod(self.signer_dir, 0o700)
         if os.geteuid() == 0:
@@ -429,7 +416,7 @@ class P9Wrapper:
                 service_id=common.service_id(),
                 wrapper_path=os.path.join(
                     self.p9_runtime, "coord_ops_p9_wrapper.py"),
-                run_id=self.run_id)
+                run_id=self.run_id, runtime_dir=self.p9_runtime)
 
     def _signer_command(self) -> list[str]:
         command = _setpriv_prefix(SIGNER_UID, SERVICE_GID) + [
@@ -447,7 +434,7 @@ class P9Wrapper:
         return [h.UNSHARE, "-m", "--propagation", "private",
                 "--", "/bin/sh", "-c", inner]
 
-    def _measure(self) -> dict[str, Any]:
+    def _measure(self, *, include_status: bool = True) -> dict[str, Any]:
         assert self.harness is not None and self.layout is not None
         plan = self.layout.plan
         service_status = self.harness.proc_status(self.harness.service.proc.pid)
@@ -462,26 +449,39 @@ class P9Wrapper:
                     uid, gid, paths,
                     wrapper_path=os.path.join(
                         self.p9_runtime, "coord_ops_p9_wrapper.py"),
-                    run_id=self.run_id).run()
+                    run_id=self.run_id,
+                    runtime_dir=self.p9_runtime).run()
             except Exception as exc:  # noqa: BLE001
                 probes[role] = {"error": type(exc).__name__}
         network = _network_probe()
-        status = self.role_clients["executor"].request(
-            "status", {"mission_id": "MISS-P9-SYNTH-H3001"},
-            request_id="p9-measure-status")
+        if include_status:
+            status = self.role_clients["executor"].request(
+                "status", {"mission_id": "MISS-P9-SYNTH-H3001"},
+                request_id="p9-measure-status")
+        else:
+            status = {"ok": None, "result": {}}
         status_result = status.get("result") if isinstance(
             status.get("result"), Mapping) else {}
-        http_events = sum(client.observations["http_events"]
-                          for client in self.role_clients.values())
-        llm_imports = sum(client.observations["llm_imports"]
-                          for client in self.role_clients.values())
-        open_code_imports = sum(client.observations["open_code_imports"]
-                                for client in self.role_clients.values())
+        audit_available = all(client.audit_available
+                              for client in self.role_clients.values())
+        http_events = (sum(client.http_events or 0
+                           for client in self.role_clients.values())
+                       if audit_available else None)
+        imports = sorted({
+            name for client in self.role_clients.values()
+            for name in client.imports})
         executor_paths = probes.get("executor", {}).get("paths", {})
         signer_paths = probes.get("signer", {}).get("paths", {})
         key_path = os.path.join(self.signer_dir, ".p14b-synthetic-key")
         key_denied = executor_paths.get(key_path) == "PermissionError"
         key_readable = signer_paths.get(key_path) == "readable"
+        files = {
+            "state_dir": os.path.isdir(plan.state_dir),
+            "trust_store": os.path.isfile(plan.trust_store_path),
+            "registry": os.path.isfile(plan.registry_path),
+            "anchor": os.path.isfile(plan.anchor_path),
+            "signer_key": os.path.isfile(key_path),
+        }
         return {
             "service": service_status,
             "probes": probes,
@@ -494,13 +494,14 @@ class P9Wrapper:
             "status": {"ok": bool(status.get("ok")),
                        "real_transport": status_result.get("real_transport"),
                        "quarantined": status_result.get("quarantined")},
-            "traffic": {"http_events": http_events,
-                        "llm_imports": llm_imports,
-                        "open_code_imports": open_code_imports},
+            "traffic": {"audit_available": audit_available,
+                        "http_events": http_events,
+                        "imports": imports},
             "key": {"executor_denied": key_denied,
                     "signer_readable": key_readable},
-            "signer_uid": SIGNER_UID,
-            "executor_uid": EXECUTOR_UID,
+            "files": files,
+            "signer_uid": probes.get("signer", {}).get("uid"),
+            "executor_uid": probes.get("executor", {}).get("uid"),
         }
 
     @staticmethod
@@ -519,25 +520,37 @@ class P9Wrapper:
                 False, status.get("real_transport"),
                 "OBSERVED" if status.get("real_transport") is False else "FAIL",
                 {"service_status": status}),
-            "http_posts": item(
-                0, traffic.get("http_events"),
-                "OBSERVED" if traffic.get("http_events") == 0 else "FAIL",
-                {"audit": traffic}),
+            "http_posts": (
+                item(0, traffic.get("http_events"),
+                     "OBSERVED" if traffic.get("http_events") == 0 else "FAIL",
+                     {"audit": traffic})
+                if traffic.get("audit_available") is True
+                and isinstance(traffic.get("http_events"), int)
+                else item(0, None, "UNAVAILABLE", {"audit": traffic})),
             "llm_calls": item(
-                0, traffic.get("llm_imports"),
-                "OBSERVED" if traffic.get("llm_imports") == 0 else "FAIL",
-                {"audit": traffic}),
+                0, None, "UNAVAILABLE",
+                {"reason": "imports não são chamadas; sem auditoria de LLM",
+                 "imports": traffic.get("imports", [])}),
             "open_code_calls": item(
-                0, traffic.get("open_code_imports"),
-                "OBSERVED" if traffic.get("open_code_imports") == 0 else "FAIL",
-                {"audit": traffic}),
-            "signer_separate": item(
-                True,
-                measured.get("signer_uid") != measured.get("executor_uid"),
-                ("OBSERVED" if measured.get("signer_uid")
-                 != measured.get("executor_uid") else "FAIL"),
-                {"signer_uid": measured.get("signer_uid"),
-                 "executor_uid": measured.get("executor_uid")}),
+                0, None, "UNAVAILABLE",
+                {"reason": "imports não são chamadas; sem auditoria OpenCode",
+                 "imports": traffic.get("imports", [])}),
+            "signer_separate": (
+                item(True, measured.get("signer_uid")
+                     != measured.get("executor_uid"), "OBSERVED",
+                     {"signer_uid": measured.get("signer_uid"),
+                      "executor_uid": measured.get("executor_uid")})
+                if isinstance(measured.get("signer_uid"), int)
+                and isinstance(measured.get("executor_uid"), int)
+                and measured.get("signer_uid") != measured.get("executor_uid")
+                else item(True, None, "UNAVAILABLE",
+                          {"signer_uid": measured.get("signer_uid"),
+                           "executor_uid": measured.get("executor_uid")})
+                if measured.get("signer_uid") is None
+                or measured.get("executor_uid") is None
+                else item(True, False, "FAIL",
+                          {"signer_uid": measured.get("signer_uid"),
+                           "executor_uid": measured.get("executor_uid")})),
             "private_key_accessed": item(
                 False, not key.get("executor_denied"),
                 "OBSERVED" if key.get("executor_denied") and key.get(
@@ -552,11 +565,13 @@ class P9Wrapper:
 
     def execute(self) -> dict[str, Any]:
         self._prepare()
+        start_measured = self._measure(include_status=False)
         driver = p9.PilotDriver(
             role_clients=self.role_clients,
             signer=p9.SubprocessSigner(
                 self._signer_command(),
-                extra_env={"COORD_P9_RUN_ID": self.run_id}),
+                extra_env={"COORD_P9_RUN_ID": self.run_id,
+                           "PYTHONPATH": self.p9_runtime}),
             work_dir=os.path.join(self.work_root, "p9-work"),
             artifacts_dir=os.path.join(self.work_root, "artifacts"),
             source_head=self.source_head,
@@ -570,48 +585,89 @@ class P9Wrapper:
             scenario="all")
         driver.run_positive(roles=False, client_roles=True,
                             tag_prefix="H3")
-        measured = self._measure()
-        properties = self._properties(measured)
-        driver.measurements = {
-            name: {"observed": value.get("observed"),
-                   "status": value.get("status"),
-                   "evidence": value.get("evidence")}
-            for name, value in properties.items()}
-        driver.measurements["mode_synthetic"] = {
-            "observed": True, "status": "OBSERVED",
-            "evidence": {"wrapper": "synthetic-only"}}
         summary = driver.run(
             ("H3b", "H4", "H5", "H6", "H7", "H8", "H9", "H10"))
+        end_measured = self._measure(include_status=True)
+        start_traffic = start_measured.get("traffic") or {}
+        end_traffic = end_measured.get("traffic") or {}
+        combined_traffic = {
+            "audit_available": (start_traffic.get("audit_available") is True
+                                and end_traffic.get("audit_available") is True),
+            "http_events": ((start_traffic.get("http_events") or 0)
+                            + (end_traffic.get("http_events") or 0)
+                            if start_traffic.get("http_events") is not None
+                            and end_traffic.get("http_events") is not None
+                            else None),
+            "imports": sorted(set(start_traffic.get("imports") or ())
+                              | set(end_traffic.get("imports") or ())),
+        }
+        measured = dict(end_measured)
+        measured["traffic"] = combined_traffic
+        properties = self._properties(measured)
         summary["properties"] = properties
         summary["measurements"] = {
             "service": measured.get("service"),
             "probes": measured.get("probes"),
             "socket": measured.get("socket"),
             "network": measured.get("network"),
+            "traffic_start": start_traffic,
+            "traffic_end": end_traffic,
             "traffic": measured.get("traffic"),
             "key": measured.get("key"),
         }
         probes = measured.get("probes") or {}
         key = measured.get("key") or {}
         matrix = summary.setdefault("matrix", {})
-        h0 = all(probes.get(role, {}).get("uid") == uid
-                 for role, (uid, _gid) in ROLES.items() if role != "signer")
-        h0 = h0 and measured.get("service", {}).get("uid") == SERVICE_UID
-        h0 = h0 and measured.get("network", {}).get("observed") is True
+        def zero_caps(value: Any) -> bool:
+            return str(value).lower() in {"0", "0" * 16}
+        service = measured.get("service") or {}
+        h0 = (
+            service.get("uid") == SERVICE_UID
+            and service.get("gid") == SERVICE_GID
+            and zero_caps(service.get("cap_eff"))
+            and str(service.get("no_new_privs")) == "1"
+            and measured.get("network", {}).get("observed") is True
+            and all(value is True for value in
+                    (measured.get("files") or {}).values())
+        )
+        for role, (uid, gid) in ROLES.items():
+            probe = probes.get(role) or {}
+            h0 = h0 and probe.get("uid") == uid and probe.get("gid") == gid
+            h0 = h0 and zero_caps(probe.get("cap_eff"))
+            h0 = h0 and str(probe.get("no_new_privs")) == "1"
         matrix["H0"] = {"gate": "H0",
                         "status": "PASS" if h0 else "BLOCKED",
-                        "detail": "UIDs/serviço/rede medidos" if h0
-                        else "isolamento incompleto",
-                        "code": None, "evidence": {}}
-        h2 = all(
-            probes.get(role, {}).get("paths", {}).get(
-                self.layout.plan.state_dir) == "PermissionError"
-            for role in ("executor", "observer", "coordinator", "maintainer"))
+                        "detail": "UID/GID/caps/no_new_privs/rede/arquivos medidos"
+                        if h0 else "isolamento incompleto",
+                        "code": None,
+                        "evidence": {"files": measured.get("files"),
+                                     "service": service,
+                                     "network": measured.get("network")}}
+        state_path = self.layout.plan.state_dir
+        trust_path = self.layout.plan.trust_store_path
+        registry_path = self.layout.plan.registry_path
+        anchor_path = self.layout.plan.anchor_dir
+        key_path = os.path.join(self.signer_dir, ".p14b-synthetic-key")
+        denied_ok = True
+        for role in ("executor", "observer", "coordinator", "maintainer"):
+            paths = (probes.get(role) or {}).get("paths") or {}
+            denied_ok = denied_ok and all(
+                paths.get(path) == "PermissionError"
+                for path in (state_path, trust_path, registry_path,
+                             anchor_path, key_path))
+        socket = measured.get("socket") or {}
+        socket_ok = (socket.get("is_socket") is True
+                     and socket.get("mode") == "0o660"
+                     and socket.get("uid") == SERVICE_UID
+                     and socket.get("gid") == SERVICE_GID)
+        h2 = denied_ok and socket_ok and key.get("executor_denied") is True
         matrix["H2"] = {"gate": "H2",
-                        "status": "PASS" if h2 and key.get("executor_denied")
-                        else "BLOCKED",
-                        "detail": "state/chave negados" if h2 else "acesso divergente",
-                        "code": None, "evidence": {}}
+                        "status": "PASS" if h2 else "BLOCKED",
+                        "detail": "state/trust/registry/anchor/chave negados; socket 0660"
+                        if h2 else "acesso ou socket divergente",
+                        "code": None,
+                        "evidence": {"socket": socket,
+                                     "key": key}}
         h1 = (measured.get("status", {}).get("ok") is True
               and measured.get("socket", {}).get("is_socket") is True)
         matrix["H1"] = {"gate": "H1",
@@ -619,6 +675,19 @@ class P9Wrapper:
                         "detail": "status/socket observados" if h1
                         else "health/socket indisponível",
                         "code": None, "evidence": {}}
+        h14_ok = (properties.get("real_transport", {}).get("observed") is False
+                  and properties.get("real_transport", {}).get("status")
+                  == "OBSERVED"
+                  and properties.get("network_blocked", {}).get("observed")
+                  is True)
+        matrix["H14"] = {"gate": "H14",
+                         "status": "PASS" if h14_ok else "BLOCKED",
+                         "detail": "modo synthetic/real transport medidos"
+                         if h14_ok else "modo/transporte não medidos",
+                         "code": None,
+                         "evidence": {"real_transport": properties.get(
+                             "real_transport"), "network": properties.get(
+                                 "network_blocked")}}
         matrix["H11"] = {"gate": "H11", "status": "BLOCKED",
                          "detail": "rollback/quarentena exige execução dedicada",
                          "code": None, "evidence": {}}
@@ -637,11 +706,17 @@ class P9Wrapper:
             else "PASS" if all(item.get("status") == "PASS"
                                for item in matrix.values())
             else "BLOCKED")
+        service_observed = measured.get("service") or {}
         summary["wrapper"] = {"schema": WRAPPER_SCHEMA,
                               "mode": "synthetic",
-                              "uid": SERVICE_UID, "gid": SERVICE_GID,
-                              "signer_uid": SIGNER_UID,
-                              "executor_uid": EXECUTOR_UID,
+                              "uid": service_observed.get("uid"),
+                              "gid": service_observed.get("gid"),
+                              "signer_uid": measured.get("signer_uid"),
+                              "executor_uid": measured.get("executor_uid"),
+                              "declared": {"service_uid": SERVICE_UID,
+                                           "service_gid": SERVICE_GID,
+                                           "signer_uid": SIGNER_UID,
+                                           "executor_uid": EXECUTOR_UID},
                               "run_id": self.run_id,
                               "p9_runtime_manifest_sha256": __import__(
                                   "hashlib").sha256(common.canonical_json(
@@ -653,12 +728,30 @@ class P9Wrapper:
         common.write_json(
             os.path.join(self.output, "p9-wrapper-summary.json"), sanitized,
             mode=0o644)
+        source_summary = os.path.join(
+            self.work_root, "artifacts", "summary.json")
+        if os.path.isfile(source_summary):
+            common.write_json(
+                os.path.join(self.output, "p9-driver-summary.json"),
+                common.read_json(source_summary), mode=0o644)
         self.driver = driver
         return sanitized
 
-    def cleanup(self) -> None:
+    def cleanup(self) -> dict[str, Any]:
+        socket_path = self.layout.plan.socket_path if self.layout else ""
         if self.harness is not None:
             self.harness.cleanup()
+        evidence = {
+            "work_root_removed": not os.path.exists(self.work_root),
+            "socket_removed": bool(socket_path) and not os.path.exists(socket_path),
+            "artifacts_preserved": all(os.path.isfile(os.path.join(
+                self.output, name)) for name in (
+                    "p9-wrapper-summary.json", "p9-driver-summary.json")),
+            "external_vm_destroyed": False,
+        }
+        common.write_json(
+            os.path.join(self.output, "p9-cleanup.json"), evidence, mode=0o644)
+        return evidence
 
 
 def exit_code_for_summary(summary: Mapping[str, Any]) -> int:
