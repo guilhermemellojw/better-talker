@@ -4,8 +4,8 @@
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `de3f8f48179aaf501304bc8a7b3ad6490ed095ca`
-- Checks da `main` consultada: **Pendente**
-- PRs encontrados na janela de consulta: **88** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-28.
+- Checks da `main` consultada: **Verde (com ignorados)**
+- PRs encontrados na janela de consulta: **89** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-28.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -16,7 +16,7 @@
 | Mentor | 0 | 22 | 0 |
 | Referências e UX | 0 | 12 | 0 |
 | TRUST | 0 | 14 | 0 |
-| Beta e infraestrutura | 4 | 11 | 0 |
+| Beta e infraestrutura | 5 | 11 | 0 |
 | Documentação | 2 | 9 | 0 |
 | Outros | 3 | 11 | 0 |
 
@@ -24,6 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
+| [#92 — BETA-TESTABILITY/P10.1 — instrumentação sobre release (Draft)](https://github.com/guilhermemellojw/better-talker/pull/92) | Beta e infraestrutura | `d993e49bf596` | Pendente |
 | [#91 — test(physical): P9.1 — ProviderSource, AI-09 e CAS (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/91) | Beta e infraestrutura | `eb05a74655bc` | Verde (com ignorados) |
 | [#90 — BETA-TESTABILITY/P10 — provider injection para testes instrumentados (Draft)](https://github.com/guilhermemellojw/better-talker/pull/90) | Beta e infraestrutura | `a016cdfd4387` | Verde (com ignorados) |
 | [#89 — test(physical): instrumentação P9 — Room, CAS e ViewModel (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/89) | Beta e infraestrutura | `42bd9726a228` | Verde |
@@ -74,11 +75,11 @@
 ## Métricas operacionais observáveis
 
 - Janela efetiva da coleta: 2026-11-16 a 2026-11-28 (até 300 PRs, ordenados por `updated_at`).
-- PRs abertos: **9**; desses, Drafts: **9**.
+- PRs abertos: **10**; desses, Drafts: **10**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=79.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
-- Mediana de idade dos PRs abertos: 1.0 dias (referência fixa: 2026-11-28).
-- Estados de check dos PRs abertos: Verde=6, Verde (com ignorados)=3.
+- Mediana de idade dos PRs abertos: 0.6 dias (referência fixa: 2026-11-28).
+- Estados de check dos PRs abertos: Pendente=1, Verde=6, Verde (com ignorados)=3.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
