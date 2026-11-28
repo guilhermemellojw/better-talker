@@ -5,7 +5,7 @@
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `de3f8f48179aaf501304bc8a7b3ad6490ed095ca`
 - Checks da `main` consultada: **Verde (com ignorados)**
-- PRs encontrados na janela de consulta: **90** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-28.
+- PRs encontrados na janela de consulta: **91** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-28.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -16,7 +16,7 @@
 | Mentor | 0 | 22 | 0 |
 | Referências e UX | 0 | 12 | 0 |
 | TRUST | 1 | 14 | 0 |
-| Beta e infraestrutura | 5 | 11 | 0 |
+| Beta e infraestrutura | 6 | 11 | 0 |
 | Documentação | 2 | 9 | 0 |
 | Outros | 3 | 11 | 0 |
 
@@ -24,12 +24,13 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
+| [#94 — BETA-RELEASE/P10.2 — P101 update integrity (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/94) | Beta e infraestrutura | `338d1f5f578c` | Pendente |
 | [#93 — BETA-TRUST/P10.2 — cancelada nunca é elegível (Draft)](https://github.com/guilhermemellojw/better-talker/pull/93) | TRUST | `2cbc8d7625e7` | Pendente |
 | [#92 — BETA-TESTABILITY/P10.1 — instrumentação sobre release (Draft)](https://github.com/guilhermemellojw/better-talker/pull/92) | Beta e infraestrutura | `d993e49bf596` | Verde (com ignorados) |
 | [#91 — test(physical): P9.1 — ProviderSource, AI-09 e CAS (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/91) | Beta e infraestrutura | `e53c89136dbd` | Pendente |
 | [#90 — BETA-TESTABILITY/P10 — provider injection para testes instrumentados (Draft)](https://github.com/guilhermemellojw/better-talker/pull/90) | Beta e infraestrutura | `a016cdfd4387` | Verde (com ignorados) |
 | [#89 — test(physical): instrumentação P9 — Room, CAS e ViewModel (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/89) | Beta e infraestrutura | `42bd9726a228` | Verde |
-| [#88 — COORD-OPS/P9 — prontidão operacional isolada e piloto sintético (Draft)](https://github.com/guilhermemellojw/better-talker/pull/88) | Documentação | `c2f9c3b25fcf` | Verde (com ignorados) |
+| [#88 — COORD-OPS/P9 — prontidão operacional isolada e piloto sintético (Draft)](https://github.com/guilhermemellojw/better-talker/pull/88) | Documentação | `3dd5151a6c72` | Pendente |
 | [#81 — P14B: adapter de autoridade #77 -> ledger 1.1 (Draft)](https://github.com/guilhermemellojw/better-talker/pull/81) | Outros | `b8b35882fbc2` | Verde |
 | [#79 — COORD-CI/P1: CI Python host-only da coordenacao (Draft)](https://github.com/guilhermemellojw/better-talker/pull/79) | Beta e infraestrutura | `da916cde0691` | Verde |
 | [#77 — COORD-06B/P1: verificacao offline de autoridade assinada (Draft)](https://github.com/guilhermemellojw/better-talker/pull/77) | Outros | `47c7cc871a94` | Verde |
@@ -76,11 +77,11 @@
 ## Métricas operacionais observáveis
 
 - Janela efetiva da coleta: 2026-11-16 a 2026-11-28 (até 300 PRs, ordenados por `updated_at`).
-- PRs abertos: **11**; desses, Drafts: **11**.
+- PRs abertos: **12**; desses, Drafts: **12**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=79.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 0.2 dias (referência fixa: 2026-11-28).
-- Estados de check dos PRs abertos: Pendente=2, Verde=6, Verde (com ignorados)=3.
+- Estados de check dos PRs abertos: Pendente=4, Verde=6, Verde (com ignorados)=2.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
