@@ -24,9 +24,11 @@ import coord_p14b_authority as p14ba
 import coord_trust_crossuid_common as common
 import coord_trust_service as svc
 import coord_ops_p9_pilot as p9
+import coord_ops_p9_wrapper as p9w
 
 NOW = datetime(2026, 11, 28, 12, 0, tzinfo=timezone.utc)
 HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
 SCRIPT = os.path.join(HERE, "coord_ops_p9_pilot.py")
 
 
@@ -259,10 +261,12 @@ class P9PilotTest(unittest.TestCase):
                          summary["matrix"]["H3"]["evidence"]["mission_id"])
         self.assertEqual("PROPOSED",
                          summary["matrix"]["H3"]["evidence"]["next_state"])
-        self.assertFalse(summary["real_transport"])
-        self.assertEqual(0, summary["http_posts"])
-        self.assertTrue(summary["cleanup"]["work_dir_removed"])
-        self.assertFalse(summary["cleanup"]["private_key_accessed"])
+        for name in ("real_transport", "http_posts", "llm_calls",
+                     "open_code_calls", "signer_separate",
+                     "private_key_accessed", "socket_real"):
+            self.assertEqual("UNAVAILABLE",
+                             summary["properties"][name]["status"])
+        self.assertTrue(summary["cleanup"]["removed"])
         self.assertTrue(os.path.isfile(
             os.path.join(self.artifacts, "summary.json")))
         self.assertFalse(os.path.exists(self.work))
@@ -275,10 +279,10 @@ class P9PilotTest(unittest.TestCase):
         self.assertNotIn("/private/path", text)
         self.assertNotIn("BEGIN OPENSSH PRIVATE KEY", text)
         self.assertNotIn("Traceback", text)
-        self.assertFalse(summary["real_transport"])
-        self.assertEqual(0, summary["llm_calls"])
-        self.assertEqual(0, summary["open_code_calls"])
-        self.assertEqual(0, summary["http_posts"])
+        for name in ("real_transport", "http_posts", "llm_calls",
+                     "open_code_calls", "open_code_calls"):
+            self.assertEqual("UNAVAILABLE",
+                             summary["properties"][name]["status"])
 
     def test_invalid_authorization_blocks_reserve(self):
         summary = self.driver(core=FakeCore("invalid_auth")).run(("H4",))
@@ -355,6 +359,120 @@ class P9PilotTest(unittest.TestCase):
                          summary["matrix"]["H3b"]["evidence"]["denied"][
                              "maintainer"])
 
+    def test_h14_is_not_promoted_without_measurements(self):
+        summary = self.driver().run(("H3",))
+        self.assertEqual("BLOCKED", summary["matrix"]["H14"]["status"])
+        self.assertEqual("UNAVAILABLE",
+                         summary["properties"]["real_transport"]["status"])
+
+    def test_h3_and_h3b_use_distinct_missions(self):
+        core = FakeCore()
+        summary = self.driver(core=core).run(("H3",))
+        self.assertEqual("MISS-P9-SYNTH-001",
+                         summary["matrix"]["H3"]["evidence"]["mission_id"])
+        roles = {
+            "coordinator": FakeClient(core, "coordinator"),
+            "executor": FakeClient(core, "executor"),
+            "observer": FakeClient(core, "observer"),
+            "maintainer": FakeClient(core, "maintainer"),
+        }
+        summary_roles = self.driver(
+            core=core, role_clients=roles).run(("H3b",))
+        self.assertEqual("PASS", summary_roles["matrix"]["H3b"]["status"])
+        self.assertIn("MISS-P9-SYNTH-ROLE001",
+                      json.dumps(summary_roles["matrix"]["H3b"]))
+        self.assertNotEqual(
+            summary["matrix"]["H3"]["evidence"]["mission_id"],
+            "MISS-P9-SYNTH-ROLE001")
+
+    def test_safe_cleanup_rejects_external_and_overlap(self):
+        root = os.path.join(self.root, "disposable")
+        os.makedirs(root)
+        work = os.path.join(root, "work")
+        os.makedirs(work)
+        protected = os.path.join(root, "protected")
+        os.makedirs(protected)
+        self.assertFalse(p9.safe_remove_disposable(
+            work, created_by_driver=False, cleanup_root=root,
+            protected_paths=(protected,))["removed"])
+        self.assertFalse(p9.safe_remove_disposable(
+            "/tmp", created_by_driver=True, cleanup_root=root,
+            protected_paths=(protected,))["removed"])
+        link = os.path.join(root, "link")
+        os.symlink(work, link)
+        self.assertFalse(p9.safe_remove_disposable(
+            link, created_by_driver=True, cleanup_root=root,
+            protected_paths=(protected,))["removed"])
+        self.assertFalse(p9.safe_remove_disposable(
+            protected, created_by_driver=True, cleanup_root=root,
+            protected_paths=(protected,))["removed"])
+        self.assertTrue(p9.safe_remove_disposable(
+            work, created_by_driver=True, cleanup_root=root,
+            protected_paths=(protected,))["removed"])
+        self.assertFalse(os.path.exists(work))
+        self.assertTrue(os.path.isdir(protected))
+
+    def test_h14_promoted_only_with_measured_properties(self):
+        summary = self.driver().run(("H3",))
+        self.assertEqual("BLOCKED", summary["matrix"]["H14"]["status"])
+        measured = {
+            "real_transport": {"observed": False, "status": "OBSERVED",
+                               "evidence": {}},
+            "mode_synthetic": {"observed": True, "status": "OBSERVED",
+                               "evidence": {}},
+        }
+        driver = p9.PilotDriver(
+            client=FakeClient(FakeCore()), signer=self.signer,
+            work_dir=self.work, artifacts_dir=self.artifacts,
+            source_head="a" * 40, clock=lambda: NOW,
+            measurements=measured)
+        promoted = driver.run(("H3",))
+        self.assertEqual("PASS", promoted["matrix"]["H14"]["status"])
+
+    def test_wrapper_plan_roles_are_distinct(self):
+        with tempfile.TemporaryDirectory() as root:
+            wrapper = p9w.P9Wrapper(
+                repo=str(ROOT), output=os.path.join(root, "out"),
+                work_root=os.path.join(root, "work"), run_id="p9-test",
+                certified_sha="a" * 40)
+            plan = wrapper.plan()
+            self.assertEqual(
+                {"executor", "observer", "coordinator", "maintainer",
+                 "signer"}, set(plan.roles))
+            self.assertEqual(6, len({
+                plan.uid, plan.roles["executor"][0],
+                plan.roles["observer"][0], plan.roles["coordinator"][0],
+                plan.roles["maintainer"][0], plan.signer_uid}))
+            self.assertIn("PLANO", plan.mapping()["notice"])
+
+    def test_role_client_command_uses_setpriv_not_sudo(self):
+        command = p9w.role_command(
+            "executor", socket_path="/tmp/p9.sock", service_id="sid")
+        joined = " ".join(command)
+        self.assertIn("setpriv", joined)
+        self.assertIn("--reuid", joined)
+        self.assertNotIn("sudo", joined)
+        self.assertNotIn(";", joined)
+
+    def test_wrapper_properties_require_observation(self):
+        props = p9w.P9Wrapper._properties({
+            "status": {"real_transport": False},
+            "socket": {"is_socket": True},
+            "key": {"executor_denied": True, "signer_readable": True},
+            "network": {"observed": True, "status": "OBSERVED"},
+            "traffic": {"http_events": 0, "llm_imports": 0,
+                        "open_code_imports": 0},
+            "signer_uid": 65528, "executor_uid": 65534,
+        })
+        for name in ("real_transport", "http_posts", "llm_calls",
+                     "open_code_calls", "signer_separate",
+                     "private_key_accessed", "socket_real"):
+            self.assertEqual("OBSERVED", props[name]["status"])
+        unavailable = p9w.P9Wrapper._properties({})
+        self.assertEqual("FAIL", unavailable["real_transport"]["status"])
+        self.assertEqual("UNAVAILABLE",
+                         unavailable["network_blocked"]["status"])
+
     def test_signer_helper_protocol_has_no_private_key_in_output(self):
         trust_store = os.path.join(self.root, "trust-store.json")
         svc.write_trust_store(trust_store, self.signer.allowlist)
@@ -383,7 +501,7 @@ class P9PilotTest(unittest.TestCase):
         summary = self.driver().run(("H3",))
         for gate in ("H0", "H1", "H2", "H11", "H13", "H15"):
             self.assertEqual("BLOCKED", summary["matrix"][gate]["status"])
-        self.assertEqual("PASS", summary["matrix"]["H14"]["status"])
+        self.assertEqual("BLOCKED", summary["matrix"]["H14"]["status"])
 
 
 if __name__ == "__main__":

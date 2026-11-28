@@ -99,6 +99,61 @@ def _signature_b64(value: bytes) -> str:
     return base64.b64encode(value).decode("ascii")
 
 
+def safe_remove_disposable(path: str, *, created_by_driver: bool,
+                           cleanup_root: str,
+                           protected_paths: Sequence[str] = ()) -> dict[str, Any]:
+    """Remove somente um work dir descartável criado pelo próprio driver.
+
+    Recusa raiz, caminho externo ao cleanup_root, symlink, work dir existente
+    antes da execução e sobreposição com artifacts/runtime/state/anchor/checkout.
+    """
+    result: dict[str, Any] = {
+        "path": "<path>", "removed": False, "reason": "",
+        "created_by_driver": bool(created_by_driver),
+    }
+    if not created_by_driver:
+        result["reason"] = "work-dir-pre-existente"
+        return result
+    try:
+        raw = os.path.abspath(path)
+        root = os.path.realpath(cleanup_root)
+        target = os.path.realpath(raw)
+    except (OSError, ValueError):
+        result["reason"] = "path-invalido"
+        return result
+    if target in {os.path.sep, os.path.expanduser("~")} or target == root:
+        result["reason"] = "path-nao-descartavel"
+        return result
+    if os.path.islink(raw) or os.path.islink(target):
+        result["reason"] = "path-symlink"
+        return result
+    try:
+        if os.path.commonpath([root, target]) != root:
+            result["reason"] = "path-fora-do-cleanup-root"
+            return result
+    except ValueError:
+        result["reason"] = "path-invalido"
+        return result
+    for protected in protected_paths:
+        if not protected:
+            continue
+        try:
+            prot = os.path.realpath(protected)
+            common_path = os.path.commonpath([target, prot])
+        except (OSError, ValueError):
+            continue
+        if common_path in {target, prot}:
+            result["reason"] = "path-sobrepoe-protegido"
+            return result
+    try:
+        shutil.rmtree(target)
+    except OSError:
+        result["reason"] = "falha-na-remocao"
+        return result
+    result.update({"removed": True, "reason": "removido"})
+    return result
+
+
 class SignerPort(Protocol):
     """Porta pública: o driver nunca recebe chave privada."""
 
@@ -209,6 +264,9 @@ class PilotDriver:
         clock=_now,
         socket_real: bool = False,
         scenario: str = "positive",
+        measurements: Optional[Mapping[str, Any]] = None,
+        protected_paths: Sequence[str] = (),
+        cleanup_root: Optional[str] = None,
     ) -> None:
         if client is None and role_clients is None:
             raise ValueError("cliente do serviço é obrigatório")
@@ -221,6 +279,11 @@ class PilotDriver:
         self.clock = clock
         self.socket_real = bool(socket_real)
         self.scenario = scenario
+        self.measurements = dict(measurements or {})
+        self.protected_paths = tuple(protected_paths)
+        self.cleanup_root = os.path.abspath(
+            cleanup_root or os.path.dirname(self.work_dir))
+        self.created_work_dir = not os.path.lexists(self.work_dir)
         os.makedirs(self.work_dir, mode=0o700, exist_ok=True)
         os.makedirs(self.artifacts_dir, mode=0o700, exist_ok=True)
         self.trace: list[dict[str, Any]] = []
@@ -467,9 +530,17 @@ class PilotDriver:
 
     # ---------- nove passos ----------
 
-    def run_positive(self, *, roles: bool = False) -> bool:
+    def _auth_role(self) -> str:
+        return "coordinator" if self.role_clients else "executor"
+
+    def run_positive(self, *, roles: bool = False,
+                     client_roles: Optional[bool] = None,
+                     tag_prefix: str = "") -> bool:
         gate = "H3b" if roles else "H3"
-        mission = self._mission("001", session="ses-p9-synth-001")
+        use_roles = bool(roles if client_roles is None else client_roles)
+        prefix = tag_prefix or ("ROLE" if roles else "")
+        mission = self._mission(prefix + "001",
+                                session="ses-p9-synth-" + prefix.lower() + "001")
         inbox = self._inbox_report()
         if inbox.get("mission_id") != "MISS-P9-SYNTH-000":
             self._fail(gate, "relatório sintético ausente")
@@ -481,7 +552,7 @@ class PilotDriver:
         self.hashes["inbox_report_sha256"] = common.digest(inbox)
 
         proposed = self._request(
-            "coordinator" if roles else "executor", "propose",
+            "coordinator" if use_roles else "executor", "propose",
             self._propose_payload(mission),
             request_id=("roles-propose" if roles else "p9-propose"))
         if not _ok(proposed) or _state(proposed) != "PROPOSED":
@@ -491,9 +562,10 @@ class PilotDriver:
 
         auth = self._authorization(mission)
         digest = auth["authorization_digest"]
+        self.hashes["mission_id"] = mission.mission_id
         self.hashes["authorization_digest"] = digest
         authorized = self._request(
-            "coordinator" if roles else "executor", "authorize",
+            "coordinator" if use_roles else "executor", "authorize",
             {"mission_id": mission.mission_id,
              "envelope": auth["envelope"],
              "signature": auth["signature"]},
@@ -566,7 +638,7 @@ class PilotDriver:
             return False
 
         status = self._request(
-            "observer" if roles else "executor", "status",
+            "observer" if use_roles else "executor", "status",
             {"mission_id": mission.mission_id},
             request_id=("roles-status" if roles else "p9-status"))
         status_result = (status.get("result") or {}) \
@@ -576,9 +648,10 @@ class PilotDriver:
                        code=_code(status), evidence={"response": status})
             return False
 
-        next_mission = self._mission("002", session="ses-p9-next")
+        next_mission = self._mission(
+            prefix + "002", session="ses-p9-next-" + prefix.lower())
         next_proposal = self._request(
-            "coordinator" if roles else "executor", "propose",
+            "coordinator" if use_roles else "executor", "propose",
             self._propose_payload(next_mission),
             request_id=("roles-next" if roles else "p9-next"))
         if not _ok(next_proposal) or _state(next_proposal) != "PROPOSED":
@@ -608,14 +681,14 @@ class PilotDriver:
     def run_invalid_authorization(self) -> bool:
         mission = self._mission("NEG-AUTH")
         proposed = self._request(
-            "executor", "propose", self._propose_payload(mission),
+            self._auth_role(), "propose", self._propose_payload(mission),
             request_id="neg-auth-propose")
         if not _ok(proposed):
             self._fail("H4", "propose falhou", code=_code(proposed))
             return False
         auth = self._authorization(mission, tamper=True)
         authorized = self._request(
-            "executor", "authorize",
+            self._auth_role(), "authorize",
             {"mission_id": mission.mission_id, "envelope": auth["envelope"],
              "signature": auth["signature"]},
             request_id="neg-auth-authorize")
@@ -680,7 +753,7 @@ class PilotDriver:
     def run_missing_authorization(self) -> bool:
         mission = self._mission("NEG-MISSING")
         proposed = self._request(
-            "executor", "propose", self._propose_payload(mission),
+            self._auth_role(), "propose", self._propose_payload(mission),
             request_id="neg-missing-propose")
         if not _ok(proposed):
             self._fail("H6", "propose falhou", code=_code(proposed))
@@ -863,7 +936,7 @@ class PilotDriver:
     def run_internal_failure(self) -> bool:
         mission = self._mission("NEG-INTERNAL")
         proposed = self._request(
-            "executor", "propose", self._propose_payload(mission),
+            self._auth_role(), "propose", self._propose_payload(mission),
             request_id="neg-internal-propose")
         if not _ok(proposed):
             self._fail("H12", "propose falhou", code=_code(proposed))
@@ -885,11 +958,12 @@ class PilotDriver:
         if not self.role_clients:
             self._blocked("H3b", "registry dividido exige clientes por papel")
             return False
-        if not self.run_positive(roles=True):
+        if not self.run_positive(roles=True, tag_prefix="ROLE"):
             self._fail("H3b", "jornada positiva com papéis falhou")
             return False
         # Ações proibidas por papel devem ser recusadas.
-        probe_mission = self._mission("001", session="ses-p9-synth-001")
+        probe_mission = self._mission(
+            "ROLE001", session="ses-p9-synth-role001")
         denied = {}
         for role in ("coordinator", "observer", "maintainer"):
             response = self._request(
@@ -913,19 +987,20 @@ class PilotDriver:
             return False
         self._pass("H3b", "papéis separados; ações proibidas recusadas",
                    evidence={"denied": denied,
+                             "mission_id": self.hashes.get("mission_id"),
                              "signer_separate": True})
         return True
 
     def _prepare_authorized(self, mission: cc.MissionEnvelope,
                             prefix: str) -> bool:
         proposed = self._request(
-            "executor", "propose", self._propose_payload(mission),
+            self._auth_role(), "propose", self._propose_payload(mission),
             request_id=prefix + "-propose")
         if not _ok(proposed):
             return False
         auth = self._authorization(mission)
         authorized = self._request(
-            "executor", "authorize",
+            self._auth_role(), "authorize",
             {"mission_id": mission.mission_id, "envelope": auth["envelope"],
              "signature": auth["signature"]},
             request_id=prefix + "-authorize")
@@ -955,28 +1030,54 @@ class PilotDriver:
                 "code": None, "evidence": {},
             }
         if matrix["H14"]["status"] == "NOT_RUN":
-            matrix["H14"] = {
-                "gate": "H14", "status": "PASS",
-                "detail": "driver exclusivamente synthetic; sem OpenCode/transporte real",
-                "code": None,
-                "evidence": {"real_transport": False, "http_posts": 0},
-            }
+            real = self.measurements.get("real_transport") or {}
+            mode = self.measurements.get("mode_synthetic") or {}
+            if (isinstance(real, Mapping) and real.get("observed") is False
+                    and isinstance(mode, Mapping) and mode.get("observed") is True):
+                matrix["H14"] = {
+                    "gate": "H14", "status": "PASS",
+                    "detail": "modo synthetic e real_transport medidos",
+                    "code": None,
+                    "evidence": {"real_transport": False,
+                                 "mode_synthetic": True},
+                }
+            else:
+                matrix["H14"] = {
+                    "gate": "H14", "status": "BLOCKED",
+                    "detail": "modo synthetic/real transport não medidos",
+                    "code": None, "evidence": {},
+                }
         return matrix
 
-    def _cleanup(self) -> dict[str, Any]:
-        removed = False
-        if os.path.isdir(self.work_dir):
-            try:
-                shutil.rmtree(self.work_dir)
-                removed = True
-            except OSError:
-                removed = False
+    def _properties(self) -> dict[str, Any]:
+        def evidence(name: str, declared: Any) -> dict[str, Any]:
+            measured = self.measurements.get(name)
+            if isinstance(measured, Mapping) and "observed" in measured:
+                return {
+                    "declared": declared,
+                    "observed": measured.get("observed"),
+                    "status": measured.get("status", "OBSERVED"),
+                    "evidence": dict(measured.get("evidence") or {}),
+                }
+            return {"declared": declared, "observed": None,
+                    "status": "UNAVAILABLE", "evidence": {}}
         return {
-            "work_dir_removed": removed,
-            "private_key_accessed": False,
-            "private_key_returned": False,
-            "artifacts_preserved": os.path.isdir(self.artifacts_dir),
+            "real_transport": evidence("real_transport", False),
+            "http_posts": evidence("http_posts", 0),
+            "llm_calls": evidence("llm_calls", 0),
+            "open_code_calls": evidence("open_code_calls", 0),
+            "signer_separate": evidence("signer_separate", True),
+            "private_key_accessed": evidence("private_key_accessed", False),
+            "socket_real": evidence("socket_real", self.socket_real),
         }
+
+    def _cleanup(self) -> dict[str, Any]:
+        result = safe_remove_disposable(
+            self.work_dir, created_by_driver=self.created_work_dir,
+            cleanup_root=self.cleanup_root,
+            protected_paths=(self.artifacts_dir,) + self.protected_paths)
+        result["artifacts_preserved"] = os.path.isdir(self.artifacts_dir)
+        return result
 
     def run(self, scenarios: Sequence[str] = ("H3",)) -> dict[str, Any]:
         executed: list[str] = []
@@ -1047,12 +1148,7 @@ class PilotDriver:
             "scenario": self.scenario,
             "source_head": self.source_head,
             "generated_at": _iso(self.clock()),
-            "real_transport": False,
-            "http_posts": 0,
-            "llm_calls": 0,
-            "open_code_calls": 0,
-            "socket_real": self.socket_real,
-            "signer_separate": True,
+            "properties": self._properties(),
             "matrix": matrix,
             "executed": list(executed),
             "execution_status": executed_status,
