@@ -75,6 +75,7 @@ import com.bettertalker.app.data.copilot.DeliveryProvenance
 import com.bettertalker.app.data.copilot.RewriteHandoff
 import com.bettertalker.app.data.copilot.provenanceForMessage
 import com.bettertalker.app.data.copilot.cancelledPayload
+import com.bettertalker.app.data.copilot.contentForProvenance
 import com.bettertalker.app.data.copilot.isCancelledTurn
 import com.bettertalker.app.data.copilot.QUICK_ACTIONS
 import com.bettertalker.app.data.copilot.buildTurnContext
@@ -1599,7 +1600,7 @@ class CopilotViewModel(
         val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
             ?: return null
         if (!bound.usableForFinalUse(payload)) return null
-        if (payload["text"].orEmpty() != text) return null
+        if (payload.contentForProvenance() != text) return null
         return bound.takeIf { it.authorizesMessage(noteId, text, turnScope ?: _chatScope.value) }
     }
 
@@ -1834,7 +1835,7 @@ class CopilotViewModel(
         val card = CardPayload.fromMap(map) ?: return
         val rawText = extractCardText(map["text"].orEmpty()) ?: return
         val bound = DeliveryProvenance.fromPayload(map)
-        if (bound == null || bound.messageId != messageId ||
+        if (map.isCancelledTurn() || bound == null || bound.messageId != messageId ||
             !bound.authorizesCard(entity.noteId, cardTargetKey(card), rawText, entity.sectionId)
         ) {
             _cardEvents.tryEmit(

@@ -24,6 +24,8 @@ data class DeliveryProvenance(
     val contentSha256: String = "",
     val boundAt: Long = 0L,
     val sourceMessageId: String? = null,
+    /** P16 — autoridade original, preservada através de revisões sucessivas. */
+    val originalSourceMessageId: String? = null,
     /** P1-B — conteúdo rejeitado: exibível, mas nunca copiável/inserível. */
     val rejected: Boolean = false,
 ) {
@@ -35,7 +37,7 @@ data class DeliveryProvenance(
      * Também cobre registros legados gravados com `rejected=false`.
      */
     fun usableForFinalUse(payload: Map<String, String>): Boolean =
-        !rejected && !payload.isCancelledTurn() && binds(payload["text"].orEmpty())
+        !rejected && !payload.isCancelledTurn() && binds(payload.contentForProvenance())
 
     fun matches(noteId: String?, targetKey: String?): Boolean =
         this.noteId == noteId && this.targetKey == targetKey
@@ -103,6 +105,7 @@ data class DeliveryProvenance(
             put("contentSha256", contentSha256)
             put("boundAt", boundAt)
             put("sourceMessageId", sourceMessageId)
+            put("originalSourceMessageId", originalSourceMessageId)
             put("rejected", rejected)
         }.toString()
         return mapOf(KEY to json, KEY_SHA256 to sha256(json))
@@ -172,7 +175,10 @@ data class DeliveryProvenance(
                 questionRefs = source.questionRefs,
                 contentSha256 = sha256(revisedText),
                 boundAt = boundAt,
-                sourceMessageId = source.sourceMessageId ?: source.messageId,
+                // P16 — `sourceMessageId` é o referente IMEDIATO da revisão;
+                // a autoridade original permanece em `originalSourceMessageId`.
+                sourceMessageId = source.messageId,
+                originalSourceMessageId = source.originalSourceMessageId ?: source.messageId,
                 rejected = source.rejected,
             )
         }
@@ -207,6 +213,7 @@ data class DeliveryProvenance(
                     contentSha256 = contentSha,
                     boundAt = obj.optLong("boundAt", 0L),
                     sourceMessageId = optional("sourceMessageId"),
+                    originalSourceMessageId = optional("originalSourceMessageId"),
                     rejected = obj.optBoolean("rejected", false),
                 )
             } catch (_: Exception) {
