@@ -460,9 +460,12 @@ class P9Wrapper:
                 "OBSERVED" if traffic.get("open_code_imports") == 0 else "FAIL",
                 {"audit": traffic}),
             "signer_separate": item(
-                True, measured.get("signer_uid") != measured.get("executor_uid"),
-                "OBSERVED", {"signer_uid": measured.get("signer_uid"),
-                             "executor_uid": measured.get("executor_uid")}),
+                True,
+                measured.get("signer_uid") != measured.get("executor_uid"),
+                ("OBSERVED" if measured.get("signer_uid")
+                 != measured.get("executor_uid") else "FAIL"),
+                {"signer_uid": measured.get("signer_uid"),
+                 "executor_uid": measured.get("executor_uid")}),
             "private_key_accessed": item(
                 False, not key.get("executor_denied"),
                 "OBSERVED" if key.get("executor_denied") and key.get(
