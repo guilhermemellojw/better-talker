@@ -34,7 +34,6 @@ jobs:
       CERTIFIED_SHA: ${{ inputs.certified_sha }}
       RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       WORK_ROOT: /tmp/coord-trust-p9-${{ github.run_id }}-${{ github.run_attempt }}
-      OUT: ${{ runner.temp }}/coord-ops-p9-out
     steps:
       - name: Validar SHA e tentativa
         run: |
@@ -85,11 +84,14 @@ jobs:
           if getent group 65533 >/dev/null; then echo "GID-OCUPADO-65533"; exit 1; fi
           # Repositório público + runner padrão: sem larger runner nem minutos pagos.
           echo "RUNNER-STANDARD-UBUNTU-PUBLIC-COST-ZERO-CONDITIONAL"
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
           mkdir -p "$OUT" "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
 
       - name: Plano do wrapper (sem serviço)
         run: |
           set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          mkdir -p "$OUT"
           python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_wrapper.py" \
             --plan --repo "$GITHUB_WORKSPACE" --output "$OUT" \
             --work-root "$WORK_ROOT" --run-id "$RUN_ID" \
@@ -100,6 +102,7 @@ jobs:
       - name: Executar wrapper na árvore isolada (opt-in)
         run: |
           set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
           HOME_DIR="$RUNNER_TEMP/coord-ops-p9-home"
           TMP_DIR="$RUNNER_TEMP/coord-ops-p9-tmp"
           EXIT_FILE="$RUNNER_TEMP/p9-exit"
@@ -130,6 +133,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
           python3 - "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "$OUT" "$WORK_ROOT" "$RUNNER_TEMP/p9-exit" <<'PY'
           import json, os, re, sys
           runner_temp, workspace, out, work_root, exit_file = sys.argv[1:6]
@@ -177,6 +181,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
           sudo -n python3 - "$RUN_ID" <<'PY'
           import os, signal, sys, time
           markers = (
