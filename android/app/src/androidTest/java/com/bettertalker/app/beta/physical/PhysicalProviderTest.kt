@@ -196,8 +196,16 @@ class PhysicalProviderTest {
         try {
             vm.send("Revise o rascunho acima, mais curto")
             val request = awaitRequest()
-            assertTrue("pedido de revisão chegou ao provider",
-                request.message.contains("rascunho", ignoreCase = true))
+            // P14 — AI-09 envia a revisão em customSystemPrompt/customUserPrompt;
+            // `message` é intencionalmente vazia. Validar o prompt efetivo.
+            val prompts = listOf(
+                request.customSystemPrompt.orEmpty(),
+                request.customUserPrompt.orEmpty(),
+            )
+            assertTrue("pedido de revisão no prompt efetivo",
+                prompts.any { it.contains("PEDIDO DE REESCRITA", ignoreCase = true) })
+            assertTrue("texto-fonte no prompt efetivo",
+                prompts.any { it.contains(sourceText.take(40), ignoreCase = true) })
             val revised = awaitRevision(sourceId)
             awaitTerminal(vm)
             assertEquals(1, fake.calls.get())
@@ -257,12 +265,16 @@ class PhysicalProviderTest {
         val vm2 = createVm(store2, fake2)
         try {
             awaitHydrated(vm2, firstRevision.id)
+            // P14 — aguarda também a proveniência hidratada da revisão anterior;
+            // sem isso o referente ainda não está disponível para o router.
+            awaitCondition { vm2.deliveryProvenanceFor(firstRevision.id) != null }
             vm2.setGuideSections(listOf(section()))
             vm2.selectFocusSection(sectionId)
             withTimeout(10_000) { vm2.chatScope.first { it == sectionId } }
 
             vm2.send("Revise o rascunho acima, mais curto")
-            withTimeout(10_000) { fake2.calls.get() >= 1 }
+            awaitCondition { fake2.calls.get() >= 1 }
+            awaitRequest(1)
             val second = awaitRevision(firstRevision.id)
             awaitTerminal(vm2)
 

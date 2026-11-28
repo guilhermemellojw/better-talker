@@ -51,8 +51,11 @@ class PhysicalCardApplyTest {
         fixture = PhysicalRoomFixture()
         fixture.open()
         fixture.seedNote()
-        fixture.seedSection(sectionId, contentHtml = originalHtml)
-        fixture.seedSection(otherSectionId, contentHtml = otherHtml)
+        // P14 — ordens distintas: (noteId, order) é índice único no Room.
+        fixture.seedSection(sectionId, contentHtml = originalHtml, order = 1)
+        fixture.seedSection(otherSectionId, contentHtml = otherHtml, order = 2)
+        assertNotNull("alvo existe", fixture.db.speechSectionDao().get(sectionId))
+        assertNotNull("outra seção existe", fixture.db.speechSectionDao().get(otherSectionId))
     }
 
     @After
@@ -151,6 +154,9 @@ class PhysicalCardApplyTest {
         val store = newStore()
         val vm = createVm(store)
         try {
+            // P14 — aguarda hidratação de mensagens/proveniência antes de
+            // verificar elegibilidade do card.
+            awaitCondition { vm.eligibleCardCopyText(cardId, cardText).isNotEmpty() }
             val edited = "<p>corpo editado concorrentemente</p>"
             val current = fixture.db.speechSectionDao().get(sectionId)!!
             fixture.db.speechSectionDao().upsert(current.copy(contentHtml = edited, updatedAt = 2L))
