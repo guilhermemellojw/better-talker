@@ -135,9 +135,9 @@ Evidência local (`unshare -rn`):
 
 | Suíte | Resultado |
 |---|---|
-| `unittest discover` (inclui os 41 do serviço, 17 P4 e 21 P9) | **585/585 OK** |
+| `unittest discover` (inclui os 41 do serviço, 17 P4 e 23 P9) | **587/587 OK** |
 | `test_supervisor.py` | **167/167 passed** |
-| Total | **752/752 = 585 + 167** |
+| Total | **754/754 = 587 + 167** |
 
 `test_coord_trust_service.py` (**41/41**) é subconjunto do discover; não entra
 novamente na soma.

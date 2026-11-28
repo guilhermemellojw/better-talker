@@ -37,8 +37,9 @@ desta rodada).
 | Unidade systemd | `.opencode/deploy/coord-trust-service.service` | **CONFIG** | exemplo; não instalar no notebook |
 | Config/trust/registry | `.opencode/deploy/*.example.json` | **CONFIG** | placeholders; exigem material revisado |
 | Ambiente descartável | — | **FALTA** | sem VM/cloud-init/provisionamento versionado |
-| Driver sintético do piloto | `.opencode/scripts/coord_ops_p9_pilot.py`, `test_coord_ops_p9_pilot.py` | **PRONTO (host-only)** | 21 testes host-only; socket real/multi-UID permanece BLOCKED até a janela |
+| Driver sintético do piloto | `.opencode/scripts/coord_ops_p9_pilot.py`, `test_coord_ops_p9_pilot.py` | **PRONTO (host-only)** | 23 testes host-only; socket real/multi-UID permanece BLOCKED até a janela |
 | Wrapper multi-UID P9 | `.opencode/scripts/coord_ops_p9_wrapper.py` | **PRONTO (plano)** | reusa Harness/common; clientes por UID, signer separado, medições observadas e cleanup seguro; `--execute` não rodado |
+| Workflow opt-in P9.6 | `.github/workflows/coord-ops-p9.yml` | **CONFIG** | dispatch exclusivo, SHA/attempt 1, árvore isolada, bundle P9, sanitização, cleanup e exit 0/2/1; não disparado |
 | Supervisor / Agente S | `.opencode/agents/supervisor.md`, `docs/COORDINATOR.md`, `test_supervisor.py` | **PRONTO (política)** | 167 testes; SHADOW; não há motor de decisão operacional; piloto usa fixture determinística |
 | Operação do piloto no socket | `coord_trust_crossuid_client.py`, `ServiceClient` | **PRONTO (peças)** | cliente real do socket; falta o driver único dos 9 passos |
 | OpenCode real | — | **FORA** | exige instância privada, credencial, permissão e aprovação humana específicas |
@@ -73,7 +74,7 @@ desta rodada).
 
 | Classe | O que é | Estado |
 |---|---|---|
-| **Observado** | baseline `ab9f08c4`, PR #87 integrado, certificação 106/106, suíte histórica 731 e atual 752; driver P9.2 host-only e 21 testes novos | registrado por CI/PR; não é execução da janela |
+| **Observado** | baseline `ab9f08c4`, PR #87 integrado, certificação 106/106, suíte histórica 731 e atual 754; driver P9.2 host-only e 23 testes novos | registrado por CI/PR; não é execução da janela |
 | **Observado** | `coord_ops_p9_pilot.py` e testes com cliente falso; signer helper em subprocesso; matriz H0–H15 + H3b | PASS host-only; **não** certifica socket real |
 | **Pendente** | VM, UIDs 9101–9106, config/trust/registry, signer materializado, service start, jornada no socket real, estados UNKNOWN/quarentena reais, limpeza da VM | BLOCKED até `P9-OPS-APPROVAL`/`P9-SYNTH-APPROVAL` |
 | **Pendente** | H0/H1/H2/H11/H13/H15 e H3b multi-UID real | BLOCKED; exigem operador/VM ou delta focal |
@@ -341,7 +342,7 @@ stat -c '%U:%G %a %F %n' /run/better-talker-coord/service.sock
 
 ### 5.4 Piloto sintético
 
-**Estado atual:** driver host-only implementado e coberto por 21 testes com
+**Estado atual:** driver host-only implementado e coberto por 23 testes com
 cliente falso; a execução no socket AF_UNIX real continua **BLOCKED** até a
 janela e o wrapper de UID. O driver não lê chave privada: a autorização e a
 atestação são produzidas pelo helper do signer (ou artefatos públicos
@@ -395,7 +396,9 @@ Ainda faltam, como pré-condições operacionais: o wrapper de troca de UID por
 chamada, a exposição do signer ao executor (socket/arquivo pré-assinado) e a
 execução H3b multi-UID. Nada disso é suprido por mock no socket real.
 
-Os testes host-only existentes podem ser executados separadamente, mas **não**
+O workflow opt-in P9.6 está preparado em
+`docs/operations/coord-ops-p9-disposable.md`; não foi disparado. Os testes
+host-only existentes podem ser executados separadamente, mas **não**
 substituem a jornada no socket:
 
 ```sh
@@ -611,7 +614,7 @@ sem tocar no serviço/ledger/autoridade):**
   (plano + execução futura), clientes por papel via `setpriv`, signer em UID
   independente, probes de acesso/UID/caps/NoNewPrivs, propriedades
   declared/observed/unavailable e limpeza segura.
-- `.opencode/scripts/test_coord_ops_p9_pilot.py`: 21 testes host-only com
+- `.opencode/scripts/test_coord_ops_p9_pilot.py`: 23 testes host-only com
   cliente falso: positivo, autorizações inválidas, duplicidade, ausência,
   interrupção/UNKNOWN, ownership, atestado divergente, falha interna, papéis,
   sanitização/cleanup, helper do signer, CLI, plano do wrapper e rejeição de

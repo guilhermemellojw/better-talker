@@ -76,9 +76,9 @@ e serviço com leitura esperada. Falha em qualquer condição impede G1.
 
 | Suíte | Resultado |
 |---|---|
-| `unittest discover` (inclui 41 serviço + 17 P4 + 21 P9) | **585/585 OK** |
+| `unittest discover` (inclui 41 serviço + 17 P4 + 23 P9) | **587/587 OK** |
 | `test_supervisor.py` | **167/167 passed** |
-| Total | **752 = 585 + 167** |
+| Total | **754 = 587 + 167** |
 
 `test_coord_trust_service.py` (**41/41**) e `test_coord_trust_crossuid.py`
 (**17/17**) são subconjuntos do discover; não entram novamente na soma.

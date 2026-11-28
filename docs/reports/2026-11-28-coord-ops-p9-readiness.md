@@ -33,7 +33,7 @@ POST. DELEGATED permanece fora do escopo.
 
 | Classe | Itens | Situação |
 |---|---|---|
-| **PRONTO** | serviço, ledger 1.1, autoridade V2, adapter P14B, `SimulatedTransport`, `PilotExecutor`, preflight/manifesto/executor OpenCode (modo fixture), driver P9.2, wrapper P9.4, testes | implementado/testado; 106/106 cross-UID histórico; **752 testes** (21 P9 host-only) |
+| **PRONTO** | serviço, ledger 1.1, autoridade V2, adapter P14B, `SimulatedTransport`, `PilotExecutor`, preflight/manifesto/executor OpenCode (modo fixture), driver P9.2, wrapper P9.4, testes | implementado/testado; 106/106 cross-UID histórico; **754 testes** (23 P9 host-only) |
 | **SÓ CONFIG** | unidade systemd, `trust-service.example.json`, `consumers.example.json`, `trust-store.example.json`, paths/permissões, UIDs 9101–9106 | exemplos e wrapper existem; faltam valores e material revisado |
 | **FALTA** | VM descartável, cloud-init/provisionamento, limites aplicados, backup/limpeza versionados, execução do wrapper, H3b real | wrapper implementado; execução não autorizada |
 | **BLOQUEADO** | H0–H2, H11, H13, H15, H3b multi-UID real, ASSISTED real | exigem VM, socket real, autorização ou revisão |
@@ -50,7 +50,7 @@ POST. DELEGATED permanece fora do escopo.
   prontos; `coord_pilot_cli.py dry-run` faz 1 POST falso e reconcilia.
 - **Driver P9.2:** `coord_ops_p9_pilot.py` implementa os 9 passos, signer
   helper separado, matriz H0–H15 + H3b, `summary.json` sanitizado e fail-closed;
-  21 testes host-only com cliente falso. Não é certificação do socket real.
+  23 testes host-only com cliente falso. Não é certificação do socket real.
 - **Supervisor/Agente S:** `.opencode/agents/supervisor.md`,
   `docs/COORDINATOR.md` e `test_supervisor.py` (167) definem a política
   SHADOW/ASSISTED/DELEGATED, mas não há motor operacional; o piloto usa
@@ -127,7 +127,7 @@ B deve revisar, nesta ordem:
 
 Parecer esperado: **prontidão para a janela**, com lista de bloqueios e
 autorizações necessárias — não certificação de transporte real. Handoff
-B/P9.5: revisar o delta do wrapper, as propriedades observadas, os 21 testes
+B/P9.5: revisar o delta do wrapper, as propriedades observadas, os 23 testes
 host-only, os contadores 585/752 e a limpeza segura antes de qualquer execução
 no socket.
 
@@ -146,10 +146,10 @@ no socket.
   `SimulatedTransport`, signer helper subprocessual, summary sanitizado,
   matriz H0–H15 + H3b, lease único, UNKNOWN sem reenvio, `--mode synthetic` e
   `--scenario positive|all`.
-- `.opencode/scripts/test_coord_ops_p9_pilot.py` — 21 testes host-only com
+- `.opencode/scripts/test_coord_ops_p9_pilot.py` — 23 testes host-only com
   cliente falso; H3b usa clientes por papel; nenhum teste é certificação do
   socket real.
-- Contadores: **585 discover + 167 supervisor = 752**; suíte do serviço
+- Contadores: **587 discover + 167 supervisor = 754**; suíte do serviço
   permanece **41**. Nenhuma alteração em serviço, ledger, autoridade ou
   transporte produtivo.
 
@@ -188,6 +188,8 @@ host-only não certifica socket real, nem autonomia do Agente S.
 - `.opencode/scripts/coord_ops_p9_pilot.py`
 - `.opencode/scripts/test_coord_ops_p9_pilot.py`
 - `.opencode/scripts/coord_ops_p9_wrapper.py`
+- `.github/workflows/coord-ops-p9.yml`
+- `docs/operations/coord-ops-p9-disposable.md`
 - `docs/COORDINATOR.md` §2.1 e §6.1
 - `.opencode/TRUST-SERVICE.md`
 - `.opencode/PILOT.md`
