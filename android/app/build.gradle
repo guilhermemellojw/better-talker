@@ -67,9 +67,12 @@ android {
             }
         }
     }
-    // P12.1 — APK auxiliar de backup: o alvo de instrumentação é o release
-    // instalado (beta.1), sem alterar o APK de distribuição.
-    testBuildType 'release'
+    // P12.1 — opt-in: o APK auxiliar de backup compila contra o release
+    // instalado (beta.1) sem alterar o APK de distribuição. Sem a propriedade,
+    // o comportamento padrão/CI permanece debug.
+    if (project.hasProperty('p121ReleaseInstrumentation')) {
+        testBuildType 'release'
+    }
 
     buildTypes {
         // Debug NUNCA usa o applicationId do release: instalar um APK debug
