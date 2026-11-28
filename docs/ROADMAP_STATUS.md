@@ -25,7 +25,7 @@
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
 | [#94 — BETA-RELEASE/P10.2 — P101 update integrity (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/94) | Beta e infraestrutura | `d8b769470e13` | Pendente |
-| [#93 — BETA-TRUST/P10.2 — cancelada nunca é elegível (Draft)](https://github.com/guilhermemellojw/better-talker/pull/93) | TRUST | `2cbc8d7625e7` | Pendente |
+| [#93 — BETA-TRUST/P10.2 — cancelada nunca é elegível (Draft)](https://github.com/guilhermemellojw/better-talker/pull/93) | TRUST | `2cbc8d7625e7` | Verde (com ignorados) |
 | [#92 — BETA-TESTABILITY/P10.1 — instrumentação sobre release (Draft)](https://github.com/guilhermemellojw/better-talker/pull/92) | Beta e infraestrutura | `d993e49bf596` | Verde (com ignorados) |
 | [#91 — test(physical): P9.1 — ProviderSource, AI-09 e CAS (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/91) | Beta e infraestrutura | `e53c89136dbd` | Pendente |
 | [#90 — BETA-TESTABILITY/P10 — provider injection para testes instrumentados (Draft)](https://github.com/guilhermemellojw/better-talker/pull/90) | Beta e infraestrutura | `a016cdfd4387` | Verde (com ignorados) |
@@ -81,7 +81,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=79.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 0.2 dias (referência fixa: 2026-11-28).
-- Estados de check dos PRs abertos: Pendente=3, Verde=6, Verde (com ignorados)=3.
+- Estados de check dos PRs abertos: Pendente=2, Verde=6, Verde (com ignorados)=4.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
