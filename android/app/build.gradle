@@ -67,6 +67,10 @@ android {
             }
         }
     }
+    // P12.1 — APK auxiliar de backup: o alvo de instrumentação é o release
+    // instalado (beta.1), sem alterar o APK de distribuição.
+    testBuildType 'release'
+
     buildTypes {
         // Debug NUNCA usa o applicationId do release: instalar um APK debug
         // por cima do release apagaria os dados do usuário (assinaturas
