@@ -51,7 +51,7 @@ Cria DB/arquivos sintéticos no contexto do test APK, faz backup, restaura em ou
 
 ## Build/sign
 
-Construído a partir de `05176ada` (beta.1) + este diretório de testes; o APK principal P11 não é reconstruído. O test APK é assinado localmente com o cert release autorizado; `apksigner` e SHA-256 registrados no manifesto de entrega.
+Construído a partir de `05176ada` (beta.1) + este diretório de testes com `-Pp121ReleaseInstrumentation=true`; o APK principal P11 não é reconstruído. O test APK é assinado localmente com o cert release autorizado; `apksigner` e SHA-256 registrados no manifesto de entrega.
 
 ## Limitações
 
