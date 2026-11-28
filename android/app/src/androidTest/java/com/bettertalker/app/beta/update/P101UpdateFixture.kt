@@ -490,10 +490,10 @@ object P101UpdateFixture {
     }
 
     private suspend fun awaitInitialDemo(db: AppDatabase) {
-        // O demo do onCreate roda em coroutine; espera no máximo ~2s sem
-        // escrever nada. Em DB já inicializado, retorna no primeiro ciclo.
-        repeat(40) {
-            if (db.folderDao().all().isNotEmpty()) return
+        // O demo do onCreate roda em coroutine (pastas e depois a nota).
+        // Espera a nota demo para não capturar no meio da inicialização.
+        repeat(60) {
+            if (db.noteDao().count() > 0) return
             Thread.sleep(50)
         }
     }
