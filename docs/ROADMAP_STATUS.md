@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#95 — BETA-QA/P14 — fix dos 4 testes físicos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/95) | Beta e infraestrutura | `02491822cbf5` | Pendente |
+| [#95 — BETA-QA/P14 — fix dos 4 testes físicos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/95) | Beta e infraestrutura | `02491822cbf5` | Verde (com ignorados) |
 | [#94 — BETA-RELEASE/P10.2 — P101 update integrity (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/94) | Beta e infraestrutura | `d8b769470e13` | Verde (com ignorados) |
 | [#93 — BETA-TRUST/P10.2 — cancelada nunca é elegível (Draft)](https://github.com/guilhermemellojw/better-talker/pull/93) | TRUST | `2cbc8d7625e7` | Verde (com ignorados) |
 | [#92 — BETA-TESTABILITY/P10.1 — instrumentação sobre release (Draft)](https://github.com/guilhermemellojw/better-talker/pull/92) | Beta e infraestrutura | `d993e49bf596` | Verde (com ignorados) |
@@ -82,7 +82,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=79.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 0.2 dias (referência fixa: 2026-11-28).
-- Estados de check dos PRs abertos: Pendente=1, Verde=6, Verde (com ignorados)=6.
+- Estados de check dos PRs abertos: Verde=6, Verde (com ignorados)=7.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
