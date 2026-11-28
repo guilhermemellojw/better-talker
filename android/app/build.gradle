@@ -20,6 +20,12 @@ def releaseKeyAlias = System.getenv('BT_KEY_ALIAS') ?: keystoreProperties.getPro
 def releaseKeyPassword = System.getenv('BT_KEY_PASSWORD') ?: keystoreProperties.getProperty('keyPassword')
 def hasReleaseSigning = releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
 
+// BETA-TESTABILITY/P10.1 — opt-in de instrumentação sobre o build de release.
+// Sem esta propriedade nada muda: debug continua sendo o testBuildType e o
+// artefato distribuído permanece idêntico ao candidato certificado.
+def releaseInstrumentation = project.hasProperty('releaseInstrumentation') &&
+    project.property('releaseInstrumentation').toString().toBoolean()
+
 android {
     namespace = "com.bettertalker.app"
     compileSdk = rootProject.ext.compileSdkVersion
@@ -94,6 +100,11 @@ android {
         // Testes JVM tocam android.util.Log em caminhos de erro (ex.:
         // PiperTtsManager sem en_dict); sem isso o Log real lança.
         unitTests.returnDefaultValues = true
+    }
+    // P10.1 — somente com opt-in explícito o androidTest é compilado contra
+    // release (APK de homologação = artefato distribuído).
+    if (releaseInstrumentation) {
+        testBuildType 'release'
     }
     packaging {
         // F2: os backends do LiteRT/ggml são carregados por caminho no dir de
@@ -237,6 +248,21 @@ androidComponents {
         logger.lifecycle(
             "[BetterTalker] Firebase do ${variant.flavorName} (${pkg}) carregado."
         )
+    }
+}
+
+// P10.1 — o APK de teste precisa ser assinado com a MESMA chave do APK
+// release, senão a instrumentação não é instalada sobre o artefato real.
+// Sem segredo disponível nada é alterado: o build segue com a assinatura
+// padrão de teste e apenas compila (não é homologação).
+if (releaseInstrumentation && hasReleaseSigning) {
+    androidComponents {
+        onVariants(selector().all()) { variant ->
+            def test = variant.androidTest
+            if (test != null) {
+                test.signingConfig = signingConfigs.release
+            }
+        }
     }
 }
 
