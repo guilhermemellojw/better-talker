@@ -8,7 +8,7 @@ rodada. O runbook está em
 **Baseline:** `ab9f08c4b233ea8d3c273084b720f8ffa827d022` (main, PR #87
 integrado); PR #88 em Draft. **Certificação cross-UID histórica:** 106/106.
 **Suíte Python:** 752 (P9.4: 585 discover + 167 supervisor).
-**Código P9.4:** `05f6950384287b856991196eee8569b26eb03c57`.
+**Código P9.4:** `8724e243672ff7b5cbe846422d7772655be24224`.
 `real_transport=false`.
 
 ## 1. Sumário executivo

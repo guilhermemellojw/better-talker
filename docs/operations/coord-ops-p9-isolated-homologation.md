@@ -599,7 +599,7 @@ transporte real.
 
 ## 11. Driver implementado e lacunas residuais
 
-**Implementado nesta rodada (código `05f6950384287b856991196eee8569b26eb03c57`;
+**Implementado nesta rodada (código `8724e243672ff7b5cbe846422d7772655be24224`;
 sem tocar no serviço/ledger/autoridade):**
 
 - `.opencode/scripts/coord_ops_p9_pilot.py`: driver `--mode synthetic`, nove
