@@ -53,8 +53,8 @@
 
 | Flavor | Resultado | APK androidTest SHA-256 |
 |---|---|---|
-| publicApp | **BUILD SUCCESSFUL** (2m41s; incremental final 32s) | `0d3b7bf61771ea48bf623c3cdbe99adf68aa8ef885fe824534c79a9650fabff6` |
-| syncBeta | **BUILD SUCCESSFUL** | `0d642d1ec02e3232d6b5f650fe3f3dbab516ef90d7604a1e583ba90b7361763a` |
+| publicApp | **BUILD SUCCESSFUL** (2m41s; incremental final 32s) | `861028b852b97df70f59cddfae92acd07ba3039bcdc5a8791ab8e9c3bea7069e` |
+| syncBeta | **BUILD SUCCESSFUL** | `a12d22588e71c936001026ece14bda6959809d9b305bfdb96eaab1e587056bf9` |
 
 Comando:
 

@@ -188,6 +188,7 @@ class PhysicalProviderTest {
                 request.message.contains("rascunho", ignoreCase = true))
             val revised = awaitRevision(sourceId)
             awaitTerminal(vm)
+            assertEquals(1, fake.calls.get())
 
             val stored = fixture.provenanceOf(revised)
             assertNotNull(stored)
@@ -332,6 +333,7 @@ class PhysicalProviderTest {
             vm.stopGeneration()
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
+            assertEquals(1, fake.calls.get())
             awaitCondition {
                 fixture.db.chatDao().all(noteId).any {
                     ChatCodec.unescMap(it.payload)["cancelled"] == "1"
@@ -409,6 +411,7 @@ class PhysicalProviderTest {
             )
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
+            assertEquals(1, fake.calls.get())
             assertEquals("edição concorrente", fixture.textOf(fixture.message("m-cont-edit")))
             assertNull(fixture.provenanceOf(fixture.message("m-cont-edit")))
             awaitCondition { vm.eligibleCopyText("m-cont-edit", "edição concorrente").isEmpty() }
@@ -438,6 +441,7 @@ class PhysicalProviderTest {
             fixture.db.chatDao().delete("m-cont-delete")
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
+            assertEquals(1, fake.calls.get())
             assertNull("mensagem excluída não pode ressuscitar", fixture.message("m-cont-delete"))
             awaitCondition { vm.eligibleCopyText("m-cont-delete", text).isEmpty() }
             assertTrue(vm.eligibleCopyText("m-cont-delete", text).isEmpty())
@@ -466,6 +470,7 @@ class PhysicalProviderTest {
             fixture.db.chatDao().deactivateMessage("m-cont-deactivate")
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
+            assertEquals(1, fake.calls.get())
             val row = fixture.message("m-cont-deactivate")
             assertNotNull(row)
             assertFalse("mensagem desativada não pode ressuscitar", row!!.isActive)
