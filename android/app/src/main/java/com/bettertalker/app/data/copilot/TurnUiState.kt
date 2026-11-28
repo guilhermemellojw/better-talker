@@ -118,6 +118,10 @@ data class TurnUiState(
  * `turnId` e os segundos de raciocínio depois de fechar/reabrir o app.
  * Puro/testável.
  */
+/** P10.2 — cancelamento é propriedade do payload persistido, não só do `rejected`. */
+fun Map<String, String>.isCancelledTurn(): Boolean =
+    this["cancelled"] == "1" || this["partial"] == "1"
+
 fun TurnUiState.cancelledPayload(now: Long = System.currentTimeMillis()): Map<String, String> =
     buildMap {
         put("text", partialText)

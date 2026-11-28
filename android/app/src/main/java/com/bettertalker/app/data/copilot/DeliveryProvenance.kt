@@ -30,6 +30,13 @@ data class DeliveryProvenance(
     fun binds(content: String): Boolean =
         contentSha256.isNotBlank() && contentSha256 == sha256(content)
 
+    /**
+     * P10.2 — uma parcial cancelada nunca é conteúdo final autorizado.
+     * Também cobre registros legados gravados com `rejected=false`.
+     */
+    fun usableForFinalUse(payload: Map<String, String>): Boolean =
+        !rejected && !payload.isCancelledTurn() && binds(payload["text"].orEmpty())
+
     fun matches(noteId: String?, targetKey: String?): Boolean =
         this.noteId == noteId && this.targetKey == targetKey
 
