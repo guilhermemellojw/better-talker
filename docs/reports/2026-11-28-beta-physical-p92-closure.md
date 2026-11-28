@@ -5,6 +5,7 @@
 **Base:** PR #90 `a016cdfd438705f28bc455e0239d9f6e7f6d1e01`
 **Main de referência:** `de3f8f48179aaf501304bc8a7b3ad6490ed095ca` (PR #86)
 **HEAD de testes:** `35d12305986b2b8e7038d95a757a106359c5f1ed`
+**HEAD documental:** topo do PR #91 (o commit deste relatório) — ver `head.sha` no PR
 **Auditoria de A:** `docs/reports/2026-11-28-beta-provider-a-audit.md`
 **Matriz:** `docs/reports/2026-11-28-beta-physical-p92-matrix.md`
 **Roteiros:** `2026-11-28-beta-physical-p86-script.md`, `2026-11-28-beta-physical-p88-script.md`
@@ -62,10 +63,11 @@ Sem sleeps fixos; esperas por `messages`/`runState`/DB/`CompletableDeferred`. O 
 | APK androidTest syncBeta SHA-256 | `ffccd0b59399f786174f6efd0e35f752a454cf3c1ef9de6207627b2f7050bb18` |
 | `ProviderSourceTest` (host) | **5/5**, 0 falhas/erros/skipped |
 | Probe GAP-P86-1 (host, temporária) | **1/1 PASS** (comportamento atual); arquivo removido após a prova |
+| CI PR #91 | **5 checks PASS** — `build-apk` ×2 (com `Compile androidTest` publicApp/syncBeta), `coord-python` ×2, `propose`; `Cross-UID` skip por design; `mergeable=clean` |
 
-Logs: `audit-evidence/p92-assemble-both-final.log`, `p92-provider-source-unit.log`, `p92-cancelled-partial-probe.log`.
+Logs: `audit-evidence/p92-assemble-both-final.log`, `p92-provider-source-unit.log`, `p92-cancelled-partial-probe.log`, `p92-pr91-checks.txt`.
 
-**Compilação/host não é PASS físico.** A CI do PR #91 deve ser verificada após o push; não declarar verde antes.
+**Compilação/host/CI não é PASS físico.**
 
 ## 5. Roteiros P8-6/P8-8
 

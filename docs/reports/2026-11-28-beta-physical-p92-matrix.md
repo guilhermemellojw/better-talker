@@ -5,7 +5,7 @@
 **PR Draft:** https://github.com/guilhermemellojw/better-talker/pull/91
 **Auditoria de A:** `docs/reports/2026-11-28-beta-provider-a-audit.md`
 **Roteiros:** `2026-11-28-beta-physical-p86-script.md`, `2026-11-28-beta-physical-p88-script.md`
-**Status:** testes compilados no host; execução física **BLOCKED**; **sem PASS físico**; **GAP-P86-1 aberto**.
+**Status:** testes compilados no host; CI PR #91 **5 checks PASS** (build-apk ×2 com androidTest publicApp/syncBeta, coord-python ×2, propose); execução física **BLOCKED**; **sem PASS físico**; **GAP-P86-1 aberto**.
 
 ## 1. Matriz
 
