@@ -46,16 +46,24 @@ class PhysicalRoomFixture(
         ctx.deleteDatabase(dbName)
     }
 
+    /** Fecha a conexão sem apagar o arquivo (seed manual P8-6/P8-8). */
+    fun closeKeepingData() {
+        if (::db.isInitialized) db.close()
+    }
+
     private fun build(): AppDatabase =
         Room.databaseBuilder(ctx, AppDatabase::class.java, dbName)
             .allowMainThreadQueries()
             .build()
 
-    suspend fun seedNote(noteId: String = NOTE_ID) {
+    suspend fun seedNote(
+        noteId: String = NOTE_ID,
+        title: String = "P9 Room",
+    ) {
         db.noteDao().upsert(
             NoteEntity(
                 id = noteId,
-                title = "P9 Room",
+                title = title,
                 mdText = "",
                 plainText = "",
                 folderId = null,
@@ -73,19 +81,23 @@ class PhysicalRoomFixture(
         sectionId: String = "p9-section",
         noteId: String = NOTE_ID,
         contentHtml: String = "<p>corpo original</p>",
+        title: String = "Ponto A",
+        order: Int = 1,
+        tribunaJson: String? = null,
     ) {
         db.speechSectionDao().upsert(
             SpeechSectionEntity(
                 id = sectionId,
                 noteId = noteId,
-                order = 1,
+                order = order,
                 role = SectionRole.BODY.name,
-                title = "Ponto A",
+                title = title,
                 minutes = 5,
                 contentHtml = contentHtml,
                 bibleRefsJson = "[]",
                 publicationRefsJson = "[]",
                 methodPrinciple = null,
+                tribunaJson = tribunaJson,
                 createdAt = 1L,
                 updatedAt = 1L,
             ),
