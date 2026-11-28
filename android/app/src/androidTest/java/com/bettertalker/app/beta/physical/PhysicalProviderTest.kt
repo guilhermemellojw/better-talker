@@ -42,6 +42,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -258,8 +259,9 @@ class PhysicalProviderTest {
             store1.clear()
         }
 
+        val secondRevisionText = "João 17:17 — A verdade transforma e santifica."
         val fake2 = FakeProviderSource().also {
-            it.response = response("<texto-do-card>$revisionText</texto-do-card>")
+            it.response = response("<texto-do-card>$secondRevisionText</texto-do-card>")
         }
         val store2 = newStore()
         val vm2 = createVm(store2, fake2)
@@ -274,7 +276,9 @@ class PhysicalProviderTest {
 
             vm2.send("Revise o rascunho acima, mais curto")
             awaitCondition { fake2.calls.get() >= 1 }
-            awaitRequest(1)
+            val secondRequest = awaitRequest(1)
+            assertTrue("segunda revisão recebeu o texto do referente imediato",
+                secondRequest.customUserPrompt.orEmpty().contains("A verdade santifica"))
             val second = awaitRevision(firstRevision.id)
             awaitTerminal(vm2)
 
@@ -282,6 +286,10 @@ class PhysicalProviderTest {
             assertNotNull(stored)
             assertEquals("referente após recriação é a revisão anterior",
                 firstRevision.id, stored!!.sourceMessageId)
+            assertEquals("autoridade original preservada", sourceId, stored.originalSourceMessageId)
+            assertNotEquals("nova identidade persistida", firstRevision.id, second.id)
+            assertTrue("texto da segunda revisão é o efetivamente gerado",
+                extractCardText(fixture.textOf(second))!!.contains("transforma e santifica"))
             assertEquals(sectionId, stored.scopeId)
             assertEquals("SECTION:$sectionId", stored.targetKey)
             assertTrue(stored.corpus.contains(PhysicalRoomFixture.JO17))
