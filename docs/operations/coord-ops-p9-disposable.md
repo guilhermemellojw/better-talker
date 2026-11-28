@@ -1,14 +1,13 @@
-# COORD-OPS/P9.6-PREP — execução descartável do wrapper
+# COORD-OPS/P9.6 — execução descartável do wrapper
 
-**Estado:** preparação em branch separada. **Nenhum workflow foi disparado,
-nenhum sudo foi executado no notebook, nenhuma VM foi provisionada, nenhum
-serviço/piloto foi iniciado e nenhum transporte real foi usado.**
+**Estado:** implementação consolidada no PR #88 (Draft), pronta para B/P9.7.
+**Nenhum workflow foi disparado, nenhum sudo foi executado no notebook, nenhuma
+VM foi provisionada, nenhum serviço/piloto foi iniciado e nenhum transporte
+real foi usado.**
 
-**Candidato preservado:** PR #88, HEAD
-`c2f9c3b25fcf9273fa7f8bedc5cb83176ac10303` (B/P9.5 em andamento). Esta
-preparação **não** altera o PR #88; vive em
-`prep/coord-ops-p9.6-disposable` ou como patch local.
-**Código P9.6-prep:** `10a1c14fe146c648f8f064370e1da98febb73353`.
+**Candidato final P9.6:** PR #88, código
+`aead250c06be9fec586d31a8fcf72e02df381295` (HEAD documental definido no
+comentário externo).
 
 ## 1. Estratégia
 
@@ -26,6 +25,28 @@ Reutilizar o padrão opt-in da certificação cross-UID, sem repetir G0–G9:
 - resultado distinto **PASS (0) / FAIL (1) / BLOCKED (2)**.
 
 Workflow preparado: `.github/workflows/coord-ops-p9.yml` (não disparado).
+
+## 1.1 Nove ajustes B/P9.5 consolidados
+
+1. `_network_probe` exige `BLOCKED:`; falha de `unshare`/Python vira
+   `UNAVAILABLE`, nunca `OBSERVED`.
+2. Módulos P9 e dependências entram no `RUNTIME_FILES` do `Harness`; manifesto
+   SHA-256 e filhos usam o bundle com `PYTHONPATH`, sem `__file__` do checkout.
+3. UIDs do signer/executor vêm de `/proc`/probes observados; ausência vira
+   `UNAVAILABLE`; `signer_separate` não usa constantes.
+4. Medição inicial antes de H3 e final após H3b/negativos; tráfego soma todos
+   os cenários.
+5. Auditoria distingue `UNAVAILABLE` de zero real; planos não carregam
+   contadores literais.
+6. Imports de LLM/OpenCode são metadados; `http_posts` conta apenas tráfego
+   HTTP/AF_INET observado; `llm_calls`/`open_code_calls` ficam `UNAVAILABLE` se
+   não houver auditoria de chamada.
+7. H0/H2 exigem UID/GID, `CapEff=0`, `NoNewPrivs=1`, trust/registry/âncora,
+   chave negada e socket `0660` com dono/grupo observados.
+8. `overall=BLOCKED` retorna **2**; `PASS=0`, `FAIL=1`.
+9. Cleanup copia `p9-driver-summary.json` e `p9-cleanup.json` para `$OUT` antes
+   de remover o work root; pós-verifica socket/processos/paths e não apaga
+   artefatos preservados.
 
 ## 2. Runtime bundle P9
 
@@ -91,7 +112,9 @@ Códigos de saída do wrapper/workflow:
 H11 (rollback/quarentena), H12 (falha interna do serviço real), H13 (limpeza
 externa da VM) e H15 (OpenCode real) continuam **BLOCKED/fora**; por isso a
 primeira execução pode terminar BLOCKED, nunca PASS artificial. H14 só é PASS
-com medição de modo synthetic e `real_transport=false`.
+com medição de modo synthetic e `real_transport=false`. O wrapper agora mede
+H0/H1/H2 com os valores observados; H3–H10/H3b são hosts/negativos no socket
+real; H14 somente medido.
 
 ## 6. Autorizações e handoff
 

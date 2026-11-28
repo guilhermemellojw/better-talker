@@ -127,9 +127,8 @@ B deve revisar, nesta ordem:
 
 Parecer esperado: **prontidão para a janela**, com lista de bloqueios e
 autorizações necessárias — não certificação de transporte real. Handoff
-B/P9.5: revisar o delta do wrapper, as propriedades observadas, os 23 testes
-host-only, os contadores 585/752 e a limpeza segura antes de qualquer execução
-no socket.
+B/P9.7: revisar o hardening final, os nove ajustes, o workflow opt-in, os 23
+testes host-only, os contadores 587/754 e a limpeza antes da janela.
 
 ## 8. Ajustes A1–A4 e delta P9.2
 
@@ -181,7 +180,27 @@ no socket.
 externa/VM) e H15 (OpenCode real) permanecem fora ou bloqueados. O wrapper
 host-only não certifica socket real, nem autonomia do Agente S.
 
-## 10. Referências
+## 10. P9.6 — hardening final e runner descartável
+
+- **Nove ajustes B/P9.5 aplicados:** network probe exige `BLOCKED:`; runtime
+  bundle do Harness inclui os módulos P9/dependências com manifesto e
+  `PYTHONPATH`; UIDs observados em `/proc`; medição antes/depois somando
+  cenários; `UNAVAILABLE` distinto de zero; imports separados de chamadas;
+  H0/H2 com UID/GID/CapEff/NoNewPrivs/trust/registry/âncora/chave/socket 0660;
+  BLOCKED=2; cleanup preserva `p9-driver-summary.json`/`p9-cleanup.json` antes
+  do rmtree e pós-verifica.
+- **Workflow opt-in:** `.github/workflows/coord-ops-p9.yml`, somente
+  `workflow_dispatch`, SHA exato, attempt 1, tree inteira em `setsid/unshare
+  -n`, runtime imutável, sanitização, artifact, cleanup e exit 0/2/1.
+- **Custo zero:** repositório público; standard Ubuntu hosted runner gratuito
+  conforme documentação atual do GitHub; sem larger runner/secrets/LLM;
+  qualquer exceção de billing exige autorização separada.
+- **Contadores:** **587 discover + 167 supervisor = 754**; serviço **41**
+  inalterado; 23 testes P9 host-only.
+- **Handoff:** B/P9.7 recertifica o delta; H11/H12-real/H13/H15 permanecem
+  BLOCKED, H14 somente medido; nenhuma execução/dispatch foi feita.
+
+## 11. Referências
 
 - `docs/operations/trust-service-deployment.md`
 - `docs/operations/coord-ops-p9-isolated-homologation.md`
