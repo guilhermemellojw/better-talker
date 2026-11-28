@@ -6,7 +6,7 @@ serviço, piloto, dispatch, deploy, merge, transporte real, ADB ou LLM pago.
 
 **Baseline certificada:** `ab9f08c4b233ea8d3c273084b720f8ffa827d022` (main,
 PR #87 integrado). Certificação cross-UID histórica: **106/106**. Suíte
-Python: **745** (após P9.2).
+Python: **752** (após P9.4).
 `real_transport=false` permanece o contrato.
 
 **Objetivo:** deixar pronta para autorização a primeira homologação operacional
@@ -37,7 +37,8 @@ desta rodada).
 | Unidade systemd | `.opencode/deploy/coord-trust-service.service` | **CONFIG** | exemplo; não instalar no notebook |
 | Config/trust/registry | `.opencode/deploy/*.example.json` | **CONFIG** | placeholders; exigem material revisado |
 | Ambiente descartável | — | **FALTA** | sem VM/cloud-init/provisionamento versionado |
-| Driver sintético do piloto | `.opencode/scripts/coord_ops_p9_pilot.py`, `test_coord_ops_p9_pilot.py` | **PRONTO (host-only)** | 14 testes com cliente falso; socket real/multi-UID permanece BLOCKED até a janela |
+| Driver sintético do piloto | `.opencode/scripts/coord_ops_p9_pilot.py`, `test_coord_ops_p9_pilot.py` | **PRONTO (host-only)** | 21 testes host-only; socket real/multi-UID permanece BLOCKED até a janela |
+| Wrapper multi-UID P9 | `.opencode/scripts/coord_ops_p9_wrapper.py` | **PRONTO (plano)** | reusa Harness/common; clientes por UID, signer separado, medições observadas e cleanup seguro; `--execute` não rodado |
 | Supervisor / Agente S | `.opencode/agents/supervisor.md`, `docs/COORDINATOR.md`, `test_supervisor.py` | **PRONTO (política)** | 167 testes; SHADOW; não há motor de decisão operacional; piloto usa fixture determinística |
 | Operação do piloto no socket | `coord_trust_crossuid_client.py`, `ServiceClient` | **PRONTO (peças)** | cliente real do socket; falta o driver único dos 9 passos |
 | OpenCode real | — | **FORA** | exige instância privada, credencial, permissão e aprovação humana específicas |
@@ -59,7 +60,7 @@ desta rodada).
 
 ### 1.2 O que falta para a primeira execução
 
-1. Provisionar a VM descartável e os UIDs efêmeros.
+1. Provisionar a VM descartável e os UIDs efêmeros (wrapper `--plan` valida o desenho; `--execute` só na janela).
 2. Materializar config/trust/registry e a chave do signer sintético fora do
    serviço e do executor.
 3. Instalar a unidade **somente dentro da VM**, iniciar o serviço e validar
@@ -72,7 +73,7 @@ desta rodada).
 
 | Classe | O que é | Estado |
 |---|---|---|
-| **Observado** | baseline `ab9f08c4`, PR #87 integrado, certificação 106/106, suíte histórica 731 e atual 745; driver P9.2 host-only e 14 testes novos | registrado por CI/PR; não é execução da janela |
+| **Observado** | baseline `ab9f08c4`, PR #87 integrado, certificação 106/106, suíte histórica 731 e atual 752; driver P9.2 host-only e 21 testes novos | registrado por CI/PR; não é execução da janela |
 | **Observado** | `coord_ops_p9_pilot.py` e testes com cliente falso; signer helper em subprocesso; matriz H0–H15 + H3b | PASS host-only; **não** certifica socket real |
 | **Pendente** | VM, UIDs 9101–9106, config/trust/registry, signer materializado, service start, jornada no socket real, estados UNKNOWN/quarentena reais, limpeza da VM | BLOCKED até `P9-OPS-APPROVAL`/`P9-SYNTH-APPROVAL` |
 | **Pendente** | H0/H1/H2/H11/H13/H15 e H3b multi-UID real | BLOCKED; exigem operador/VM ou delta focal |
@@ -136,6 +137,11 @@ mesmo padrão já certificado cross-UID. O `consumers.example.json` separa
 coordenador/executor/observer/maintainer; essa separação é **configuração nova**
 e vira o **H3b**, que deve ser validado por delta focal antes de ser usado no
 piloto. Não presumir cobertura cross-UID para o registry dividido.
+
+O wrapper P9.4 usa service `65533` e papéis `65600`–`65604` no runner
+descartável; os UIDs `9101`–`9106` acima são a alternativa de VM manual. Não
+misturar os dois esquemas. O wrapper exige entrada passwd apenas para o signer
+`65604`; o serviço `65533` usa o NSS efêmero do harness.
 
 ### 2.3 Diretórios e permissões
 
@@ -334,7 +340,7 @@ stat -c '%U:%G %a %F %n' /run/better-talker-coord/service.sock
 
 ### 5.4 Piloto sintético
 
-**Estado atual:** driver host-only implementado e coberto por 14 testes com
+**Estado atual:** driver host-only implementado e coberto por 21 testes com
 cliente falso; a execução no socket AF_UNIX real continua **BLOCKED** até a
 janela e o wrapper de UID. O driver não lê chave privada: a autorização e a
 atestação são produzidas pelo helper do signer (ou artefatos públicos
@@ -356,6 +362,26 @@ runuser -u bt-coord-agent -- env -i \
     --artifacts /var/lib/better-talker-p9-artifacts \
     --source-head <HEAD-certificado>
 ```
+
+O wrapper mede o ambiente e executa os clientes por papel:
+
+```sh
+# [VM, root descartável] PLANO primeiro; NÃO executar nesta rodada.
+python3 /opt/better-talker/.opencode/scripts/coord_ops_p9_wrapper.py \
+  --plan --repo /opt/better-talker \
+  --output /var/lib/better-talker-p9-artifacts \
+  --work-root /tmp/coord-trust-p9-<run> --run-id <run> \
+  --certified-sha <HEAD-certificado>
+
+# [VM, root descartável] somente na janela autorizada:
+python3 /opt/better-talker/.opencode/scripts/coord_ops_p9_wrapper.py \
+  --execute ... --source-head <HEAD>
+```
+
+O wrapper reusa `Harness`/`common` para runtime bundle, NSS, privilégios,
+socket, probes, rede e limpeza; clientes de papel são subprocessos com
+`setpriv` sob UID real; o signer é subprocesso UID 9106. O executor não recebe
+`sudo` nem chave privada.
 
 O driver orquestra `propose → authorize → reserve → assert →
 record_evidence → reconcile → status` e a simulação `SimulatedTransport`;
@@ -434,10 +460,35 @@ converter ausência em PASS).
 | H11 | Rollback/quarentena | restaurar ledger antigo | quarentena; recuperação assinada nova epoch | estado antigo volta a valer |
 | H12 | Falha interna/sanitização | exceção inesperada/audit fail | `SERVICE_ERROR`/`INTERNAL`; sem path/traceback | exceção escapou ou vazou |
 | H13 | Limpeza | após destruir VM | nenhum processo/socket/usuário no notebook; chaves descartadas | resíduo ou unidade instalada |
-| H14 | Separação de modos | SHADOW/sintético/real/DELEGATED | nenhum modo novo ativado; real bloqueado | real/DELEGATED habilitado |
+| H14 | Separação de modos | **propriedades medidas**: modo synthetic observado, `real_transport` observado false, 0 HTTP/LLM/OpenCode | PASS somente com medição; nenhum modo novo ativado | não medido ou real/DELEGATED habilitado |
 | H15 | OpenCode read-only (futuro) | `preflight --real` sem POST | auth/identidade OK; 0 POST | sem credencial/permissão ou tentativa de POST |
 
-### 6.1 Critérios de parada
+### 6.1 Propriedades observáveis
+
+| Propriedade | Declarado | Observado | Evidência |
+|---|---|---|---|
+| `real_transport` | false | `status.result.real_transport` | chamada de status no socket real |
+| `http_posts` | 0 | audit hook de `socket.connect` AF_INET, `http.client`, `urllib` nos clientes de papel | 0 observado; não contador literal |
+| `llm_calls` | 0 | audit de imports/HTTP de LLM | 0 observado |
+| `open_code_calls` | 0 | audit de imports `coord_pilot`/`opencode` | 0 observado |
+| `signer_separate` | true | `getuid` do signer + UID do executor | UIDs distintos |
+| `private_key_accessed` | false | executor recebe `PermissionError`; signer lê a própria chave | probes de acesso |
+| `socket_real` | true | `lstat` AF_UNIX + `ServiceClient`/`SO_PEERCRED` | socket real e peer autenticado |
+| `network_blocked` | true | probe em `unshare -n` | conexão externa falha |
+
+Cada linha no `summary.json` carrega `declared`, `observed`, `status`
+(`OBSERVED`/`FAIL`/`UNAVAILABLE`) e `evidence`. Ausência de medição vira
+**UNAVAILABLE/BLOCKED**, nunca 0/PASS.
+
+### 6.2 Limpeza segura
+
+`PilotDriver` só remove um `work_dir` que ele próprio criou, sob
+`cleanup_root`, e recusa raiz, symlink, caminho externo e sobreposição com
+artifacts/runtime/state/anchor/checkout. O wrapper usa o cleanup certificado do
+`Harness` para o work root descartável e registra a remoção; H13 continua
+**BLOCKED** até a destruição externa da VM ser observada.
+
+### 6.3 Critérios de parada
 
 Interromper e registrar **FAIL/BLOCKED** se: UID/GID divergente; estado
 legível pelo consumidor; rede externa; `real_transport=true`; `transmit`
@@ -548,30 +599,34 @@ transporte real.
 
 ## 11. Driver implementado e lacunas residuais
 
-**Implementado nesta rodada (código `9c876727efab5cc4f88c0cd10c986b774fe48cf7`;
+**Implementado nesta rodada (código `05f6950384287b856991196eee8569b26eb03c57`;
 sem tocar no serviço/ledger/autoridade):**
 
 - `.opencode/scripts/coord_ops_p9_pilot.py`: driver `--mode synthetic`, nove
   passos, `SimulatedTransport`, `ServiceClient`, signer helper subprocessual,
   summary sanitizado, matriz H0–H15 + H3b, lease único, UNKNOWN sem reenvio,
   fail-closed e limpeza.
-- `.opencode/scripts/test_coord_ops_p9_pilot.py`: 14 testes host-only com
+- `.opencode/scripts/coord_ops_p9_wrapper.py`: wrapper multi-UID/medição
+  (plano + execução futura), clientes por papel via `setpriv`, signer em UID
+  independente, probes de acesso/UID/caps/NoNewPrivs, propriedades
+  declared/observed/unavailable e limpeza segura.
+- `.opencode/scripts/test_coord_ops_p9_pilot.py`: 21 testes host-only com
   cliente falso: positivo, autorizações inválidas, duplicidade, ausência,
   interrupção/UNKNOWN, ownership, atestado divergente, falha interna, papéis,
-  sanitização/cleanup, helper do signer e CLI.
+  sanitização/cleanup, helper do signer, CLI, plano do wrapper e rejeição de
+  cleanup externo.
 - A matriz marca H0/H1/H2/H11/H13/H15 como **BLOCKED** (ambiente/VM), H3b
-  host-only como coberto e H14 como synthetic-only. O driver **não** declara
+  host-only como coberto e H14 **BLOCKED até medição**. O driver **não** declara
   PASS operacional sem a janela.
 
 **Lacunas residuais (não implementadas):**
 
-1. Wrapper que executa o driver sob o UID do executor e o signer sob UID 9106,
-   com passagem de autorização/atestado sem chave privada no executor.
+1. `coord_ops_p9_wrapper.py` existe e tem `--plan`/`--execute`, mas o
+   `--execute` não foi rodado; H0/H1/H2/H13 dependem da janela.
 2. H3b multi-UID real (o teste host-only cobre a matriz de permissões, não o
    kernel/SCM_CREDENTIALS).
 3. VM/provisionamento, config/trust/registry e limites (P9-OPS).
-4. Ponte dispatcher/lease para ASSISTED real; H15 e DELEGATED permanecem
-   bloqueados/fora.
+4. H11/H12/H13/H15; ponte dispatcher/lease para ASSISTED real; DELEGATED fora.
 
 Qualquer wrapper adicional deve ser host-only ou de ambiente, sem alterar o
 serviço, o ledger, a autoridade ou o transporte produtivo.

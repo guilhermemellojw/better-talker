@@ -7,8 +7,8 @@ rodada. O runbook está em
 
 **Baseline:** `ab9f08c4b233ea8d3c273084b720f8ffa827d022` (main, PR #87
 integrado); PR #88 em Draft. **Certificação cross-UID histórica:** 106/106.
-**Suíte Python:** 745 (P9.2: 578 discover + 167 supervisor).
-**Código P9.2:** `9c876727efab5cc4f88c0cd10c986b774fe48cf7`.
+**Suíte Python:** 752 (P9.4: 585 discover + 167 supervisor).
+**Código P9.4:** `05f6950384287b856991196eee8569b26eb03c57`.
 `real_transport=false`.
 
 ## 1. Sumário executivo
@@ -33,9 +33,9 @@ POST. DELEGATED permanece fora do escopo.
 
 | Classe | Itens | Situação |
 |---|---|---|
-| **PRONTO** | serviço, ledger 1.1, autoridade V2, adapter P14B, `SimulatedTransport`, `PilotExecutor`, preflight/manifesto/executor OpenCode (modo fixture), driver P9.2, testes | implementado/testado; 106/106 cross-UID histórico; **745 testes** (14 P9.2 host-only) |
-| **SÓ CONFIG** | unidade systemd, `trust-service.example.json`, `consumers.example.json`, `trust-store.example.json`, paths/permissões, UIDs 9101–9106, wrapper de UID/signer | exemplos e driver existem; faltam valores, wrapper e material revisado |
-| **FALTA** | VM descartável, cloud-init/provisionamento, limites aplicados, backup/limpeza versionados, wrapper multi-UID, H3b real | preparação delimitou; não executado nesta rodada |
+| **PRONTO** | serviço, ledger 1.1, autoridade V2, adapter P14B, `SimulatedTransport`, `PilotExecutor`, preflight/manifesto/executor OpenCode (modo fixture), driver P9.2, wrapper P9.4, testes | implementado/testado; 106/106 cross-UID histórico; **752 testes** (21 P9 host-only) |
+| **SÓ CONFIG** | unidade systemd, `trust-service.example.json`, `consumers.example.json`, `trust-store.example.json`, paths/permissões, UIDs 9101–9106 | exemplos e wrapper existem; faltam valores e material revisado |
+| **FALTA** | VM descartável, cloud-init/provisionamento, limites aplicados, backup/limpeza versionados, execução do wrapper, H3b real | wrapper implementado; execução não autorizada |
 | **BLOQUEADO** | H0–H2, H11, H13, H15, H3b multi-UID real, ASSISTED real | exigem VM, socket real, autorização ou revisão |
 | **FORA** | OpenCode real, credencial real, permissão efetiva de sessão, dispatcher/lease, DELEGATED | exige decisão/autorização separada |
 
@@ -50,7 +50,7 @@ POST. DELEGATED permanece fora do escopo.
   prontos; `coord_pilot_cli.py dry-run` faz 1 POST falso e reconcilia.
 - **Driver P9.2:** `coord_ops_p9_pilot.py` implementa os 9 passos, signer
   helper separado, matriz H0–H15 + H3b, `summary.json` sanitizado e fail-closed;
-  14 testes host-only com cliente falso. Não é certificação do socket real.
+  21 testes host-only com cliente falso. Não é certificação do socket real.
 - **Supervisor/Agente S:** `.opencode/agents/supervisor.md`,
   `docs/COORDINATOR.md` e `test_supervisor.py` (167) definem a política
   SHADOW/ASSISTED/DELEGATED, mas não há motor operacional; o piloto usa
@@ -94,7 +94,7 @@ exige o wrapper de UID e o signer separado.
 | ID | Lacuna | Menor alteração candidata | Decisão |
 |---|---|---|---|
 | G-P9-1 | Sem VM/provisionamento reproduzível | runbook + cloud-init (sem código de produto) | aprovar janela e provedor |
-| G-P9-2 | Driver único no socket real e wrapper de UID/signer | driver P9.2 implementado; falta wrapper executor/signer e execução H3 real | aprovar janela e wrapper |
+| G-P9-2 | Driver no socket real e medições do wrapper | driver P9.2 + wrapper P9.4 implementados host-only; falta `--execute` na janela | aprovar janela e execução |
 | G-P9-3 | Separação de papéis do registry não certificada cross-UID | H3b host-only coberto; falta delta focal cross-UID real | aprovar delta focal antes do H3b real |
 | G-P9-4 | OpenCode real sem ponte lease/dispatcher | dispatcher separado, um lease/um POST | adiar para ASSISTED real |
 | G-P9-5 | Sem autorização para execução | P9-OPS/P9-SYNTH + P9-REVIEW | solicitar ao mantenedor/B |
@@ -127,8 +127,9 @@ B deve revisar, nesta ordem:
 
 Parecer esperado: **prontidão para a janela**, com lista de bloqueios e
 autorizações necessárias — não certificação de transporte real. Handoff
-B/P9.3: revisar o delta do driver, os 14 testes host-only, os contadores
-578/745, A1–A4 e o wrapper de UID/signer antes de qualquer execução no socket.
+B/P9.5: revisar o delta do wrapper, as propriedades observadas, os 21 testes
+host-only, os contadores 585/752 e a limpeza segura antes de qualquer execução
+no socket.
 
 ## 8. Ajustes A1–A4 e delta P9.2
 
@@ -145,19 +146,48 @@ B/P9.3: revisar o delta do driver, os 14 testes host-only, os contadores
   `SimulatedTransport`, signer helper subprocessual, summary sanitizado,
   matriz H0–H15 + H3b, lease único, UNKNOWN sem reenvio, `--mode synthetic` e
   `--scenario positive|all`.
-- `.opencode/scripts/test_coord_ops_p9_pilot.py` — 14 testes host-only com
+- `.opencode/scripts/test_coord_ops_p9_pilot.py` — 21 testes host-only com
   cliente falso; H3b usa clientes por papel; nenhum teste é certificação do
   socket real.
-- Contadores: **578 discover + 167 supervisor = 745**; suíte do serviço
+- Contadores: **585 discover + 167 supervisor = 752**; suíte do serviço
   permanece **41**. Nenhuma alteração em serviço, ledger, autoridade ou
   transporte produtivo.
 
-## 9. Referências
+## 9. P9.4 — wrapper multi-UID e medições observadas
+
+**Implementado (host-only/plano, não executado no socket):**
+
+- `.opencode/scripts/coord_ops_p9_wrapper.py`: wrapper que usa service
+  `65533` e papéis `65600`–`65604` no runner descartável, reusa
+  `coord_trust_crossuid_harness.Harness` e `coord_trust_crossuid_common` para
+  runtime bundle, NSS efêmero, privilégios, socket, rede, probes, sanitização
+  e limpeza; registry dividido; clientes por papel em subprocessos com
+  `setpriv`; signer em UID próprio; `--plan` valida o desenho e `--execute`
+  fica reservado à janela.
+- Propriedades agora distinguem `declared`, `observed`, `status`
+  (`OBSERVED`/`FAIL`/`UNAVAILABLE`) e evidência para `real_transport`,
+  `http_posts`, `llm_calls`, `open_code_calls`, `signer_separate`,
+  `private_key_accessed` e `socket_real`. O driver host-only não promove
+  nenhuma delas a medida.
+- H14 deixou de ser PASS automático: permanece **BLOCKED** sem medição real de
+  modo synthetic + `real_transport=false`.
+- Limpeza do driver restrita a work dir criado pela execução, sob
+  `cleanup_root`, recusando raiz, symlink, caminho externo e sobreposição com
+  artifacts/runtime/state/anchor/checkout; testes de rejeição incluídos.
+- H3/H3b usam prefixos de missão distintos (`H3…`/`ROLE…`) para não colidir.
+
+**Ainda não observado (BLOCKED):** H0/H1/H2 dependem do `--execute`; H11
+(rollback/quarentena), H12 (falha interna do serviço real), H13 (limpeza
+externa/VM) e H15 (OpenCode real) permanecem fora ou bloqueados. O wrapper
+host-only não certifica socket real, nem autonomia do Agente S.
+
+## 10. Referências
 
 - `docs/operations/trust-service-deployment.md`
 - `docs/operations/coord-ops-p9-isolated-homologation.md`
 - `.opencode/scripts/coord_ops_p9_pilot.py`
 - `.opencode/scripts/test_coord_ops_p9_pilot.py`
+- `.opencode/scripts/coord_ops_p9_wrapper.py`
 - `docs/COORDINATOR.md` §2.1 e §6.1
 - `.opencode/TRUST-SERVICE.md`
 - `.opencode/PILOT.md`
