@@ -140,8 +140,9 @@ piloto. Não presumir cobertura cross-UID para o registry dividido.
 
 O wrapper P9.4 usa service `65533` e papéis `65600`–`65604` no runner
 descartável; os UIDs `9101`–`9106` acima são a alternativa de VM manual. Não
-misturar os dois esquemas. O wrapper exige entrada passwd apenas para o signer
-`65604`; o serviço `65533` usa o NSS efêmero do harness.
+misturar os dois esquemas. O wrapper monta NSS efêmero para o serviço `65533` e
+para o signer `65604` em mount namespaces privados; não cria usuário
+persistente.
 
 ### 2.3 Diretórios e permissões
 
@@ -599,7 +600,7 @@ transporte real.
 
 ## 11. Driver implementado e lacunas residuais
 
-**Implementado nesta rodada (código `8724e243672ff7b5cbe846422d7772655be24224`;
+**Implementado nesta rodada (código `90f32ec95b85ca4d785d9eaa76d815f37d31e232`;
 sem tocar no serviço/ledger/autoridade):**
 
 - `.opencode/scripts/coord_ops_p9_pilot.py`: driver `--mode synthetic`, nove
