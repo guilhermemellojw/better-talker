@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import pwd
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -287,6 +287,8 @@ class P9Wrapper:
         self.role_clients: dict[str, RoleClient] = {}
         self.signer_dir = os.path.join(self.work_root, "signer")
         self.trust_store_signer = os.path.join(self.signer_dir, "trust-store.json")
+        self.signer_passwd = os.path.join(self.signer_dir, "passwd")
+        self.signer_group = os.path.join(self.signer_dir, "group")
         os.makedirs(self.output, mode=0o755, exist_ok=True)
         os.makedirs(self.work_root, mode=0o711, exist_ok=True)
         os.chmod(self.work_root, 0o711)
@@ -354,10 +356,17 @@ class P9Wrapper:
         svc.write_trust_store(self.trust_store_signer, harness.allowlist)
         os.chown(self.trust_store_signer, SIGNER_UID, SERVICE_GID)
         os.chmod(self.trust_store_signer, 0o600)
-        try:
-            pwd.getpwuid(SIGNER_UID)
-        except KeyError as exc:
-            raise RuntimeError("UID do signer sem entrada passwd") from exc
+        with open(self.signer_passwd, "w", encoding="utf-8") as handle:
+            handle.write(
+                "root:x:0:0:root:/root:/usr/sbin/nologin\n"
+                f"bt-p9-signer:x:{SIGNER_UID}:{SERVICE_GID}:P9 signer:"
+                "/tmp:/usr/sbin/nologin\n")
+        with open(self.signer_group, "w", encoding="utf-8") as handle:
+            handle.write(
+                f"root:x:0:\nbt-p9-signer:x:{SERVICE_GID}:\n")
+        for path in (self.signer_passwd, self.signer_group):
+            os.chmod(path, 0o644)
+            os.chown(path, 0, 0)
         layout = harness.new_layout("p9")
         harness.prepare_trust(layout)
         from coord_trust_service import write_consumer_registry
@@ -373,11 +382,18 @@ class P9Wrapper:
                 service_id=common.service_id())
 
     def _signer_command(self) -> list[str]:
-        return _setpriv_prefix(SIGNER_UID, SERVICE_GID) + [
+        command = _setpriv_prefix(SIGNER_UID, SERVICE_GID) + [
             sys.executable, PILOT, "--mode", "synthetic",
             "--role", "signer-helper", "--key-dir", self.signer_dir,
             "--trust-store", self.trust_store_signer,
         ]
+        inner = " && ".join((
+            f"{h.MOUNT} --bind {shlex.quote(self.signer_passwd)} /etc/passwd",
+            f"{h.MOUNT} --bind {shlex.quote(self.signer_group)} /etc/group",
+            "exec " + shlex.join(command),
+        ))
+        return [h.UNSHARE, "-m", "--propagation", "private",
+                "--", "/bin/sh", "-c", inner]
 
     def _measure(self) -> dict[str, Any]:
         assert self.harness is not None and self.layout is not None
