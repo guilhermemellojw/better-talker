@@ -30,7 +30,7 @@
 |---|---|
 | Aviso terminal da continuação concorrente | 3 testes aguardam a mensagem “A mensagem mudou durante a geração; continuação não aplicada.” persistida no fio |
 | Terminal da geração corrente | teste exige `ChatRunState.Generating` antes de liberar a barreira e `Success`/`Cancelled` do turno corrente |
-| Parcial cancelada inelegível | teste exige `eligibleCopyText == ""`, histórico com placeholder e `insertEligibleTextIntoScope` sem `insertReq` |
+| Parcial cancelada inelegível | teste exige `eligibleCopyText == ""`, histórico com placeholder e `insertEligibleTextIntoScope` sem `insertReq`; **a produção atual falha (GAP-P86-1)** |
 
 ### GAP-P86-1 — bloqueante de P8-6
 
@@ -38,7 +38,7 @@ A produção atual (`persistCancelledTurn`) só marca `rejected=true` quando o g
 
 Probe host P9.2 (`p92-cancelled-partial-probe.log`): **1/1 PASS** provou que `forCancelledPartial` aceita parcial sem citação, a proveniência fica `rejected=false` e `forResponseCopy` aceita o texto. O defeito é de produção.
 
-**Recomendação a A:** `rejected=true` para todo parcial cancelado (ou checar `cancelled=1` nas rotas de elegibilidade/última resposta). **P8-6 não pode PASS enquanto aberto.**
+**Recomendação a A:** `rejected=true` para todo parcial cancelado (ou checar `cancelled=1` nas rotas de elegibilidade/última resposta). **P8-4/P8-6 não podem PASS enquanto aberto.** Até a correção, P8-5 deve ser executado por método (AI-09), não pela classe inteira; o teste de cancelamento é o que falha.
 
 ## 3. Testes preparados
 

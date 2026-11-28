@@ -14,8 +14,8 @@
 | **P8-1** identidade/assinatura do APK | C: build/sign; hash/cert/versão/ABI | **BLOCKED** | C + autorização |
 | **P8-2** Room real + ViewModel/reabertura | `PhysicalViewModelRestartTest` (5) + fixture | **READY compilado; BLOCKED A34** | A34 |
 | **P8-3** CAS | `PhysicalCasRoomTest` (8) + continuação no ViewModel (3) | **READY compilado; BLOCKED A34** | A34 |
-| **P8-4** provider fake/history | `PhysicalProviderTest` (histórico, gate, streaming, cancelamento) | **READY compilado; BLOCKED A34** | A34 |
-| **P8-5** AI-09 end-to-end | `PhysicalProviderTest` (identidade/escopo/corpus/referente/recriação) | **READY compilado; BLOCKED A34** | A34 |
+| **P8-4** provider fake/history | `PhysicalProviderTest` (histórico, gate, streaming, cancelamento) | **READY compilado; `cancelamento...` deve FALHAR por GAP-P86-1; BLOCKED A fix + A34** | A fix + A34 |
+| **P8-5** AI-09 end-to-end | `PhysicalProviderTest` (identidade/escopo/corpus/referente/recriação) | **Métodos AI-09 READY compilados; execução da classe bloqueada pelo GAP; BLOCKED A fix + A34** | A fix + A34 |
 | **P8-6** UI/cópia/inserção/consentimento | `PhysicalCardApplyTest` (2) + `PhysicalViewModelRestartTest` + `PhysicalProviderTest` cancelamento + roteiro P8-6 | **PARCIAL: compilado; GAP-P86-1 aberto; BLOCKED A fix + A34** | A/C + A34 |
 | **P8-7** update preservando dados | C + instrumentação/UID app | **BLOCKED** | C + dispositivo |
 | **P8-8** J05/F8/Palco | roteiro P8-8 + seed `PhysicalUiSeedTest` (opt-in) + host J05/F8 | **SCRIPT/SEED prontos; BLOCKED A34** | APK + A34 |
@@ -45,7 +45,7 @@
 
 **Probe host P9.2:** `p92-cancelled-partial-probe.log` — 1/1 PASS provou que `forCancelledPartial` aceita parcial sem citação, a proveniência fica `rejected=false` e `forResponseCopy` aceita o texto. O defeito é de produção, não do teste.
 
-**Recomendação para A:** marcar todo parcial cancelado como `rejected=true` (ou consultar `cancelled=1` nas rotas de elegibilidade/última resposta). **P8-6 não pode PASS enquanto aberto.** O teste P9.2 já captura o contrato esperado.
+**Recomendação para A:** marcar todo parcial cancelado como `rejected=true` (ou consultar `cancelled=1` nas rotas de elegibilidade/última resposta). **P8-4/P8-6 não podem PASS enquanto aberto.** O teste P9.2 já captura o contrato esperado; até a correção, executar P8-5 por método (AI-09) e não declarar a classe inteira como PASS.
 
 ## 4. Distinções exigidas
 
