@@ -15,6 +15,7 @@ import com.bettertalker.app.data.copilot.ChatRunState
 import com.bettertalker.app.data.copilot.DeliveryProvenance
 import com.bettertalker.app.data.copilot.cardTargetForSection
 import com.bettertalker.app.data.copilot.extractCardText
+import com.bettertalker.app.data.copilot.readableChatTurn
 import com.bettertalker.app.data.db.ChatEntity
 import com.bettertalker.app.data.db.SpeechSectionEntity
 import com.bettertalker.app.data.llm.LlmProvider
@@ -113,6 +114,17 @@ class PhysicalProviderTest {
     private suspend fun awaitTerminal(vm: CopilotViewModel) {
         withTimeout(10_000) {
             vm.runState.first { it.isTerminal }
+        }
+    }
+
+    /** P9.2 — aviso final da continuação concorrente, persistido no fio. */
+    private suspend fun awaitContinuationWarning() {
+        awaitCondition {
+            fixture.db.chatDao().all(noteId).any {
+                fixture.textOf(it).contains(
+                    "A mensagem mudou durante a geração; continuação não aplicada.",
+                )
+            }
         }
     }
 
@@ -329,27 +341,51 @@ class PhysicalProviderTest {
                 vm.activeTurn.first { it?.partialText?.contains("parcial controlado") == true }
             }
             assertTrue(LocalProgress.partialText.value.contains("parcial controlado"))
+            assertTrue(
+                "terminal deve pertencer à geração corrente (Generating observado)",
+                vm.runState.value is ChatRunState.Generating,
+            )
 
             vm.stopGeneration()
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
             assertEquals(1, fake.calls.get())
+            assertTrue(
+                "cancelamento deve terminar em Cancelled, sem regredir para Success",
+                vm.runState.value is ChatRunState.Cancelled,
+            )
             awaitCondition {
                 fixture.db.chatDao().all(noteId).any {
                     ChatCodec.unescMap(it.payload)["cancelled"] == "1"
                 }
             }
 
-            assertTrue("parcial cancelado persistido",
-                fixture.db.chatDao().all(noteId).any {
-                    ChatCodec.unescMap(it.payload)["cancelled"] == "1"
-                })
+            val cancelled = fixture.db.chatDao().all(noteId).first {
+                ChatCodec.unescMap(it.payload)["cancelled"] == "1"
+            }
+            val cancelledText = ChatCodec.unescMap(cancelled.payload)["text"].orEmpty()
+            assertTrue("parcial cancelado persistido", cancelledText.isNotBlank())
             assertFalse("resposta final não pode ser persistida",
                 fixture.db.chatDao().all(noteId).any {
                     val m = ChatCodec.unescMap(it.payload)
                     m["cancelled"] != "1" && m["text"].orEmpty().contains("final não deve aparecer")
                 })
-            assertNull("cancelado não pode auto-inserir", vm.insertReq.value)
+            assertEquals(
+                "parcial cancelada não pode ser copiada",
+                "",
+                vm.eligibleCopyText(cancelled.id, cancelledText),
+            )
+            assertEquals(
+                "parcial cancelada não pode entrar no histórico",
+                "[conteúdo histórico sem fonte verificável]",
+                vm.historyTextFor(
+                    cancelled.id,
+                    readableChatTurn("text", cancelled.payload),
+                    fromMe = false,
+                ),
+            )
+            vm.insertEligibleTextIntoScope(cancelled.id, cancelledText)
+            assertNull("parcial cancelada não pode ser inserida", vm.insertReq.value)
             assertTrue("cancelado não pode criar card acionável",
                 fixture.db.chatDao().all(noteId).none {
                     ChatCodec.unescMap(it.payload)["cardTargetKind"] != null
@@ -405,6 +441,10 @@ class PhysicalProviderTest {
             awaitHydrated(vm, "m-cont-edit")
             vm.continueGeneration("m-cont-edit")
             withTimeout(10_000) { fake.streamingStarted.await() }
+            assertTrue(
+                "terminal deve pertencer à geração corrente (Generating observado)",
+                vm.runState.value is ChatRunState.Generating,
+            )
             val row = fixture.message("m-cont-edit")!!
             fixture.db.chatDao().updateMessagePayload(
                 "m-cont-edit", fixture.invalidatedPayload(row, "edição concorrente"),
@@ -412,6 +452,8 @@ class PhysicalProviderTest {
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
             assertEquals(1, fake.calls.get())
+            assertTrue(vm.runState.value is ChatRunState.Success)
+            awaitContinuationWarning()
             assertEquals("edição concorrente", fixture.textOf(fixture.message("m-cont-edit")))
             assertNull(fixture.provenanceOf(fixture.message("m-cont-edit")))
             awaitCondition { vm.eligibleCopyText("m-cont-edit", "edição concorrente").isEmpty() }
@@ -438,10 +480,16 @@ class PhysicalProviderTest {
             awaitHydrated(vm, "m-cont-delete")
             vm.continueGeneration("m-cont-delete")
             withTimeout(10_000) { fake.streamingStarted.await() }
+            assertTrue(
+                "terminal deve pertencer à geração corrente (Generating observado)",
+                vm.runState.value is ChatRunState.Generating,
+            )
             fixture.db.chatDao().delete("m-cont-delete")
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
             assertEquals(1, fake.calls.get())
+            assertTrue(vm.runState.value is ChatRunState.Success)
+            awaitContinuationWarning()
             assertNull("mensagem excluída não pode ressuscitar", fixture.message("m-cont-delete"))
             awaitCondition { vm.eligibleCopyText("m-cont-delete", text).isEmpty() }
             assertTrue(vm.eligibleCopyText("m-cont-delete", text).isEmpty())
@@ -467,10 +515,16 @@ class PhysicalProviderTest {
             awaitHydrated(vm, "m-cont-deactivate")
             vm.continueGeneration("m-cont-deactivate")
             withTimeout(10_000) { fake.streamingStarted.await() }
+            assertTrue(
+                "terminal deve pertencer à geração corrente (Generating observado)",
+                vm.runState.value is ChatRunState.Generating,
+            )
             fixture.db.chatDao().deactivateMessage("m-cont-deactivate")
             fake.gate!!.complete(Unit)
             awaitTerminal(vm)
             assertEquals(1, fake.calls.get())
+            assertTrue(vm.runState.value is ChatRunState.Success)
+            awaitContinuationWarning()
             val row = fixture.message("m-cont-deactivate")
             assertNotNull(row)
             assertFalse("mensagem desativada não pode ressuscitar", row!!.isActive)
