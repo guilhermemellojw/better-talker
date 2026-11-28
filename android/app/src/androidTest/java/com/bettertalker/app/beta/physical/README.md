@@ -4,7 +4,7 @@
 **Ownership:** D = `androidTest`/fixtures; A = injeção `ProviderSource`; C = pipeline/APK.
 **Sem edição de código produtivo/build.** Nenhum ADB/connectedAndroidTest nesta rodada.
 
-## Testes independentes (compilam sem provider fake)
+## Testes de Room/CAS independentes
 
 | Classe | Cenário | Arquivo |
 |---|---|---|
@@ -17,15 +17,19 @@
 - `ViewModelStore.clear()` recria o ViewModel; o banco é fechado/reaberto em testes de arquivo.
 - Cache é observado via `messages`/`eligibleCopyText` após edição do payload.
 
-## Pendentes de A (não compilados de propósito)
+## Provider tests (PR #90 integrado)
 
-`androidTest/.../beta/physical/pending/PhysicalProviderPendingTest.kt.pending` contém o **único** fake baseado no contrato P10 de A (`ProviderSource`). Não criar segundo fake. Renomear para `.kt` depois que A publicar:
+`PhysicalProviderTest` usa o único `FakeProviderSource` via `ProviderSource` do PR #90. Cobre:
 
-- `ProviderSource` + `DefaultProviderSource`;
-- 5º parâmetro `providerSource` em `CopilotViewModel` (e `GlobalAssistantViewModel`);
-- todos os `ProviderFactory.resolveRemote/createFor/useRemoteRoute` roteados por `providerSource`.
+- histórico capturado sem conteúdo rejeitado;
+- fonte rejeitada bloqueia **antes** do provider;
+- AI-09 end-to-end (identidade, `sourceMessageId`, corpus, escopo/alvo, card elegível, sem auto-inserção);
+- referente correto após recriação do ViewModel;
+- cancelamento somente após parcial observável;
+- conteúdo sem fundamento não persiste/não vira card;
+- continuação concorrente com edição/exclusão/desativação.
 
-Testes preparados: histórico capturado, fonte rejeitada antes do provider, cancelamento durante streaming, AI-09 com fonte persistida/sem fallback, continuação concorrente, conteúdo sem fundamento.
+Esperas por `messages`/`runState`/DB/`CompletableDeferred`; sem sleeps fixos.
 
 ## Comandos
 

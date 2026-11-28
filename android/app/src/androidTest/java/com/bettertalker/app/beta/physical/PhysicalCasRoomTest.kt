@@ -192,10 +192,18 @@ class PhysicalCasRoomTest {
             val results = listOf(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS))
 
             assertEquals("exatamente um CAS deve vencer", 1, results.count { it == 1 })
-            val row = fixture.message(msgId)
+            assertEquals("exatamente um CAS deve perder", 1, results.count { it == 0 })
+            val row = fixture.message(msgId) ?: error("mensagem ausente após CAS")
+            assertTrue(
+                "payload final deve ser exatamente o do escritor vencedor",
+                row.payload == payloadA || row.payload == payloadB,
+            )
             val text = fixture.textOf(row)
-            assertTrue("payload vencedor deve ser A ou B", text == textA || text == textB)
-            assertNotNull(fixture.provenanceOf(row))
+            val winnerText = if (row.payload == payloadA) textA else textB
+            assertEquals("texto final corresponde ao vencedor", winnerText, text)
+            val restored = fixture.provenanceOf(row)
+            assertNotNull(restored)
+            assertTrue("proveniência final vincula o conteúdo vencedor", restored!!.binds(winnerText))
         } finally {
             pool.shutdownNow()
         }

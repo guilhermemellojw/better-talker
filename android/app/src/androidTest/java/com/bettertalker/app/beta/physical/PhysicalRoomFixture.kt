@@ -3,11 +3,14 @@ package com.bettertalker.app.beta.physical
 import android.content.Context
 import androidx.room.Room
 import androidx.test.platform.app.InstrumentationRegistry
+import com.bettertalker.app.data.copilot.CardPayload
 import com.bettertalker.app.data.copilot.DeliveryProvenance
 import com.bettertalker.app.data.db.AppDatabase
 import com.bettertalker.app.data.db.ChatEntity
 import com.bettertalker.app.data.db.NoteEntity
+import com.bettertalker.app.data.db.SpeechSectionEntity
 import com.bettertalker.app.data.util.ChatCodec
+import com.bettertalker.app.domain.speech.SectionRole
 import java.util.UUID
 
 /**
@@ -66,6 +69,29 @@ class PhysicalRoomFixture(
         )
     }
 
+    suspend fun seedSection(
+        sectionId: String = "p9-section",
+        noteId: String = NOTE_ID,
+        contentHtml: String = "<p>corpo original</p>",
+    ) {
+        db.speechSectionDao().upsert(
+            SpeechSectionEntity(
+                id = sectionId,
+                noteId = noteId,
+                order = 1,
+                role = SectionRole.BODY.name,
+                title = "Ponto A",
+                minutes = 5,
+                contentHtml = contentHtml,
+                bibleRefsJson = "[]",
+                publicationRefsJson = "[]",
+                methodPrinciple = null,
+                createdAt = 1L,
+                updatedAt = 1L,
+            ),
+        )
+    }
+
     fun validProvenance(
         messageId: String,
         noteId: String = NOTE_ID,
@@ -101,6 +127,36 @@ class PhysicalRoomFixture(
                 put("text", text)
             },
         )
+
+    suspend fun seedCardMessage(
+        id: String,
+        text: String,
+        provenance: DeliveryProvenance,
+        card: CardPayload,
+        noteId: String = NOTE_ID,
+        sectionId: String? = null,
+        createdAt: Long = System.currentTimeMillis(),
+    ): ChatEntity {
+        val payload = ChatCodec.escMap(
+            buildMap {
+                putAll(provenance.toPayload())
+                put("text", "<texto-do-card>$text</texto-do-card>")
+                putAll(card.toMap())
+            },
+        )
+        val entity = ChatEntity(
+            id = id,
+            noteId = noteId,
+            fromMe = false,
+            kind = "text",
+            payload = payload,
+            createdAt = createdAt,
+            sectionId = sectionId,
+            isActive = true,
+        )
+        db.chatDao().put(entity)
+        return entity
+    }
 
     suspend fun seedMessage(
         id: String,
