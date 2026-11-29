@@ -3468,14 +3468,13 @@ class CopilotViewModel(
         source: DeliveryProvenance,
     ): Boolean {
         val stored = deliveryProvenanceFor(messageId) ?: return false
-        return stored.messageId == messageId &&
-            stored.noteId == source.noteId &&
-            stored.scopeId == expectedScope &&
-            stored.targetKey == expectedTargetKey &&
-            stored.binds(expectedText) &&
-            stored.corpus == source.corpus &&
-            stored.questionRefs == source.questionRefs &&
-            stored.sourceMessageId == (source.sourceMessageId ?: source.messageId)
+        return stored.matchesRewritten(
+            messageId = messageId,
+            expectedText = expectedText,
+            expectedTargetKey = expectedTargetKey,
+            expectedScope = expectedScope,
+            source = source,
+        )
     }
 
     /**
