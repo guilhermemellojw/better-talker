@@ -223,6 +223,64 @@ jobs:
             "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
           echo "P9-CLEANUP-OK"
 
+      # P9.9: o runner hospedado é descartado ao fim do job, então a
+      # pós-verificação de processos precisa acontecer aqui, depois da limpeza.
+      # H13 continua BLOCKED por desenho: isto é evidência, não conversão.
+      - name: Pós-verificação externa no runner (H13 BLOCKED)
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          mkdir -p "$OUT"
+          sudo -n python3 - "$RUN_ID" "$WORK_ROOT" "$OUT" "$RUNNER_TEMP" <<'PY'
+          import json, os, sys
+          run_id, work_root, out, runner_temp = sys.argv[1:5]
+          markers = (
+              ("COORD_P9_RUN_ID=" + run_id).encode("ascii", "strict"),
+              ("COORD_TRUST_RUN_ID=" + run_id).encode("ascii", "strict"),
+          )
+          pids = []
+          for entry in os.listdir("/proc"):
+              if not entry.isdigit():
+                  continue
+              try:
+                  with open(f"/proc/{entry}/environ", "rb") as handle:
+                      environ = handle.read()
+                  if any(marker in environ for marker in markers):
+                      pids.append(int(entry))
+              except OSError:
+                  continue
+          # Somente inteiros/booleanos: nenhum path ou credencial no conteúdo.
+          evidence = {
+              "run_id": run_id,
+              "survivor_pids": sorted(pids),
+              "paths_removed": {
+                  "work_root": not os.path.exists(work_root),
+                  "home": not os.path.exists(os.path.join(
+                      runner_temp, "coord-ops-p9-home")),
+                  "tmp": not os.path.exists(os.path.join(
+                      runner_temp, "coord-ops-p9-tmp")),
+              },
+              "h13": "BLOCKED",
+              "note": "evidencia externa; nao converte H13 em PASS",
+          }
+          target = os.path.join(out, "p9-external-verify.json.sanitized")
+          with open(target, "w", encoding="utf-8") as handle:
+              json.dump(evidence, handle, sort_keys=True)
+              handle.write("\n")
+          os.chmod(target, 0o644)
+          print(f"P9-EXTERNAL-SURVIVORS={len(pids)}")
+          PY
+
+      - name: Publicar pós-verificação externa
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coord-ops-p9-verify
+          path: ${{ runner.temp }}/coord-ops-p9-out/p9-external-verify.json.sanitized
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Resultado final (PASS/BLOCKED/FAIL)
         if: always()
         run: |
