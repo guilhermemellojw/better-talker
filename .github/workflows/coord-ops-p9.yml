@@ -240,36 +240,67 @@ jobs:
               ("COORD_TRUST_RUN_ID=" + run_id).encode("ascii", "strict"),
           )
           pids = []
-          for entry in os.listdir("/proc"):
+          unreadable = []
+          proc_error = None
+          try:
+              entries = os.listdir("/proc")
+          except OSError as exc:
+              entries = []
+              proc_error = type(exc).__name__
+          for entry in entries:
               if not entry.isdigit():
                   continue
               try:
                   with open(f"/proc/{entry}/environ", "rb") as handle:
                       environ = handle.read()
-                  if any(marker in environ for marker in markers):
-                      pids.append(int(entry))
               except OSError:
+                  # Indisponível não é "sem sobreviventes": registrar e
+                  # propagar UNAVAILABLE na classificação externa.
+                  unreadable.append(int(entry))
                   continue
-          # Somente inteiros/booleanos: nenhum path ou credencial no conteúdo.
+              if any(marker in environ for marker in markers):
+                  pids.append(int(entry))
+
+          def removed(path):
+              # lstat: FileNotFoundError = ausência comprovada; qualquer
+              # outro OSError (permissão/ENOTDIR/ELOOP) = UNAVAILABLE (None).
+              try:
+                  os.lstat(path)
+              except FileNotFoundError:
+                  return True
+              except OSError:
+                  return None
+              return False
+
+          # Somente inteiros/booleanos/nomes de erro: nenhum path ou
+          # credencial no conteúdo do artifact.
           evidence = {
               "run_id": run_id,
+              "work_root_matches_run_id": (
+                  work_root == "/tmp/coord-trust-p9-" + run_id),
               "survivor_pids": sorted(pids),
+              "process_scan": {
+                  "status": ("UNAVAILABLE" if unreadable or proc_error
+                             else "OBSERVED"),
+                  "enumerated": sum(1 for e in entries if e.isdigit()),
+                  "unreadable_pids": sorted(unreadable),
+                  "listdir_error": proc_error,
+              },
               "paths_removed": {
-                  "work_root": not os.path.exists(work_root),
-                  "home": not os.path.exists(os.path.join(
-                      runner_temp, "coord-ops-p9-home")),
-                  "tmp": not os.path.exists(os.path.join(
-                      runner_temp, "coord-ops-p9-tmp")),
+                  "work_root": removed(work_root),
+                  "home": removed(os.path.join(runner_temp, "coord-ops-p9-home")),
+                  "tmp": removed(os.path.join(runner_temp, "coord-ops-p9-tmp")),
               },
               "h13": "BLOCKED",
-              "note": "evidencia externa; nao converte H13 em PASS",
+              "note": "tri-state; evidencia externa nao converte H13 em PASS",
           }
           target = os.path.join(out, "p9-external-verify.json.sanitized")
           with open(target, "w", encoding="utf-8") as handle:
               json.dump(evidence, handle, sort_keys=True)
               handle.write("\n")
           os.chmod(target, 0o644)
-          print(f"P9-EXTERNAL-SURVIVORS={len(pids)}")
+          print(f"P9-EXTERNAL-SURVIVORS={len(pids)} "
+                f"SCAN={evidence['process_scan']['status']}")
           PY
 
       - name: Publicar pós-verificação externa

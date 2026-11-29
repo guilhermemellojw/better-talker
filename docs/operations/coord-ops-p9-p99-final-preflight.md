@@ -1,76 +1,61 @@
-# COORD-OPS/P9.9 — final preflight para autorização humana
+# COORD-OPS/P9.11 — final fix (revisão de P9.9 para parecer P9.10)
 
-**Estado:** parecer final de prontidão. **Nenhum dispatch, merge, approvação,
-sudo no notebook, serviço operacional, POST real, credencial real ou LLM pago.**
-PR #88 permanece em `3dd5151a6c729521110a3866338d89a6ca290ba8` (código P9.6
-`aead250c…`) e PR #103 permanece em `4f3f1931694b8c2bd8833c2dee31f5c40aac0ddd`.
-Nenhum dos dois foi alterado. Os 754 testes e a certificação 106/106 não foram
-repetidos.
+**Estado:** correção focal de F1–F4 do parecer B/P9.10
+(`issuecomment-7262912232`). **Nenhum dispatch, merge, reescrita de branch
+compartilhada, sudo no notebook, POST real, deploy, credencial real ou LLM pago.**
+PR #88 permanece em `3dd5151a6c729521110a3866338d89a6ca290ba8`; código P9.6
+`aead250c…` inalterado. 754 testes e certificação 106/106 não repetidos.
 
-**Veredito:** `NO-GO` no SHA certificado atual para a janela, porque o item 1
-não é executável como escrito. Há uma solução mínima verificável, que exige
-**novo SHA e revisão focal de B** (delta de 58 linhas, somente no workflow;
-código P9.6 intacto). Com ela e as duas aprovações re vinculadas, o veredito
-passa a **`GO-DISPOSABLE condicionado`**.
+**Veredito:** `NO-GO` no SHA `56226ac0…`. Com **F1–F3** fechados e revisão focal
+de B sobre o delta corretivo, o candidato executável passa a ser o HEAD da
+branch `ops/coord-ops-p9-p99-final-preflight` (reportado diretamente a B). F4 é
+sequência de integração decidida por C e **não bloqueia** a execução
+(esclarecimento P9.10, `issuecomment-7262931842`). PR #103 permanece em
+`4f3f1931694b8c2bd8833c2dee31f5c40aac0ddd` para registro do workflow na main;
+#105 permanece como candidato executável. Nenhum dos dois foi alterado.
 
-## 1. Verificação externa de processos (bloqueador real)
+## 1. F1 — evidências confiáveis (tri-state, sem falso zero)
 
-O handoff P9.8 §4 mandava executar a varredura "na sessão do runner antes de
-destruir a VM". Isso **não é executável**: `ubuntu-latest` é efêmero, não há
-sessão interativa nem SSH para o operador, e o runner é descartado quando o job
-termina. Fora do job só chegam os artifacts — e um processo sobrevivente não
-aparece em artifact nenhum. Logo, a checagem externa do §4 é inoperante.
+A pós-verificação roda dentro do job, `if: always()`, depois da limpeza, sob
+`sudo -n python3`. A leitura de paths agora usa **`os.lstat`**:
 
-**Menor solução verificável (nesta branch):** duas etapas `if: always()` no
-próprio workflow, imediatamente após "Limpeza independente da árvore":
+- `FileNotFoundError` → `removed = True` (ausência comprovada);
+- qualquer outro `OSError` (permissão, `ENOTDIR`, `ELOOP`, …) → `removed = None`
+  (`UNAVAILABLE` no JSON), **nunca** `false`/`0`;
+- entrada existente → `removed = False`.
 
-1. `Pós-verificação externa no runner (H13 BLOCKED)`: `sudo -n python3` relê
-   `/proc/*/environ` pelos dois marcadores (`COORD_P9_RUN_ID` e
-   `COORD_TRUST_RUN_ID`), coleta apenas PIDs inteiros e três booleanos de paths
-   removidos, e grava `p9-external-verify.json.sanitized` (sem paths nem
-   credenciais, `0644`).
-2. `Publicar pós-verificação externa`: `actions/upload-artifact@v4`, nome
-   `coord-ops-p9-verify`, `if-no-files-found: error`, retenção 7 dias.
+A verificação de processos segue o mesmo princípio: `os.listdir('/proc')` e cada
+`open('/proc/<pid>/environ')` são instrumentados. Erro de leitura relevante
+produz `process_scan.status = "UNAVAILABLE"` com `unreadable_pids`; somente com
+todas as leituras bem-sucedidas o status é `"OBSERVED"`. Um `environ`
+inacessível **não** é contado como "sem sobreviventes".
 
-A checagem roda **dentro do job, depois da limpeza**, usando o mesmo runner —
-é a única forma observável sem acesso externo. **H13 continua `BLOCKED`**: o
-artefato é evidência operacional, não conversão de estado. `SURVIVORS > 0` ou
-qualquer `paths_removed=false` é regressão e impede classificação PASS.
+O artifact `p9-external-verify.json.sanitized` contém apenas inteiros,
+booleanos/nulos e nomes de erro — nenhum path ou credencial —, é gravado `0644`
+e publicado como `coord-ops-p9-verify` (`if-no-files-found: error`, 7 dias).
+**H13 continua `BLOCKED`**: evidência não converte estado.
 
-**Consequência de SHA:** o workflow muda; o SHA executável passa a ser o HEAD
-desta branch, não `3dd5151a…`. O código P9.6 não muda (`aead250c…`); a revisão
-focal de B cobre só as 58 linhas adicionadas. PR #88 e PR #103 seguem
-intocados: #103 mantém o blob antigo apenas para **registrar o nome** do
-workflow na main; a execução usa `--ref` apontando para o novo SHA, cujo arquivo
-é o efetivamente rodado. As aprovações devem ser re vinculadas ao novo SHA.
+## 2. RUN_ID inequívoco (inalterado, validado)
 
-## 2. RUN_ID inequívoco
-
-`gh workflow run` não devolve o ID, e `gh run list --limit 1` pega o run mais
-recente — que pode ser um dispatch anterior ou o run histórico de push. Capturar
-por "último" é ambíguo. O comando abaixo faz **diferença de conjuntos** antes e
-depois do dispatch, exige exatamente **um** ID novo e valida `head_sha`,
-`event` e `run_attempt`:
+`gh workflow run` não devolve ID; `gh run list --limit 1` pode capturar dispatch
+anterior. Usar diferença de conjuntos e validar o run:
 
 ```bash
 set -euo pipefail
-SHA="<novo SHA certificado>"          # HEAD da branch desta proposta
 REF=ops/coord-ops-p9-p99-final-preflight
 WF=coord-ops-p9.yml
 API=repos/guilhermemellojw/better-talker
-: "${P9_OPS_APPROVAL:?}"                       # deve ser literalmente $SHA
-: "${P9_SYNTH_APPROVAL:?}"                     # deve ser literalmente $SHA
+SHA="$(git ls-remote origin "refs/heads/$REF" | awk '{print $1}')"
+: "${P9_OPS_APPROVAL:?}"   # deve ser literalmente $SHA
+: "${P9_SYNTH_APPROVAL:?}" # deve ser literalmente $SHA
 [ "$P9_OPS_APPROVAL" = "$SHA" ] || { echo OPS-DIVERGENTE; exit 1; }
 [ "$P9_SYNTH_APPROVAL" = "$SHA" ] || { echo SYNTH-DIVERGENTE; exit 1; }
-[ "$(git ls-remote origin "refs/heads/$REF" | awk '{print $1}')" = "$SHA" ] \
-  || { echo REF-DIVERGENTE; exit 1; }
-gh api "$API/contents/.github/workflows/$WF?ref=main" >/dev/null   # registro
-gh api "$API/contents/.github/workflows/$WF?ref=$SHA" >/dev/null   # execução
+gh api "$API/contents/.github/workflows/$WF?ref=main" >/dev/null
+gh api "$API/contents/.github/workflows/$WF?ref=$SHA" >/dev/null
 
 snapshot() { gh api "$API/actions/workflows/$WF/runs?event=workflow_dispatch&per_page=100" \
   --jq '[.workflow_runs[].id] | sort[]' | sort -u; }
 snapshot > /tmp/p9-before.txt
-
 gh workflow run "$WF" --ref "$REF" -f p9_full=true -f certified_sha="$SHA"
 
 DBID=""
@@ -86,23 +71,13 @@ gh api "$API/actions/runs/$DBID" > /tmp/p9-run.json
 [ "$(jq -r .event /tmp/p9-run.json)" = workflow_dispatch ] || { echo EVENT-DIVERGENTE; exit 1; }
 [ "$(jq -r .run_attempt /tmp/p9-run.json)" = 1 ] || { echo ATTEMPT-DIVERGENTE; exit 1; }
 RUN_ID="$DBID-1"
-echo "RUN_ID=$RUN_ID  WORK_ROOT=/tmp/coord-trust-p9-$RUN_ID"
+echo "RUN_ID=$RUN_ID"
 ```
 
-`concurrency` já impede sobreposição, mas não identifica o run; a diferença de
-conjuntos é o que remove a ambiguidade.
+## 3. F2/F3 — classificação por evidência, com validação de estrutura e tipos
 
-## 3. Classificação por evidência sanitizada
-
-**Armadilha:** o último passo do workflow faz `exit 2` para `BLOCKED`. Isso
-marca o step como falho, portanto o `conclusion` do run é `failure` e
-`gh run watch --exit-status` devolve **1**, não o `2` do wrapper. Além disso, o
-wrapper fixa H11/H12/H13/H15 como `BLOCKED`, então `overall` do wrapper nunca é
-`PASS` e o `exit 0` é inalcançável no código certificado. Classificar pelo exit
-do `gh` (ou presumir PASS) é errado nos dois sentidos.
-
-Classificar somente pelos artifacts, com `gh run watch "$DBID"` **sem**
-`--exit-status`:
+`gh run watch "$DBID"` **sem** `--exit-status` (o passo final faz `exit 2` para
+`BLOCKED`, o que torna o `conclusion=failure` e faz `--exit-status` devolver 1).
 
 ```bash
 set -euo pipefail
@@ -110,52 +85,100 @@ EV=/tmp/p9-evidence-$DBID
 mkdir -p "$EV"
 gh run download "$DBID" -n coord-ops-p9        -D "$EV"
 gh run download "$DBID" -n coord-ops-p9-verify -D "$EV"
+python3 - "$EV" "$RUN_ID" <<'PY'
+import json, os, sys
+ev, expected_run_id = sys.argv[1:3]
 
-R="$EV/p9-result.json.sanitized"
-W="$EV/p9-wrapper-summary.json.sanitized"
-V="$EV/p9-external-verify.json.sanitized"
-RESULT="$(jq -r '.result // "MISSING"' "$R")"
-EXIT="$(jq -r '.exit_code // -1' "$R")"
-OVERALL="$(jq -r '.overall // "MISSING"' "$W")"
-H13="$(jq -r '.h13 // "MISSING"' "$V")"
-SURV="$(jq -r '.survivor_pids | length' "$V")"
+def load(name):
+    path = os.path.join(ev, name)
+    if not os.path.isfile(path):
+        raise SystemExit("EVIDENCIA-AUSENTE " + name)
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
 
-case "$RESULT" in
-  PASS)    E=0 ;;
-  BLOCKED) E=2 ;;
-  *)       E=1 ;;
-esac
-[ "$EXIT" = "$E" ] || { echo EXIT-INCONSISTENTE; exit 1; }
-case "$RESULT:$OVERALL" in
-  PASS:PASS)         CLASS=PASS ;;
-  BLOCKED:BLOCKED)   CLASS=BLOCKED ;;
-  *)                 CLASS=FAIL ;;
-esac
-[ "$H13" = BLOCKED ] || { echo H13-NAO-BLOCKED; exit 1; }
-[ "$SURV" -eq 0 ] || { echo SOBREVIVENTES; exit 1; }
-echo "CLASS=$CLASS exit=$EXIT overall=$OVERALL survivors=$SURV"
+def require(ok, why):
+    if not ok:
+        raise SystemExit("INVALIDO " + why)
+
+r = load("p9-result.json.sanitized")
+w = load("p9-wrapper-summary.json.sanitized")
+v = load("p9-external-verify.json.sanitized")
+require(all(isinstance(x, dict) for x in (r, w, v)), "estrutura")
+result = r.get("result")
+exit_code = r.get("exit_code")
+overall = w.get("overall")
+require(result in ("PASS", "BLOCKED", "FAIL"), "result")
+require(type(exit_code) is int, "exit_code")
+require(overall in ("PASS", "BLOCKED", "FAIL"), "overall")
+
+# F3: identidade do run conferida também na classificação externa.
+require(v.get("run_id") == expected_run_id, "run_id")
+require(v.get("work_root_matches_run_id") is True, "work_root_matches_run_id")
+require(v.get("h13") == "BLOCKED", "h13")
+
+surv = v.get("survivor_pids")
+require(isinstance(surv, list) and all(type(p) is int for p in surv)
+        and not surv, "survivor_pids")
+scan = v.get("process_scan")
+require(isinstance(scan, dict) and scan.get("status") == "OBSERVED",
+        "process_scan")
+
+# F2: os três paths_removed devem ser True; false/null/ausente => FAIL.
+paths = v.get("paths_removed")
+require(isinstance(paths, dict), "paths_removed")
+for key in ("work_root", "home", "tmp"):
+    require(paths.get(key) is True, "paths_removed." + key)
+
+require(exit_code == {"PASS": 0, "BLOCKED": 2, "FAIL": 1}[result],
+        "exit_code inconsistente")
+if result == "PASS" and overall == "PASS":
+    classification = "PASS"
+elif result == "BLOCKED" and overall == "BLOCKED":
+    classification = "BLOCKED"
+else:
+    classification = "FAIL"
+print("CLASS=%s exit=%d overall=%s run_id=%s survivors=0"
+      % (classification, exit_code, overall, expected_run_id))
+PY
 ```
 
-Regras: **PASS** exige `result=PASS`, `overall=PASS`, `exit=0`, artifacts
-presentes, `survivor_pids=[]`, paths removidos e as duas aprovações com o SHA
-exato; **BLOCKED** é o resultado esperado da 1ª janela (`result=overall=BLOCKED`,
-`exit=2`, H13 `BLOCKED`); **FAIL** se qualquer gate falhar ou se faltar/inconsistir
-evidência. `UNAVAILABLE` nunca vira `0`; ausência de evidência nunca vira PASS;
-`conclusion=failure` do run não é, por si, FAIL.
+Regras: **PASS** exige `result=PASS`, `overall=PASS`, `exit=0`, estrutura
+válida, `process_scan=OBSERVED`, `survivor_pids=[]`, os três `paths_removed=true`,
+`work_root_matches_run_id=true`, `run_id` igual ao esperado e as duas aprovações
+com o SHA exato. **BLOCKED** é o esperado na 1ª janela (`result=overall=BLOCKED`,
+`exit=2`, H13 `BLOCKED`). **FAIL** se qualquer campo estiver ausente, `null`,
+`false`, com tipo errado ou inconsistente. `UNAVAILABLE` nunca vira `0`;
+`conclusion=failure` do run não é FAIL por si.
 
-Arquivar com a classificação: run ID/attempt/head SHA/inputs, os cinco
-`.sanitized`, o log `p9-execute.log.sanitized`, a saída da classificação e o
-texto das aprovações com o SHA.
+## 4. F4 — fora do escopo corretivo (sequência de integração)
 
-## 4. Próximo passo para o mantenedor
+B esclareceu (`issuecomment-7262931842`): o conflito add/add entre #103 e #105
+**não bloqueia a execução** se #103 registrar o workflow na main e a janela usar
+`--ref` no SHA de #105. A consolidação dos dois PRs é decisão de C, não
+requisito do piloto. Nenhuma alteração foi feita em #103, #105 ou #88 nesta
+rodada; nenhum merge, rebase ou reescrita de branch compartilhada.
 
-1. B revisa focalmente o delta de 58 linhas do workflow nesta branch e certifica
-   o **novo SHA** (código P9.6 `aead250c…` inalterado; #88 e #103 intactos).
-2. Publicar `P9-OPS-APPROVAL` e `P9-SYNTH-APPROVAL` vinculadas literalmente ao
-   novo SHA (`P9-REVIEW` já emitida). Sem `P9-REAL-APPROVAL`.
-3. Manter PR #103 para o registro do nome na main; a janela roda com `--ref`
-   nesta branch.
-4. Operador executa o comando único da §2, classifica pela §3 e arquiva.
+## 5. Validação focal (positiva e negativa)
 
-Nada disso foi executado. Teto de custo inalterado: 0 USD, `ubuntu-latest`
-padrão, sem larger runner, secrets, egress, LLM pago ou POST real.
+Executada localmente contra o código exato do workflow e do classificador
+acima, sem dispatch:
+
+| Bloqueador | Caso positivo | Caso negativo |
+|---|---|---|
+| F1 | paths inexistentes → `True`; `environ` legível → `OBSERVED` | `PermissionError` em `lstat` → `None` (não `False`); `environ` ilegível → `UNAVAILABLE` com `unreadable_pids` |
+| F2 | `paths_removed` com três `true` → classificação calculada | `false`, `null` ou campo ausente → `INVALIDO paths_removed.*`; tipo errado → `INVALIDO` |
+| F3 | `run_id` igual ao esperado e `work_root_matches_run_id=true` → OK | `run_id` divergente ou `work_root_matches_run_id=false/null` → `INVALIDO` |
+
+Resultados detalhados no comentário de entrega a B.
+
+## 6. Próximo passo
+
+B revisa somente o delta corretivo e certifica o HEAD final. **Antes de qualquer
+dispatch**, o mantenedor deve publicar `P9-OPS-APPROVAL` e `P9-SYNTH-APPROVAL`
+vinculadas literalmente a esse SHA (`P9-REVIEW` já emitida; sem
+`P9-REAL-APPROVAL`). A janela roda com `--ref` no candidato executável #105;
+operador executa §2, classifica §3 e arquiva. C decide a consolidação futura
+dos PRs (F4).
+
+Teto de custo inalterado: 0 USD, `ubuntu-latest` padrão, sem larger runner,
+secrets, egress, LLM pago, POST real ou deploy.
