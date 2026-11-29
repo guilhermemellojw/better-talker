@@ -3383,11 +3383,17 @@ class CopilotViewModel(
         val earlySource = deliveryProvenanceFor(sourceMessageId)
         val earlyTargetMismatch = sourceTargetKey != null &&
             earlySource?.targetKey != null && earlySource.targetKey != sourceTargetKey
+        // P21.1 — a fonte efetiva é o texto PERSISTIDO da mensagem referida,
+        // não o texto que o recovery/supersessão eventualmente selecionou.
+        val persistedDraft = db.chatDao().get(sourceMessageId)
+            ?.let { ChatCodec.unescMap(it.payload).contentForProvenance() }
+            ?.takeIf { it.isNotBlank() }
+        val effectiveDraft = persistedDraft ?: draft
         val earlyEligible = earlySource != null && !earlySource.rejected &&
             earlySource.messageId == sourceMessageId && earlySource.noteId == nid &&
-            earlySource.scopeId == recoveryScope && earlySource.binds(draft) &&
+            earlySource.scopeId == recoveryScope && earlySource.binds(effectiveDraft) &&
             !earlyTargetMismatch && ContentEligibilityGate.forDraftReview(
-                draft, earlySource.corpus, earlySource.questionRefs,
+                effectiveDraft, earlySource.corpus, earlySource.questionRefs,
             ).allowed
         if (!earlyEligible) {
             postText("Fonte rejeitada ou sem proveniência válida; nenhuma revisão foi gerada.")
@@ -3409,7 +3415,7 @@ class CopilotViewModel(
             sourceProvenance.messageId != sourceMessageId ||
             sourceProvenance.noteId != nid ||
             sourceProvenance.scopeId != recoveryScope ||
-            !sourceProvenance.binds(draft) ||
+            !sourceProvenance.binds(effectiveDraft) ||
             sourceTargetMismatch
         ) {
             postText(
@@ -3421,7 +3427,7 @@ class CopilotViewModel(
                 "rewrite|status=PROVENANCE_INVALID|source=$sourceMessageId|" +
                     "noteOk=${sourceProvenance?.noteId == nid}|" +
                     "scopeOk=${sourceProvenance?.scopeId == recoveryScope}|" +
-                    "hashOk=${sourceProvenance?.binds(draft) == true}|" +
+                    "hashOk=${sourceProvenance?.binds(effectiveDraft) == true}|" +
                     "targetOk=${!sourceTargetMismatch}",
             )
             return
@@ -3434,7 +3440,7 @@ class CopilotViewModel(
             ?.let { t -> body.indexOfFirst { it.id == t.id } + 1 }
             ?.takeIf { it > 0 }
             ?: 1
-        val draftPlain = htmlToPlainText(draft).trim()
+        val draftPlain = htmlToPlainText(effectiveDraft).trim()
         if (draftPlain.isBlank()) {
             postText("O rascunho anterior está vazio; não há texto para revisar.")
             return
@@ -3485,7 +3491,7 @@ class CopilotViewModel(
             nextPointTitle = target?.let { body.getOrNull(pointNumber)?.title },
             targetDecision = targetDecision,
             sourceProvenance = sourceProvenance,
-            sourceText = draft,
+            sourceText = effectiveDraft,
             sourceTargetKey = sourceTargetKey,
         )
     }
