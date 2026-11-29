@@ -3,6 +3,7 @@ package com.bettertalker.app.beta.physical
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.bettertalker.app.ui.copilot.CopilotViewModel
@@ -12,6 +13,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -72,6 +74,20 @@ class PhysicalViewModelRestartTest {
         }
     }
 
+    /**
+     * `ViewModelStore.clear()` cancela o viewModelScope, mas a cancelamento é
+     * cooperativo: consultas Room já despachadas podem terminar depois do
+     * `db.close()` do tearDown (connection pool fechado). Aguardar o Job
+     * concluir mantém a ordem: VM parado → Room fechado. Nenhuma asserção é
+     * removida nem relaxada.
+     */
+    private suspend fun clearStoreAndAwait(store: ViewModelStore, vm: CopilotViewModel) {
+        store.clear()
+        withTimeout(10_000) {
+            while (vm.viewModelScope.coroutineContext[Job]?.isCompleted != true) delay(10)
+        }
+    }
+
     @Test
     fun provenienciaPersisteERecuperaAposReabrirArquivo() = runBlocking {
         fixture.seedNote()
@@ -88,14 +104,14 @@ class PhysicalViewModelRestartTest {
         assertTrue(restored!!.binds(text))
 
         val store = newStore()
+        val vm = createVm(store)
         try {
-            val vm = createVm(store)
             awaitHydrated(vm)
             assertEquals(text, vm.eligibleCopyText(msgId, text))
             vm.insertEligibleTextIntoScope(msgId, text)
             assertEquals(text, vm.insertReq.value?.text)
         } finally {
-            store.clear()
+            clearStoreAndAwait(store, vm)
         }
     }
 
@@ -109,11 +125,11 @@ class PhysicalViewModelRestartTest {
         val vm1 = createVm(store1)
         awaitHydrated(vm1)
         assertEquals(text, vm1.eligibleCopyText(msgId, text))
-        store1.clear()
+        clearStoreAndAwait(store1, vm1)
 
         val store2 = newStore()
+        val vm2 = createVm(store2)
         try {
-            val vm2 = createVm(store2)
             awaitHydrated(vm2)
             assertEquals(text, vm2.eligibleCopyText(msgId, text))
             vm2.insertEligibleTextIntoScope(msgId, text)
@@ -122,7 +138,7 @@ class PhysicalViewModelRestartTest {
             assertNotNull(persisted)
             assertTrue(persisted!!.binds(text))
         } finally {
-            store2.clear()
+            clearStoreAndAwait(store2, vm2)
         }
     }
 
@@ -135,14 +151,14 @@ class PhysicalViewModelRestartTest {
         fixture.reopen()
 
         val store = newStore()
+        val vm = createVm(store)
         try {
-            val vm = createVm(store)
             awaitHydrated(vm)
             assertEquals("", vm.eligibleCopyText(msgId, text))
             vm.insertEligibleTextIntoScope(msgId, text)
             assertNull(vm.insertReq.value)
         } finally {
-            store.clear()
+            clearStoreAndAwait(store, vm)
         }
     }
 
@@ -153,9 +169,9 @@ class PhysicalViewModelRestartTest {
         val entity = fixture.seedMessage(msgId, text, prov)
 
         val store = newStore()
+        val vm = createVm(store)
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
         try {
-            val vm = createVm(store)
             val collector = scope.launch { vm.messages.collect {} }
             try {
                 awaitHydrated(vm)
@@ -176,7 +192,7 @@ class PhysicalViewModelRestartTest {
             }
         } finally {
             scope.cancel()
-            store.clear()
+            clearStoreAndAwait(store, vm)
         }
     }
 
@@ -194,13 +210,13 @@ class PhysicalViewModelRestartTest {
         assertNotNull(fixture.provenanceOf(before))
 
         val store = newStore()
+        val vm = createVm(store)
         try {
-            val vm = createVm(store)
             awaitHydrated(vm)
             assertEquals(text, vm.eligibleCopyText(msgId, text))
             assertTrue(vm.historyTextFor(msgId, text, fromMe = false).contains("fundamentado"))
         } finally {
-            store.clear()
+            clearStoreAndAwait(store, vm)
         }
     }
 }

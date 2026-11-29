@@ -129,9 +129,12 @@ class PhysicalProviderTest {
         }
     }
 
-    private suspend fun awaitRequest(count: Int = 1): LlmRequest {
-        awaitCondition { fake.calls.get() >= count }
-        return fake.requests[count - 1]
+    private suspend fun awaitRequest(
+        count: Int = 1,
+        provider: FakeProviderSource = fake,
+    ): LlmRequest {
+        awaitCondition { provider.calls.get() >= count }
+        return provider.requests[count - 1]
     }
 
     private suspend fun prepareFocusedVm(store: ViewModelStore, source: ProviderSource = fake): CopilotViewModel {
@@ -275,8 +278,9 @@ class PhysicalProviderTest {
             withTimeout(10_000) { vm2.chatScope.first { it == sectionId } }
 
             vm2.send("Revise o rascunho acima, mais curto")
-            awaitCondition { fake2.calls.get() >= 1 }
-            val secondRequest = awaitRequest(1)
+            // A segunda revisão roda no VM2 com outro provider; ler `fake`
+            // aqui devolveria o primeiro pedido (do VM1).
+            val secondRequest = awaitRequest(1, fake2)
             assertTrue("segunda revisão recebeu o texto do referente imediato",
                 secondRequest.customUserPrompt.orEmpty().contains("A verdade santifica"))
             val second = awaitRevision(firstRevision.id)
