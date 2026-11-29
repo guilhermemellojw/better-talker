@@ -31,6 +31,14 @@ class LibraryChatNavigationTest {
     private fun mainActivity(): String =
         source("src/main/java/com/bettertalker/app/MainActivity.kt")
 
+    private fun libraryRouteBlock(src: String): String {
+        val start = Regex("composable\\(\\s*Routes\\.LIBRARY").find(src)
+            ?: error("rota da Biblioteca não encontrada")
+        val end = Regex("composable\\(\\s*Routes\\.MODEL").find(src, start.range.last)
+            ?: error("fim da rota da Biblioteca não encontrado")
+        return src.substring(start.range.first, end.range.first)
+    }
+
     @Test
     fun bibliotecaTemBotaoAbrirConversa() {
         val src = libraryScreen()
@@ -50,12 +58,7 @@ class LibraryChatNavigationTest {
 
     @Test
     fun mainActivityLigaBotaoDaBiblioteca() {
-        val src = mainActivity()
-        val start = src.indexOf("composable(\n            Routes.LIBRARY")
-        assertTrue("rota da Biblioteca não encontrada", start >= 0)
-        val end = src.indexOf("composable(\n            Routes.MODEL", start)
-        assertTrue("fim da rota da Biblioteca não encontrado", end > start)
-        val block = src.substring(start, end)
+        val block = libraryRouteBlock(mainActivity())
         assertTrue(
             "MainActivity deve passar onOpenChat para LibraryScreen",
             block.contains("onOpenChat =")
@@ -64,10 +67,7 @@ class LibraryChatNavigationTest {
 
     @Test
     fun navegacaoRepetidaNaoDuplicaDestino() {
-        val src = mainActivity()
-        val start = src.indexOf("composable(\n            Routes.LIBRARY")
-        val end = src.indexOf("composable(\n            Routes.MODEL", start)
-        val block = src.substring(start, end)
+        val block = libraryRouteBlock(mainActivity())
         assertTrue(
             "abertura repetida deve usar launchSingleTop",
             block.contains("launchSingleTop = true")
