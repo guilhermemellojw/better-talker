@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#97 — BETA-UX/P17 — Abrir conversa na Biblioteca (P16-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/97) | Referências e UX | `b5912c5f6035` | Pendente |
+| [#97 — BETA-UX/P17 — Abrir conversa na Biblioteca (P16-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/97) | Referências e UX | `f8f067c45d4f` | Pendente |
 | [#96 — BETA-TRUST/P16 — elegibilidade de card e referente AI-09 (Draft)](https://github.com/guilhermemellojw/better-talker/pull/96) | TRUST | `943458986b65` | Verde (com ignorados) |
 | [#95 — BETA-QA/P14 — fix dos 4 testes físicos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/95) | Beta e infraestrutura | `02491822cbf5` | Verde (com ignorados) |
 | [#94 — BETA-RELEASE/P10.2 — P101 update integrity (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/94) | Beta e infraestrutura | `d8b769470e13` | Verde (com ignorados) |
