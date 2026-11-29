@@ -1,7 +1,9 @@
 # BETA-UX/P17 — P16-D2: Abrir conversa na Biblioteca
 
-**Estado:** PR Draft, sem merge, assinatura, ADB, instalação, bump de versão ou
-publicação. Nenhuma frente nova foi iniciada.
+**Estado:** correção pronta em branch de trabalho, sem merge, assinatura, ADB,
+instalação, bump de versão ou publicação de release. A abertura do PR Draft
+ficou **BLOQUEADA** pela perda de credenciais GitHub/`gh` após reinicialização
+do harness. Nenhuma frente nova foi iniciada.
 
 **Baseline:** `02491822cbf52a6935a47a6fb93ed050db170261`.  
 **Defeito:** P16-D2 — na aba Biblioteca, `content-desc="Abrir conversa"` não
@@ -73,9 +75,12 @@ repetidos sem duplicação, demais caminhos e acessibilidade.
 
 ## 5. CI
 
-O CI do SHA final do PR #88-executável será registrado no comentário externo
-com HEAD/base/resultado. Nenhum APK assinado, instalação, ADB ou LLM pago foi
-executado nesta rodada.
+**CI ainda não observado.** Após a reinicialização do harness, `gh` e as
+credenciais Git deixaram de estar disponíveis; `git push` falhou com
+`could not read Username for https://github.com`, embora a branch remota
+`fix/beta-p17-library-chat-nav` já esteja no commit local. Nenhuma execução de
+workflow foi iniciada por esta missão. Nenhum APK assinado, instalação, ADB ou
+LLM pago foi executado nesta rodada.
 
 ## 6. Roteiro físico focal para D
 
@@ -88,7 +93,14 @@ executado nesta rodada.
    nota correspondente; Voltar retorna à Biblioteca.
 7. Confirmar que as abas Assistente/Preparo/Treino/Palco seguem inalteradas.
 
-## 7. Handoff para C
+## 7. Publicação pendente
+
+Para concluir a entrega é necessário restaurar `gh`/credenciais Git, abrir o
+PR Draft a partir de `fix/beta-p17-library-chat-nav`, confirmar o CI no SHA
+`7c5b33a17bc1a666d28143310ef9ffb1dd52921f` e registrar HEAD/base/resultado no
+comentário externo. Nenhum merge/dispatch foi feito.
+
+## 8. Handoff para C
 
 C deve revisar o delta focal (Biblioteca + Routes + MainActivity), a matriz de
 testes e o resultado do CI; D executa o roteiro físico acima. B/PQA permanece
