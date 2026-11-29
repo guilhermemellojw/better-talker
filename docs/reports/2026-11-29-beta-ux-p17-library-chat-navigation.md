@@ -1,11 +1,12 @@
 # BETA-UX/P17 — P16-D2: Abrir conversa na Biblioteca
 
-**Estado:** correção pronta em branch de trabalho, sem merge, assinatura, ADB,
-instalação, bump de versão ou publicação de release. A abertura do PR Draft
-ficou **BLOQUEADA** pela perda de credenciais GitHub/`gh` após reinicialização
-do harness. Nenhuma frente nova foi iniciada.
+**Estado:** PR Draft #97 publicado, sem merge, assinatura, ADB, instalação,
+bump de versão ou publicação de release. Nenhuma frente nova foi iniciada.
 
-**Baseline:** `02491822cbf52a6935a47a6fb93ed050db170261`.  
+**Baseline:** `02491822cbf52a6935a47a6fb93ed050db170261` (base do PR #96:
+`fix/physical-tests-p14`).
+**HEAD final:** `b5912c5f6035391e610821247db41b5a931a2345`.
+**Código da correção:** `7c5b33a17bc1a666d28143310ef9ffb1dd52921f`.
 **Defeito:** P16-D2 — na aba Biblioteca, `content-desc="Abrir conversa"` não
 abre a conversa; o app permanece na Biblioteca.
 
@@ -38,10 +39,11 @@ FAIL navegacao singleTop
 rc=1
 ```
 
-A suíte JVM `LibraryChatNavigationTest` foi adicionada no mesmo desenho; a
-execução local via Gradle foi bloqueada apenas por ausência de Android SDK
-(`local.properties`/`ANDROID_HOME`), sem APK/ADB. O CI do PR executa a suíte
-com SDK disponível.
+A suíte JVM `LibraryChatNavigationTest` foi adicionada no mesmo desenho. Com
+`ANDROID_HOME`/`ANDROID_SDK_ROOT` configurados para o SDK restaurado, a suíte
+focal executou localmente: `testPublicAppDebugUnitTest` e
+`testSyncBetaDebugUnitTest`, **11/11 OK** em cada sabor (5 testes P17 + 6
+`RoutesTest`), sem APK assinado/ADB.
 
 ## 3. Correção mínima
 
@@ -75,12 +77,10 @@ repetidos sem duplicação, demais caminhos e acessibilidade.
 
 ## 5. CI
 
-**CI ainda não observado.** Após a reinicialização do harness, `gh` e as
-credenciais Git deixaram de estar disponíveis; `git push` falhou com
-`could not read Username for https://github.com`, embora a branch remota
-`fix/beta-p17-library-chat-nav` já esteja no commit local. Nenhuma execução de
-workflow foi iniciada por esta missão. Nenhum APK assinado, instalação, ADB ou
-LLM pago foi executado nesta rodada.
+Workflow: `.github/workflows/android-build.yml`. O resultado no SHA final
+`b5912c5f6035391e610821247db41b5a931a2345` é registrado no comentário externo
+do PR #97. Nenhum APK assinado, instalação, ADB ou LLM pago foi executado
+nesta rodada.
 
 ## 6. Roteiro físico focal para D
 
@@ -93,12 +93,11 @@ LLM pago foi executado nesta rodada.
    nota correspondente; Voltar retorna à Biblioteca.
 7. Confirmar que as abas Assistente/Preparo/Treino/Palco seguem inalteradas.
 
-## 7. Publicação pendente
+## 7. Publicação
 
-Para concluir a entrega é necessário restaurar `gh`/credenciais Git, abrir o
-PR Draft a partir de `fix/beta-p17-library-chat-nav`, confirmar o CI no SHA
-`7c5b33a17bc1a666d28143310ef9ffb1dd52921f` e registrar HEAD/base/resultado no
-comentário externo. Nenhum merge/dispatch foi feito.
+PR Draft #97 aberto sobre `fix/physical-tests-p14`, base do PR #96, a partir de
+`fix/beta-p17-library-chat-nav`. Push realizado sem force. Nenhum merge ou
+dispatch foi feito.
 
 ## 8. Handoff para C
 
