@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#105 — COORD-OPS/P9.9 — preflight final: verificação no runner, RUN_ID e classificação (Draft)](https://github.com/guilhermemellojw/better-talker/pull/105) | Outros | `56226ac0cd33` | Pendente |
+| [#105 — COORD-OPS/P9.9 — preflight final: verificação no runner, RUN_ID e classificação (Draft)](https://github.com/guilhermemellojw/better-talker/pull/105) | Outros | `450b53ac9706` | Pendente |
 | [#104 — COORD-TRANSPORT/P10.3 — ponte mínima de envio supervisionado (Draft)](https://github.com/guilhermemellojw/better-talker/pull/104) | Outros | `824c932e5a7f` | Verde (com ignorados) |
 | [#103 — COORD-OPS/P9.8 — habilitar dispatch P9 na main (documental/operacional) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/103) | Outros | `4f3f1931694b` | Verde (com ignorados) |
 | [#102 — DEBUG-FIRST/P21.1 — referente persistido e teardown (Draft)](https://github.com/guilhermemellojw/better-talker/pull/102) | Outros | `ecfbda0548df` | Verde (com ignorados) |
