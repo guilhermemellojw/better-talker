@@ -2,6 +2,7 @@ package com.bettertalker.app.ui.assistant
 
 import com.bettertalker.app.data.util.STOPWORDS_PT
 import com.bettertalker.app.data.util.normalizeText
+import com.bettertalker.app.ui.copilot.isDirectBibleRead
 
 /** Nota mínima para o roteador global (sem Room/Compose). */
 data class GlobalNote(
@@ -42,6 +43,8 @@ sealed interface GlobalRoute {
     data class AskNoteForAction(val action: GlobalNoteAction) : GlobalRoute
     data object ConfigureAi : GlobalRoute
     data object Help : GlobalRoute
+    /** J05/P17 — leitura literal: resposta local determinística, sem provider. */
+    data class BibleRead(val text: String) : GlobalRoute
     data class Chat(val text: String) : GlobalRoute
     data class Confirm(val pending: GlobalPending) : GlobalRoute
     data object Cancel : GlobalRoute
@@ -124,6 +127,10 @@ object GlobalIntentRouter {
                 resolveChoice(text, pending)?.let { return it }
             }
         }
+
+        // J05/P17 — leitura direta da TNM antes de qualquer comando de navegação
+        // e antes do LLM. Mesmo classificador do mentor contextual.
+        if (isDirectBibleRead(text)) return GlobalRoute.BibleRead(text)
 
         if (HELP_HINTS.any { norm.contains(it) }) return GlobalRoute.Help
         if (LIST_HINTS.any { norm.contains(it) }) return GlobalRoute.ListNotes
