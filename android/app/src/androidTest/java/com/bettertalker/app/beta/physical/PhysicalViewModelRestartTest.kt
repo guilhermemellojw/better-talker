@@ -83,8 +83,10 @@ class PhysicalViewModelRestartTest {
      */
     private suspend fun clearStoreAndAwait(store: ViewModelStore, vm: CopilotViewModel) {
         store.clear()
+        // P21.1 — `join()` espera os filhos (coletores Room) terminarem;
+        // `isCompleted` sozinho observava apenas o estado do Job raiz.
         withTimeout(10_000) {
-            while (vm.viewModelScope.coroutineContext[Job]?.isCompleted != true) delay(10)
+            vm.viewModelScope.coroutineContext[Job]?.join()
         }
     }
 
