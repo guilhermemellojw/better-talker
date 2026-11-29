@@ -1,0 +1,235 @@
+name: COORD-OPS/P9 disposable
+
+# Opt-in exclusivo para a janela P9. Não roda em push/PR e não é disparado por
+# este PR. O workflow precisa estar no mesmo SHA certificado e run_attempt=1.
+on:
+  workflow_dispatch:
+    inputs:
+      p9_full:
+        description: 'Executar a homologação P9 sintética no runner descartável'
+        required: true
+        default: false
+        type: boolean
+      certified_sha:
+        description: 'SHA 40-hex aprovado por B/P9.5'
+        required: true
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coord-ops-p9
+  cancel-in-progress: false
+
+jobs:
+  p9-disposable:
+    name: P9 wrapper sintético (runner descartável)
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.p9_full == true && github.run_attempt == 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      CERTIFIED_SHA: ${{ inputs.certified_sha }}
+      RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      WORK_ROOT: /tmp/coord-trust-p9-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Validar SHA e tentativa
+        run: |
+          set -euo pipefail
+          certified="${CERTIFIED_SHA:-}"
+          [[ "$certified" =~ ^[0-9a-f]{40}$ ]] || { echo "CERTIFIED-SHA-INVALID"; exit 1; }
+          [ "$GITHUB_SHA" = "$certified" ] || { echo "GITHUB-SHA-DIVERGENT"; exit 1; }
+          [ "${GITHUB_RUN_ATTEMPT:-}" = "1" ] || { echo "RUN-ATTEMPT-BLOCKED"; exit 1; }
+          echo "CERTIFIED-SHA-OK $certified"
+
+      - name: Checkout do SHA certificado (somente leitura)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ env.CERTIFIED_SHA }}
+          persist-credentials: false
+
+      - name: Verificar checkout exato
+        run: |
+          set -euo pipefail
+          actual="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          [ "$actual" = "$CERTIFIED_SHA" ] || { echo "CHECKOUT-SHA-DIVERGENT"; exit 1; }
+          test -f "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_wrapper.py"
+          test -f "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_pilot.py"
+          echo "CHECKOUT-SHA-OK $actual"
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Pré-condições e custo zero
+        run: |
+          set -euo pipefail
+          sudo -n true
+          command -v setpriv
+          command -v unshare
+          command -v setsid
+          command -v mount
+          command -v ssh-keygen
+          command -v python3
+          [ "$(id -u)" != "0" ] || { echo "RUNNER-MUST-NOT-BE-ROOT"; exit 1; }
+          [ "${GITHUB_RUN_ATTEMPT:-}" = "1" ] || { echo "RUN-ATTEMPT-BLOCKED"; exit 1; }
+          python3 -c 'import sys; assert sys.version_info >= (3, 12), sys.version_info'
+          # UIDs/GIDs do wrapper devem estar livres; o NSS do serviço/signer é efêmero.
+          for uid in 65533 65600 65601 65602 65603 65604; do
+            if getent passwd "$uid" >/dev/null; then echo "UID-OCUPADO-$uid"; exit 1; fi
+          done
+          if getent group 65533 >/dev/null; then echo "GID-OCUPADO-65533"; exit 1; fi
+          # Repositório público + runner padrão: sem larger runner nem minutos pagos.
+          echo "RUNNER-STANDARD-UBUNTU-PUBLIC-COST-ZERO-CONDITIONAL"
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          mkdir -p "$OUT" "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
+
+      - name: Plano do wrapper (sem serviço)
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          mkdir -p "$OUT"
+          python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_wrapper.py" \
+            --plan --repo "$GITHUB_WORKSPACE" --output "$OUT" \
+            --work-root "$WORK_ROOT" --run-id "$RUN_ID" \
+            --certified-sha "$CERTIFIED_SHA" \
+            > "$OUT/p9-plan.json"
+          echo "P9-PLAN-OK"
+
+      - name: Executar wrapper na árvore isolada (opt-in)
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          HOME_DIR="$RUNNER_TEMP/coord-ops-p9-home"
+          TMP_DIR="$RUNNER_TEMP/coord-ops-p9-tmp"
+          EXIT_FILE="$RUNNER_TEMP/p9-exit"
+          set +e
+          sudo -n timeout --signal=TERM --kill-after=30 600 \
+            setsid --wait unshare -n -- /usr/bin/env -i \
+            HOME="$HOME_DIR" TMPDIR="$TMP_DIR" \
+            PATH="$pythonLocation/bin:/usr/local/bin:/usr/bin:/bin" \
+            LANG=C LC_ALL=C \
+            PYTHONPATH="$GITHUB_WORKSPACE/.opencode/scripts" \
+            COORD_P9_RUN_ID="$RUN_ID" \
+            python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_wrapper.py" \
+              --execute --repo "$GITHUB_WORKSPACE" --output "$OUT" \
+              --work-root "$WORK_ROOT" --run-id "$RUN_ID" \
+              --certified-sha "$CERTIFIED_SHA" --source-head "$CERTIFIED_SHA" \
+              > "$OUT/p9-execute.log" 2>&1
+          rc=$?
+          set -e
+          echo "$rc" > "$EXIT_FILE"
+          echo "P9_EXIT=$rc"
+          case "$rc" in
+            0) echo "P9-RESULT-PASS" ;;
+            2) echo "P9-RESULT-BLOCKED" ;;
+            *) echo "P9-RESULT-FAIL" ;;
+          esac
+
+      - name: Sanitizar evidências
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          python3 - "$RUNNER_TEMP" "$GITHUB_WORKSPACE" "$OUT" "$WORK_ROOT" "$RUNNER_TEMP/p9-exit" <<'PY'
+          import json, os, re, sys
+          runner_temp, workspace, out, work_root, exit_file = sys.argv[1:6]
+          replacements = (runner_temp, workspace, work_root)
+          private_key = re.compile(
+              r"-----BEGIN (?:OPENSSH )?PRIVATE KEY-----.*?"
+              r"-----END (?:OPENSSH )?PRIVATE KEY-----", re.S)
+          os.makedirs(out, exist_ok=True)
+          for name in ("p9-wrapper-summary.json", "p9-driver-summary.json",
+                       "p9-cleanup.json", "p9-plan.json", "p9-execute.log"):
+              source = os.path.join(out, name)
+              if not os.path.isfile(source):
+                  continue
+              with open(source, encoding="utf-8", errors="replace") as handle:
+                  text = handle.read()
+              for value in replacements:
+                  text = text.replace(value, "<path>")
+              text = private_key.sub("<redacted-private-key>", text)
+              with open(source + ".sanitized", "w", encoding="utf-8") as handle:
+                  handle.write(text)
+          try:
+              rc = int(open(exit_file, encoding="utf-8").read().strip())
+          except (OSError, ValueError):
+              rc = 1
+          result = {"exit_code": rc,
+                    "result": "PASS" if rc == 0 else
+                              "BLOCKED" if rc == 2 else "FAIL"}
+          with open(os.path.join(out, "p9-result.json.sanitized"), "w",
+                    encoding="utf-8") as handle:
+              json.dump(result, handle, sort_keys=True)
+              handle.write("\n")
+          print("P9-LOGS-SANITIZED")
+          PY
+
+      - name: Publicar evidências sanitizadas
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coord-ops-p9
+          path: |
+            ${{ runner.temp }}/coord-ops-p9-out/*.sanitized
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Limpeza independente da árvore
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          sudo -n python3 - "$RUN_ID" <<'PY'
+          import os, signal, sys, time
+          markers = (
+              ("COORD_P9_RUN_ID=" + sys.argv[1]).encode("ascii", "strict"),
+              ("COORD_TRUST_RUN_ID=" + sys.argv[1]).encode("ascii", "strict"),
+          )
+          groups = set()
+          for entry in os.listdir("/proc"):
+              if not entry.isdigit():
+                  continue
+              try:
+                  with open(f"/proc/{entry}/environ", "rb") as handle:
+                      environ = handle.read()
+                  with open(f"/proc/{entry}/stat", encoding="utf-8") as handle:
+                      fields = handle.read().split()
+                  if any(marker in environ for marker in markers):
+                      groups.add(int(fields[4]))
+              except (OSError, ValueError, IndexError):
+                  continue
+          for pgid in sorted(groups):
+              if pgid <= 1:
+                  continue
+              try:
+                  os.killpg(pgid, signal.SIGTERM)
+              except OSError:
+                  pass
+          time.sleep(0.3)
+          for pgid in sorted(groups):
+              if pgid <= 1:
+                  continue
+              try:
+                  os.killpg(pgid, signal.SIGKILL)
+              except OSError:
+                  pass
+          print(f"P9-CLEANUP-PGRPS={len(groups)}")
+          PY
+          sudo -n rm -rf -- "$WORK_ROOT" "$OUT" \
+            "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
+          echo "P9-CLEANUP-OK"
+
+      - name: Resultado final (PASS/BLOCKED/FAIL)
+        if: always()
+        run: |
+          set -euo pipefail
+          rc="$(cat "$RUNNER_TEMP/p9-exit" 2>/dev/null || echo 1)"
+          case "$rc" in
+            0) echo "P9_FINAL=PASS"; exit 0 ;;
+            2) echo "P9_FINAL=BLOCKED"; exit 2 ;;
+            *) echo "P9_FINAL=FAIL"; exit 1 ;;
+          esac
