@@ -80,6 +80,28 @@ data class DeliveryProvenance(
      * nota, escopo, alvo, autoridade das fontes e hash devem ser idênticos
      * aos capturados antes da geração. Qualquer divergência falha fechado.
      */
+    /**
+     * P21 — validação do vínculo recém-gravado por uma revisão.
+     * O referente é imediato ([source.messageId]); a autoridade original
+     * permanece em [originalSourceMessageId].
+     */
+    fun matchesRewritten(
+        messageId: String,
+        expectedText: String,
+        expectedTargetKey: String?,
+        expectedScope: String?,
+        source: DeliveryProvenance,
+    ): Boolean = this.messageId == messageId &&
+        this.noteId == source.noteId &&
+        this.scopeId == expectedScope &&
+        this.targetKey == expectedTargetKey &&
+        binds(expectedText) &&
+        this.corpus == source.corpus &&
+        this.questionRefs == source.questionRefs &&
+        this.rejected == source.rejected &&
+        this.sourceMessageId == source.messageId &&
+        this.originalSourceMessageId == (source.originalSourceMessageId ?: source.messageId)
+
     fun stillValidAfterProvider(
         expected: DeliveryProvenance,
         currentPayload: Map<String, String>,

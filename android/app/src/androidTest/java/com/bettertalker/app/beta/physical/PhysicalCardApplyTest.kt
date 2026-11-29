@@ -15,6 +15,7 @@ import com.bettertalker.app.data.db.ChatEntity
 import com.bettertalker.app.data.util.ChatCodec
 import com.bettertalker.app.ui.copilot.CopilotViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -83,6 +84,13 @@ class PhysicalCardApplyTest {
         }
     }
 
+    /** P21 — a coleta de `messages` dispara a hidratação de proveniência. */
+    private suspend fun awaitHydrated(vm: CopilotViewModel, id: String) {
+        withTimeout(10_000) {
+            vm.messages.first { list -> list.any { it.id == id } }
+        }
+    }
+
     private suspend fun payloadOf(id: String): CardPayload? =
         fixture.message(id)?.let { CardPayload.fromMap(ChatCodec.unescMap(it.payload)) }
 
@@ -131,6 +139,7 @@ class PhysicalCardApplyTest {
         val store = newStore()
         val vm = createVm(store)
         try {
+            awaitHydrated(vm, cardId)
             vm.appendCard(cardId)
             awaitCondition {
                 fixture.db.speechSectionDao().get(sectionId)!!
@@ -154,8 +163,9 @@ class PhysicalCardApplyTest {
         val store = newStore()
         val vm = createVm(store)
         try {
-            // P14 — aguarda hidratação de mensagens/proveniência antes de
-            // verificar elegibilidade do card.
+            // P21 — a condição observável é a hidratação do fluxo de mensagens;
+            // sem ela, a elegibilidade não pode ser avaliada.
+            awaitHydrated(vm, cardId)
             awaitCondition { vm.eligibleCardCopyText(cardId, cardText).isNotEmpty() }
             val edited = "<p>corpo editado concorrentemente</p>"
             val current = fixture.db.speechSectionDao().get(sectionId)!!
