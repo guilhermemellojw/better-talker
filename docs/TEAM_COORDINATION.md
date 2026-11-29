@@ -88,6 +88,34 @@ Estados nunca equivalentes:
 
 Para cada PR registrar: base/main SHA, HEAD, escopo/diff, autor/revisor, execução exata dos testes, quais **não** foram executados, checks CI/URLs, dados/dispositivo afetados, contratos negativos, defeitos P0–P3, dependências, decisão e próximo passo. Não dizer que passou apenas porque o agente relatou; verificar GitHub ou declarar indisponível.
 
+## 5.1. Política DEBUG FIRST — validar no aparelho antes de certificar release
+
+**Decisão do mantenedor: 29/11/2026.** A rodada beta.3 (84) de compilação/assinatura já em curso segue o plano autorizado. A partir da próxima correção, a metodologia operacional é **ciclos curtos de desenvolvimento e validação física, certificação formal somente para candidatos consolidados**. Esta seção prevalece sobre a ordem dos passos intermediários da seção 5, sem suprimir seus gates de merge/release ou ampliar permissões.
+
+### Ciclo rápido (desenvolvimento)
+
+1. Reproduzir o defeito, registrar prioridade, dono, base/HEAD, condição de aceite e cenário no aparelho.
+2. Implementar a menor correção na branch/worktree do responsável; executar testes focados (incluindo negativos e regressões pertinentes ao risco). Preferir fail-first quando reproduzível.
+3. Compilar incrementalmente a variante debug correspondente ao produto, normalmente `cd android && ./gradlew :app:assemblePublicAppDebug`. O Gradle usa assinatura de desenvolvimento automática; não usar a chave oficial nem incrementar a versão a cada iteração. Conferir variante, pacote, SHA do APK e commit (ou registrar delta local não comitado) antes de instalar.
+4. Após autorização do mantenedor para o ciclo e o aparelho designado, instalar/atualizar **somente** `com.bettertalker.app.debug` e validar o cenário físico, incluindo regressão focal. D coordena a exclusividade do aparelho; o autor pode executar QA autorizado sem handoff obrigatório.
+5. Se falhar, retornar à correção e repetir 2–4. Agrupar ajustes independentes quando conveniente; não exigir assinatura release, auditoria ampla, relatório extenso, novo bump, nova rodada de aprovação formal ou suíte integral a cada iteração. CI automática permanece habilitada; testes focados e evidências são obrigatórios, não adiados indiscriminadamente.
+
+A versão debug e a versão distribuível (`com.bettertalker.app`) usam a mesma linha de código, com armazenamento e certificados distintos. Manter chave debug estável no ambiente de desenvolvimento para atualizações incrementais; se houver incompatibilidade de assinatura, interromper e solicitar decisão, nunca desinstalar/limpar dados automaticamente. Confirmar identidade e integridade dos artefatos; dados sintéticos e acervo local devem ser preparados também no debug, pois não são compartilhados com release. Não copiar chaves, dados pessoais ou credenciais entre variantes. Não alterar produção para fazer um teste passar.
+
+**Evidência mínima por iteração:** ID do defeito, SHA/base ou delta local, variante/pacote e hash do APK, aparelho, passos, resultado real (PASS/FAIL/BLOCKED/NÃO EXECUTADO), testes focais e próxima ação. Um registro acumulado por ciclo basta; não gerar relatórios ou handoffs repetidos por hábito. Logs JUnit efetivos, e não somente o exit code do ADB, determinam o resultado. Um build debug aprovado não é homologação de release.
+
+### Gate de candidato consolidado (release)
+
+Quando os defeitos conhecidos do escopo estiverem resolvidos no debug, com evidência e revisão proporcional independente, C ou o integrador designado consolida os deltas sobre base identificada, verifica dependências, executa suítes completas e CI pertinente ao SHA final. Só então solicitar aprovação específica para versão/build e assinatura release. Compilar app e instrumentação correspondentes ao mesmo commit; assinar com certificado oficial conforme [RELEASE.md](RELEASE.md), verificar integridade, pacote, versão e configuração de produção. D valida no aparelho a release assinada: instalação/atualização, regressão, cenários críticos, diferenças debug/release e dados, e emite parecer GO/NO-GO. Não distribuir antes dos gates vigentes, revisão independente e autorização explícita do mantenedor. Falha exclusiva da release exige correção e novo candidato assinado; não declarar debug como substituto.
+
+### Coordenação e limites
+
+A–E mantêm suas especializações e worktrees; a coordenação atribui um dono por defeito e agrupa testes físicos para reduzir filas. A/B/E podem corrigir em paralelo quando o escopo não conflitar; C integra/builda quando necessário; D prioriza reproduções e retestes físicos. Não reatribuir trabalho já em curso sem necessidade. Usar Gradle incremental e evitar builds pesados simultâneos no notebook. Revisão cruzada permanece obrigatória antes da aprovação para merge; recertificar somente o delta afetado quando adequado.
+
+A autorização de ciclo debug pode abranger instalações e retestes repetidos no pacote de desenvolvimento e aparelho identificados, sem pedir nova confirmação a cada alteração dentro do escopo. **Não** autoriza limpeza destrutiva, `pm clear`, uninstall, downgrade, restauração, migração de schema, ações sobre release, mudança de provedor/segredo, LLM pago, merge, tag, publicação ou comunicação automatizada; essas ações seguem os gates específicos existentes. Backup/snapshot e recuperação são proporcionais ao risco; fixture descartável sem dados importantes pode dispensar backup somente por decisão explícita do mantenedor. A dispensa no A34 não se estende a dados reais de usuários nem à keystore.
+
+P0/P1 de fontes TNM/jw.org, proveniência, consentimento, isolamento, privacidade, perda de dados ou segurança mantêm prioridade e exigem testes negativos e revisão independente proporcional antes de exposição. Não diminuir cobertura obrigatória para acelerar; antecipar a descoberta de defeitos e concentrar as etapas caras no final. Quando a hipótese depende de assinatura, R8, manifest/configuração release ou atualização real, solicitar uma validação release focal antes do gate final, com justificativa e autorização. Modos SHADOW/ASSISTED/DELEGATED e política de custo não mudam.
+
 ## 6. Gestão colaborativa de gargalos
 
 - **Toda entrega gera uma decisão de coordenação:** resultado comprovado → bloqueios → colaboração possível → próxima tarefa independente.
@@ -101,7 +129,7 @@ Para cada PR registrar: base/main SHA, HEAD, escopo/diff, autor/revisor, execuç
 ## 7. Proteções operacionais permanentes
 
 - **Sem autorização explícita:** nenhum merge em `main`, push direto em `main`, rebase/force-push de outros agentes, tag/release, versionCode/versionName, migração Room, destruição de dados, alteração de segredo, política TRUST, distribuição ou provedor.
-- **A34:** não usar `connected*AndroidTest`, `uninstall` ou `pm clear` como rotina. Qualquer teste físico/instrumentado que altere estado exige autorização específica, executores seguros, pré-condições, assinatura, snapshot e plano de recuperação. Emulador descartável com dados sintéticos é preferível para validar isolamento, mas sua execução também deve ser autorizada.
+- **A34:** não usar `connected*AndroidTest`, `uninstall` ou `pm clear` como rotina. Qualquer teste físico/instrumentado que altere estado exige autorização de escopo e executores seguros, conforme §5.1; preservar dados e aplicar snapshot/plano de recuperação quando o risco exigir. A assinatura de debug automática é suficiente para o ciclo debug autorizado; release mantém a assinatura oficial e os gates próprios. Emulador descartável com dados sintéticos é preferível para validar isolamento, mas sua execução também deve ser autorizada.
 - **GitHub:** código, workflows, SHA, PR e relatórios versionados constituem evidência; mensagens de agente são relatos, não certificados.
 - **Fonte factual:** `RECORD_MATCH`, estrutura, hash calculado localmente e referência reconhecida não comprovam autenticidade editorial, nem apoio semântico da afirmação ao trecho.
 - **Beta:** não sacrificar integridade do editor, consentimento, fontes ou dados para obter um PR a mais.
