@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Language
@@ -71,6 +72,8 @@ fun LibraryScreen(
     onBack: () -> Unit,
     linkNoteId: String? = null,
     onOpenModel: () -> Unit = {},
+    /** P17/P16-D2: abrir a conversa correspondente ao destino da Biblioteca. */
+    onOpenChat: () -> Unit = {},
     /** 5.5: raiz de aba não tem back; linkNote mantém. */
     showBack: Boolean = true,
 ) {
@@ -126,7 +129,15 @@ fun LibraryScreen(
                         }
                     }
                 },
-                title = { Text("Biblioteca (local)") }
+                title = { Text("Biblioteca (local)") },
+                actions = {
+                    IconButton(onClick = onOpenChat) {
+                        Icon(
+                            Icons.Default.Chat,
+                            contentDescription = "Abrir conversa",
+                        )
+                    }
+                },
             )
         },
         snackbarHost = { SnackbarHost(snack) }
