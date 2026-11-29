@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#98 — BETA-LOCAL/P17 (J05/F8) — leitura bíblica determinística no Assistente global (Draft)](https://github.com/guilhermemellojw/better-talker/pull/98) | Beta e infraestrutura | `fea86e094446` | Pendente |
+| [#98 — BETA-LOCAL/P17 (J05/F8) — leitura bíblica determinística no Assistente global (Draft)](https://github.com/guilhermemellojw/better-talker/pull/98) | Beta e infraestrutura | `fea86e094446` | Verde |
 | [#97 — BETA-UX/P17 — Abrir conversa na Biblioteca (P16-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/97) | Referências e UX | `f8f067c45d4f` | Verde (com ignorados) |
 | [#96 — BETA-TRUST/P16 — elegibilidade de card e referente AI-09 (Draft)](https://github.com/guilhermemellojw/better-talker/pull/96) | TRUST | `943458986b65` | Verde (com ignorados) |
 | [#95 — BETA-QA/P14 — fix dos 4 testes físicos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/95) | Beta e infraestrutura | `02491822cbf5` | Verde (com ignorados) |
@@ -85,7 +85,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=79.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 1.1 dias (referência fixa: 2026-11-29).
-- Estados de check dos PRs abertos: Pendente=1, Verde=6, Verde (com ignorados)=9.
+- Estados de check dos PRs abertos: Verde=7, Verde (com ignorados)=9.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
