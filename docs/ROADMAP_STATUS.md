@@ -5,7 +5,7 @@
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `de3f8f48179aaf501304bc8a7b3ad6490ed095ca`
 - Checks da `main` consultada: **Verde (com ignorados)**
-- PRs encontrados na janela de consulta: **94** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-29.
+- PRs encontrados na janela de consulta: **95** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-29.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -16,7 +16,7 @@
 | Mentor | 0 | 22 | 0 |
 | Referências e UX | 1 | 12 | 0 |
 | TRUST | 2 | 14 | 0 |
-| Beta e infraestrutura | 7 | 11 | 0 |
+| Beta e infraestrutura | 8 | 11 | 0 |
 | Documentação | 2 | 9 | 0 |
 | Outros | 3 | 11 | 0 |
 
@@ -24,6 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
+| [#98 — BETA-LOCAL/P17 (J05/F8) — leitura bíblica determinística no Assistente global (Draft)](https://github.com/guilhermemellojw/better-talker/pull/98) | Beta e infraestrutura | `fea86e094446` | Pendente |
 | [#97 — BETA-UX/P17 — Abrir conversa na Biblioteca (P16-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/97) | Referências e UX | `f8f067c45d4f` | Pendente |
 | [#96 — BETA-TRUST/P16 — elegibilidade de card e referente AI-09 (Draft)](https://github.com/guilhermemellojw/better-talker/pull/96) | TRUST | `943458986b65` | Verde (com ignorados) |
 | [#95 — BETA-QA/P14 — fix dos 4 testes físicos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/95) | Beta e infraestrutura | `02491822cbf5` | Verde (com ignorados) |
@@ -80,11 +81,11 @@
 ## Métricas operacionais observáveis
 
 - Janela efetiva da coleta: 2026-11-16 a 2026-11-29 (até 300 PRs, ordenados por `updated_at`).
-- PRs abertos: **15**; desses, Drafts: **15**.
+- PRs abertos: **16**; desses, Drafts: **16**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=79.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 1.1 dias (referência fixa: 2026-11-29).
-- Estados de check dos PRs abertos: Pendente=1, Verde=6, Verde (com ignorados)=8.
+- Estados de check dos PRs abertos: Pendente=2, Verde=6, Verde (com ignorados)=8.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
