@@ -5,7 +5,7 @@
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `de3f8f48179aaf501304bc8a7b3ad6490ed095ca`
 - Checks da `main` consultada: **Verde (com ignorados)**
-- PRs encontrados na janela de consulta: **100** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-29.
+- PRs encontrados na janela de consulta: **101** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-29.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -18,13 +18,14 @@
 | TRUST | 2 | 14 | 0 |
 | Beta e infraestrutura | 9 | 11 | 0 |
 | Documentação | 3 | 9 | 0 |
-| Outros | 5 | 12 | 0 |
+| Outros | 6 | 12 | 0 |
 
 ## PRs abertos
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#103 — COORD-OPS/P9.8 — habilitar dispatch P9 na main (documental/operacional) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/103) | Outros | `4f3f1931694b` | Pendente |
+| [#104 — COORD-TRANSPORT/P10.3 — ponte mínima de envio supervisionado (Draft)](https://github.com/guilhermemellojw/better-talker/pull/104) | Outros | `e57864d8175c` | Pendente |
+| [#103 — COORD-OPS/P9.8 — habilitar dispatch P9 na main (documental/operacional) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/103) | Outros | `4f3f1931694b` | Verde (com ignorados) |
 | [#102 — DEBUG-FIRST/P21.1 — referente persistido e teardown (Draft)](https://github.com/guilhermemellojw/better-talker/pull/102) | Outros | `ecfbda0548df` | Verde (com ignorados) |
 | [#101 — BETA-LOCAL/P21 (P20-D1) — leitura bíblica contextual não depende de esboço (Draft)](https://github.com/guilhermemellojw/better-talker/pull/101) | Beta e infraestrutura | `7ec59bdfd211` | Verde |
 | [#99 — docs: oficializar DEBUG FIRST e homologação release consolidada (D-010)](https://github.com/guilhermemellojw/better-talker/pull/99) | Documentação | `3d11090c43de` | Verde (com ignorados) |
@@ -85,11 +86,11 @@
 ## Métricas operacionais observáveis
 
 - Janela efetiva da coleta: 2026-11-16 a 2026-11-29 (até 300 PRs, ordenados por `updated_at`).
-- PRs abertos: **20**; desses, Drafts: **19**.
+- PRs abertos: **21**; desses, Drafts: **20**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=80.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 1.2 dias (referência fixa: 2026-11-29).
-- Estados de check dos PRs abertos: Pendente=1, Verde=8, Verde (com ignorados)=11.
+- Estados de check dos PRs abertos: Pendente=1, Verde=8, Verde (com ignorados)=12.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
