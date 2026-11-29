@@ -756,6 +756,14 @@ internal fun isDirectBibleRead(topic: String): Boolean {
     return direct.containsMatchIn(topic)
 }
 
+/**
+ * P21 (P20-D1) — leitura literal da TNM NÃO depende de esboço vinculado.
+ *
+ * Tarefas que realmente precisam de material da nota (explicar, aplicar,
+ * gerar ideias) continuam exigindo vínculo. Este gate é puro e testável.
+ */
+internal fun askRequiresOutline(topic: String): Boolean = !isDirectBibleRead(topic)
+
 /** P2 — seam REAL usado por `answerAsk`: ref exata → TNM indexada → rótulo. */
 internal fun retrieveBibleForAsk(
     topic: String,
@@ -9243,7 +9251,9 @@ class CopilotViewModel(
         finalResponse: Boolean = false,
         simplify: Boolean = false,
     ) {
-        if (needOutline()) {
+        // P21 (P20-D1): a leitura direta da TNM é resolvida SEM esboço.
+        // O gate permanece integral para tarefas que dependem de material da nota.
+        if (askRequiresOutline(topic) && needOutline()) {
             post(false, "text", ChatCodec.escMap(mapOf(
                 "text" to "Para responder com base nos materiais, toque no + e vincule um esboço.")),
                 MessageOrigin.LOCAL, finalResponse = finalResponse)
