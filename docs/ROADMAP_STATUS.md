@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#104 — COORD-TRANSPORT/P10.3 — ponte mínima de envio supervisionado (Draft)](https://github.com/guilhermemellojw/better-talker/pull/104) | Outros | `e57864d8175c` | Pendente |
+| [#104 — COORD-TRANSPORT/P10.3 — ponte mínima de envio supervisionado (Draft)](https://github.com/guilhermemellojw/better-talker/pull/104) | Outros | `824c932e5a7f` | Pendente |
 | [#103 — COORD-OPS/P9.8 — habilitar dispatch P9 na main (documental/operacional) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/103) | Outros | `4f3f1931694b` | Verde (com ignorados) |
 | [#102 — DEBUG-FIRST/P21.1 — referente persistido e teardown (Draft)](https://github.com/guilhermemellojw/better-talker/pull/102) | Outros | `ecfbda0548df` | Verde (com ignorados) |
 | [#101 — BETA-LOCAL/P21 (P20-D1) — leitura bíblica contextual não depende de esboço (Draft)](https://github.com/guilhermemellojw/better-talker/pull/101) | Beta e infraestrutura | `7ec59bdfd211` | Verde |
