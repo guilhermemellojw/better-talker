@@ -4,7 +4,7 @@
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `de3f8f48179aaf501304bc8a7b3ad6490ed095ca`
-- Checks da `main` consultada: **Verde (com ignorados)**
+- Checks da `main` consultada: **Pendente**
 - PRs encontrados na janela de consulta: **98** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-29.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#101 — BETA-LOCAL/P21 (P20-D1) — leitura bíblica contextual não depende de esboço (Draft)](https://github.com/guilhermemellojw/better-talker/pull/101) | Beta e infraestrutura | `7ec59bdfd211` | Pendente |
+| [#101 — BETA-LOCAL/P21 (P20-D1) — leitura bíblica contextual não depende de esboço (Draft)](https://github.com/guilhermemellojw/better-talker/pull/101) | Beta e infraestrutura | `7ec59bdfd211` | Verde |
 | [#99 — docs: oficializar DEBUG FIRST e homologação release consolidada (D-010)](https://github.com/guilhermemellojw/better-talker/pull/99) | Documentação | `3d11090c43de` | Verde (com ignorados) |
 | [#98 — BETA-LOCAL/P17 (J05/F8) — leitura bíblica determinística no Assistente global (Draft)](https://github.com/guilhermemellojw/better-talker/pull/98) | Beta e infraestrutura | `fea86e094446` | Verde |
 | [#97 — BETA-UX/P17 — Abrir conversa na Biblioteca (P16-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/97) | Referências e UX | `f8f067c45d4f` | Verde (com ignorados) |
@@ -87,7 +87,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=80.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 1.2 dias (referência fixa: 2026-11-29).
-- Estados de check dos PRs abertos: Pendente=1, Verde=7, Verde (com ignorados)=10.
+- Estados de check dos PRs abertos: Verde=8, Verde (com ignorados)=10.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
