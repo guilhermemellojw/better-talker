@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#105 — COORD-OPS/P9.9 — preflight final: verificação no runner, RUN_ID e classificação (Draft)](https://github.com/guilhermemellojw/better-talker/pull/105) | Outros | `450b53ac9706` | Falhou |
+| [#105 — COORD-OPS/P9.9 — preflight final: verificação no runner, RUN_ID e classificação (Draft)](https://github.com/guilhermemellojw/better-talker/pull/105) | Outros | `005d1f359bc5` | Pendente |
 | [#104 — COORD-TRANSPORT/P10.3 — ponte mínima de envio supervisionado (Draft)](https://github.com/guilhermemellojw/better-talker/pull/104) | Outros | `8edc01a3a4d5` | Pendente |
 | [#102 — DEBUG-FIRST/P21.1 — referente persistido e teardown (Draft)](https://github.com/guilhermemellojw/better-talker/pull/102) | Outros | `ecfbda0548df` | Verde (com ignorados) |
 | [#101 — BETA-LOCAL/P21 (P20-D1) — leitura bíblica contextual não depende de esboço (Draft)](https://github.com/guilhermemellojw/better-talker/pull/101) | Beta e infraestrutura | `7ec59bdfd211` | Verde |
@@ -90,7 +90,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 1.7 dias (referência fixa: 2026-11-30).
-- Estados de check dos PRs abertos: Falhou=1, Pendente=1, Verde=8, Verde (com ignorados)=11.
+- Estados de check dos PRs abertos: Pendente=2, Verde=8, Verde (com ignorados)=11.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
