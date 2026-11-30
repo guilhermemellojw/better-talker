@@ -95,6 +95,7 @@ class AuthenticatedReport:
         self, *, operation_id: str, mission_id: str, agent_id: str, session_id: str,
         allowlist: cas.ApproverAllowlist, approver_id: str,
         approver_key_fingerprint: str, now,
+        expected_receipt_sha256: str = "", expected_lease_id: str = "",
     ) -> None:
         if self.report.operation_id != operation_id:
             raise ApprovalError("relatório de outra operação")
@@ -108,6 +109,10 @@ class AuthenticatedReport:
             raise ApprovalError("receipt_sha256 inválido")
         if not self.lease_id:
             raise ApprovalError("lease_id ausente")
+        if self.receipt_sha256 != expected_receipt_sha256:
+            raise ApprovalError("receipt_sha256 assinado diverge do persistido")
+        if self.lease_id != expected_lease_id:
+            raise ApprovalError("lease_id assinado diverge do persistido")
         approver = allowlist.find(approver_id, approver_key_fingerprint)
         if approver is None or not approver.active_at(now):
             raise ApprovalError("aprovador do relatório ausente/inativo")

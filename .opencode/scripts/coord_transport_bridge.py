@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Dict, Optional
 
 import coord_communication as cc
@@ -32,6 +32,33 @@ from coord_transport_approval import (
 
 class BridgeError(cc.ContractError):
     """Falha controlada da ponte; nunca vira traceback operacional."""
+
+
+def propose_next_mission(
+    completed: cc.MissionEnvelope, *, mission_id: str, operation_id: str,
+    objective: str, now=None,
+) -> cc.MissionEnvelope:
+    """P10.7/F3 — próxima missão em PROPOSED, sem autorização/despacho."""
+    payload = {"prompt": objective}
+    return cc.MissionEnvelope(
+        schema_version=completed.schema_version,
+        project_id=completed.project_id, repository_id=completed.repository_id,
+        mission_id=mission_id, operation_id=operation_id,
+        coordinator_id=completed.coordinator_id,
+        target_agent=completed.target_agent,
+        target_session_id=completed.target_session_id,
+        target_instance_id=completed.target_instance_id,
+        target_location=completed.target_location,
+        objective=objective, payload=payload,
+        payload_sha256=cc.payload_sha256(payload),
+        expected_deliverables=completed.expected_deliverables,
+        acceptance_criteria=completed.acceptance_criteria,
+        ownership_constraints=completed.ownership_constraints,
+        authorization_reference="PROPOSED-" + mission_id,
+        created_at=now or cc.utc_now(),
+        expires_at=(now or cc.utc_now()) + timedelta(hours=1),
+        timeout=completed.timeout, scope=completed.scope,
+    )
 
 
 @dataclass(frozen=True)
@@ -57,6 +84,7 @@ class SupervisedTransportBridge:
         self.actor = actor
         self._claims: Dict[str, Claim] = {}
         self._transmitted: set[str] = set()
+        self._delivery_confirmed: Dict[str, bool] = {}
         self._approved_digests: Dict[str, str] = {}
 
     def approve(self, mission: cc.MissionEnvelope, *, envelope, signature) -> str:
@@ -145,12 +173,26 @@ class SupervisedTransportBridge:
         self._claims[mission.mission_id] = claim
         return claim
 
-    def _attempt_marker(self, claim: Claim) -> str:
-        return hashlib.sha256(cc.canonical_json({
-            "transport_attempt": claim.operation_id,
-            "request_id": claim.request.request_id,
-            "lease_id": claim.lease_id,
-        }).encode("utf-8")).hexdigest()
+    def _ensure_claims_table(self) -> None:
+        """Tabela própria da ponte; não altera o schema do ledger certificado."""
+        with self.db._write() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS transport_claims ("
+                "mission_id TEXT NOT NULL, lease_id TEXT NOT NULL, "
+                "acquired_at TEXT NOT NULL, PRIMARY KEY (mission_id, lease_id))"
+            )
+
+    def _acquire_claim(self, claim: Claim) -> bool:
+        """Aquisição atômica: só o vencedor do INSERT pode transmitir."""
+        self._ensure_claims_table()
+        with self.db._write() as conn:
+            before = conn.total_changes
+            conn.execute(
+                "INSERT OR IGNORE INTO transport_claims "
+                "(mission_id, lease_id, acquired_at) VALUES (?,?,?)",
+                (claim.mission_id, claim.lease_id, cc.iso(self.store.clock())),
+            )
+            return conn.total_changes > before
 
     def transmit(self, mission_id: str) -> cc.TransportReceipt:
         """Única transmissão permitida; revalida o gate e nunca reenvia."""
@@ -158,16 +200,10 @@ class SupervisedTransportBridge:
         if claim is None:
             raise BridgeError("operação sem claim ativo; sem reenvio")
         record = self.db.get(mission_id)
-        # F3 — proteção durável: marca a tentativa em `mission_evidence`
-        # (tabela já existente, auditável) antes de qualquer chamada externa.
-        # Duas instâncias/concorrências falham fechado pela segunda gravação.
-        marker = self._attempt_marker(claim)
-        with self.db._read() as conn:
-            existing = conn.execute(
-                "SELECT 1 FROM mission_evidence WHERE mission_id=? "
-                "AND evidence_sha256=?", (mission_id, marker)).fetchone()
-        if existing is not None:
-            raise BridgeError("transmissão já tentada; sem reenvio")
+        # P10.7/F1 — aquisição atômica por (missão, lease): independente do
+        # request_id. Somente o vencedor do INSERT transmitir.
+        if not self._acquire_claim(claim):
+            raise BridgeError("claim já adquirido por outra instância; sem reenvio")
         attempt = {
             "transport_attempt": claim.operation_id,
             "request_id": claim.request.request_id,
@@ -245,6 +281,7 @@ class SupervisedTransportBridge:
             raise BridgeError("receipt independente de destinatário divergente")
         if receipt.payload_sha256 != persisted.get("payload_sha256"):
             raise BridgeError("receipt independente com payload divergente")
+        self._delivery_confirmed[mission_id] = True
 
     def observe(
         self,
@@ -272,6 +309,17 @@ class SupervisedTransportBridge:
         # F4 — nenhuma transição terminal sem relatório autenticado.
         if report is None:
             return observation
+        # P10.7/F2 — os hashes/lease assinados precisam ser os EFETIVAMENTE
+        # persistidos; assinatura válida sobre valores divergentes falha.
+        stored = self.db.get(mission_id)
+        if stored is None:
+            raise BridgeError("missão ausente no ledger")
+        expected_receipt = stored.receipt_sha256 or ""
+        with self.db._read() as conn:
+            row = conn.execute(
+                "SELECT lease_id FROM reservations WHERE mission_id=?",
+                (mission_id,)).fetchone()
+        expected_lease = row["lease_id"] if row else ""
         report.validate(
             operation_id=claim.operation_id, mission_id=mission_id,
             agent_id=claim.request.envelope.target_agent,
@@ -280,7 +328,11 @@ class SupervisedTransportBridge:
             approver_id=approver_id,
             approver_key_fingerprint=approver_key_fingerprint,
             now=self.store.clock(),
+            expected_receipt_sha256=expected_receipt,
+            expected_lease_id=expected_lease,
         )
+        if not self._delivery_confirmed.get(mission_id, False):
+            raise BridgeError("recebimento independente não confirmado; sem reconciliação")
         chosen = report.report
         if chosen.operation_id != claim.operation_id or chosen.mission_id != mission_id:
             raise BridgeError("relatório não associado à missão")
