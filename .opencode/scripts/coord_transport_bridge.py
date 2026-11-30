@@ -854,16 +854,73 @@ class SupervisedTransportBridge:
                 self._owned.add(claim.mission_id)
             return won
 
+    def _ensure_transmit_consumed_table(self) -> None:
+        with self.db._write() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS transport_transmit_consumed ("
+                "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "
+                "consumed_at TEXT NOT NULL)"
+            )
+
+    def _consume_transmit_right(self, claim: Claim) -> bool:
+        """Consumo atômico e persistente do direito de transmitir.
+
+        Separado da titularidade do claim: a titularidade decide quem possui o
+        claim; este consumo decide se o direito de transmitir já foi gasto.
+        Uma vez consumido, nenhuma nova entrada no transporte é permitida,
+        inclusive após restart, falha ambígua ou reentrada na mesma instância.
+        """
+        self._ensure_transmit_consumed_table()
+        with self.db._write() as conn:
+            before = conn.total_changes
+            conn.execute(
+                "INSERT OR IGNORE INTO transport_transmit_consumed "
+                "(mission_id, lease_id, consumed_at) VALUES (?,?,?)",
+                (claim.mission_id, claim.lease_id, cc.iso(self.store.clock())),
+            )
+            won = conn.total_changes > before
+            owner = conn.execute(
+                "SELECT lease_id FROM transport_transmit_consumed WHERE mission_id=?",
+                (claim.mission_id,)).fetchone()
+            if owner is not None and owner["lease_id"] != claim.lease_id:
+                return False
+            if won:
+                self._transmitted.add(claim.mission_id)
+            return won
+
+    def _transmit_consumed(self, mission_id: str) -> bool:
+        self._ensure_transmit_consumed_table()
+        with self.db._read() as conn:
+            return conn.execute(
+                "SELECT 1 FROM transport_transmit_consumed WHERE mission_id=?",
+                (mission_id,)).fetchone() is not None
+
     def transmit(self, mission_id: str) -> cc.TransportReceipt:
-        """Única transmissão permitida; revalida o gate e nunca reenvia."""
+        """Única transmissão permitida; revalida o gate e nunca reenvia.
+
+        A titularidade do claim (quem possui) é separada do consumo do direito
+        de transmitir (se já foi gasto). O consumo é atômico e persistente antes
+        da chamada ao transporte; uma vez consumido, nenhuma nova entrada no
+        transporte é permitida, inclusive após restart, falha ambígua,
+        reentrada na mesma instância ou resposta do transporte.
+        """
         claim = self._claims.get(mission_id)
         if claim is None:
             raise BridgeError("operação sem claim ativo; sem reenvio")
+        # Consumo persistente é autoritativo: _transmitted em memória é apenas
+        # cache. Rejeição limpa, sem alterar a primeira operação em voo.
+        if self._transmit_consumed(mission_id):
+            raise BridgeError("direito de transmissão já consumido; sem reenvio")
         record = self.db.get(mission_id)
         # P10.7/F1 — aquisição atômica por (missão, lease): independente do
         # request_id. Somente o vencedor do INSERT transmitir.
         if mission_id not in self._owned and not self._acquire_claim(claim):
             raise BridgeError("claim já adquirido por outra instância; sem reenvio")
+        # Consome o direito de transmitir antes de qualquer mutação/evidência e
+        # antes do transporte. Só o primeiro INSERT vence; perdedores falham
+        # fechado sem tocar a operação em voo.
+        if not self._consume_transmit_right(claim):
+            raise BridgeError("direito de transmissão já consumido; sem reenvio")
         attempt = {
             "transport_attempt": claim.operation_id,
             "request_id": claim.request.request_id,
@@ -885,7 +942,6 @@ class SupervisedTransportBridge:
             )
         except ledger.DispatchBlocked as exc:
             raise BridgeError(f"reserva/lease divergente; sem reenvio: {exc}") from exc
-        self._transmitted.add(mission_id)
         try:
             receipt = self.transport.transmit(claim.request)
         except cc.TransportError as exc:
