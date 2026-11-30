@@ -8,4 +8,4 @@
 | F2 assinatura sobre hashes divergentes | `validate()` compara `receipt_sha256` e `lease_id` assinados com os persistidos; `observe()` exige `confirm_delivery()` prévia | assinatura com hash/lease errados rejeitada; terminal sem confirmação bloqueada |
 | F3 restart/prova de PROPOSED | `restore()` reidrata só para observação; `propose_next_mission()` cria envelope PROPOSED sem registro/despacho | restore sem reenvio; próxima missão sem ledger e zero POST |
 
-7/7 testes focais positivos e negativos (`unshare -rn`). Nenhum mock contorna a propriedade testada: a concorrência usa threads reais e o SQLite real; a assinatura é a do signer sintético certificado. CI baseline 571→572 / 738→739.
+7/7 testes focais positivos e negativos (`unshare -rn`). Nenhum mock contorna a propriedade testada: a concorrência usa threads reais e o SQLite real; a assinatura é a do signer sintético certificado. CI baseline real 571/167/738 (testes substituídos, não acrescentados).
