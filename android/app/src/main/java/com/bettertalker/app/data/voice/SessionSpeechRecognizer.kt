@@ -55,6 +55,13 @@ class SpeechTranscriptAccumulator {
     }
 }
 
+/** P40-C.2: abstração de posting para testes JVM sem Looper. */
+internal interface SessionPoster {
+    fun post(r: Runnable)
+    fun postDelayed(r: Runnable, delayMs: Long)
+    fun remove(r: Runnable)
+}
+
 /**
  * STT contínuo por segmentos para o Ensaio (T3-A).
  *
@@ -71,22 +78,35 @@ class SpeechTranscriptAccumulator {
  * - `Result` só é calculado quando o chamador pede [stopSession].
  * - Nada é gravado em disco.
  */
-class SessionSpeechRecognizer(
-    private val context: Context,
-    private val micCaptureChecker: () -> MicCaptureBlock? = { MicCaptureProbe.check(context) },
+class SessionSpeechRecognizer internal constructor(
+    private val context: Context?,
+    private val micCaptureChecker: () -> MicCaptureBlock? = { context?.let { MicCaptureProbe.check(it) } },
+    poster: SessionPoster? = null,
+    private val systemSttAvailable: () -> Boolean = {
+        context != null && SpeechRecognizer.isRecognitionAvailable(context)
+    },
     private val engineProvider: () -> SttEngine? = { null },
 ) {
 
-    private val main = Handler(Looper.getMainLooper())
+    private val poster: SessionPoster = poster ?: object : SessionPoster {
+        private val h by lazy { Handler(Looper.getMainLooper()) }
+        override fun post(r: Runnable) { h.post(r) }
+        override fun postDelayed(r: Runnable, delayMs: Long) { h.postDelayed(r, delayMs) }
+        override fun remove(r: Runnable) { h.removeCallbacks(r) }
+    }
     private val accumulator = SpeechTranscriptAccumulator()
     private var recognizer: SpeechRecognizer? = null
     private var activeEngine: SttEngine? = null
+    /** P40-C.2: identidade do motor escolhida para esta sessão (F40-1). */
+    private enum class SessionEngineChoice { UNSET, LOCAL, SYSTEM }
+    private var sessionEngineChoice: SessionEngineChoice = SessionEngineChoice.UNSET
     private var active = false
     private var paused = false
     private var stopRequested = false
     private var retryCount = 0
     private var restartRunnable: Runnable? = null
     private var finalizeRunnable: Runnable? = null
+    private var captureWatchdog: Runnable? = null
 
     private val _state = MutableStateFlow<SessionSpeechState>(SessionSpeechState.Idle)
     val state: StateFlow<SessionSpeechState> = _state.asStateFlow()
@@ -116,38 +136,18 @@ class SessionSpeechRecognizer(
         // Motor local (sherpa) se disponível e configurado.
         val engine = runCatching { engineProvider() }.getOrNull()
         if (engine != null && engine.isAvailable()) {
-            activeEngine = engine
-            _localEngineActive.value = true
+            sessionEngineChoice = SessionEngineChoice.LOCAL
             active = true
             paused = false
             stopRequested = false
             _speechStarted.value = false
             _state.value = SessionSpeechState.Preparing
-            engine.start(
-                onReady = {
-                    if (active && !paused && !stopRequested) {
-                        _state.value = SessionSpeechState.Listening
-                    }
-                },
-                onPartial = { text ->
-                    _partial.value = text
-                    if (text.any(Char::isLetterOrDigit)) {
-                        _speechStarted.value = true
-                                }
-                },
-                onFinal = { text ->
-                    if (text.isNotBlank()) {
-                        accumulator.addFinal(text)
-                        _transcript.value = accumulator.transcript()
-                        _speechStarted.value = true
-                                }
-                },
-                onError = { msg -> interruptWith(msg) },
-            )
+            startLocalEngine(engine)
             return
         }
         _localEngineActive.value = false
-        if (!SpeechRecognizer.isRecognitionAvailable(context)) {
+        sessionEngineChoice = SessionEngineChoice.SYSTEM
+        if (!systemSttAvailable()) {
             _state.value = SessionSpeechState.Interrupted(
                 "Reconhecimento de voz indisponível neste aparelho."
             )
@@ -162,7 +162,7 @@ class SessionSpeechRecognizer(
         // consumido enquanto o serviço ainda está abrindo o microfone.
         _state.value = SessionSpeechState.Preparing
         // Dá tempo ao serviço anterior de soltar o microfone.
-        main.postDelayed({ if (active && !paused && !stopRequested) startListening() }, START_DELAY_MS)
+        poster.postDelayed({ if (active && !paused && !stopRequested) startListening() }, START_DELAY_MS)
     }
 
     /** Pausa sem perder a transcrição; o serviço é liberado. */
@@ -171,6 +171,7 @@ class SessionSpeechRecognizer(
         if (engine != null) {
             paused = true
             active = false
+            removeCaptureWatchdog()
             engine.pause()
             _partial.value = ""
             _state.value = SessionSpeechState.Paused
@@ -180,8 +181,9 @@ class SessionSpeechRecognizer(
         paused = true
         active = false
         stopRequested = false
+        removeCaptureWatchdog()
         removeRestart()
-        finalizeRunnable?.let(main::removeCallbacks)
+        finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
         runCatching { recognizer?.stopListening() }
         runCatching { recognizer?.cancel() }
@@ -205,15 +207,86 @@ class SessionSpeechRecognizer(
             _state.value = SessionSpeechState.Preparing
             engine.resume()
             _state.value = SessionSpeechState.Listening
+            startCaptureWatchdog()
             return
         }
-        if (!paused && _state.value !is SessionSpeechState.Interrupted) return
+        when (sessionEngineChoice) {
+            SessionEngineChoice.LOCAL -> resumeLocalEngine()
+            SessionEngineChoice.SYSTEM -> resumeSystemEngine()
+            SessionEngineChoice.UNSET -> resumeWithFreshSelection()
+        }
+    }
+
+    /** P40-C.2 (F40-1): recria o motor local escolhido na sessão; sem fallback. */
+    private fun resumeLocalEngine() {
+        val engine = runCatching { engineProvider() }.getOrNull()
+        if (engine == null || !engine.isAvailable()) {
+            _localEngineActive.value = false
+            interruptWith(LOCAL_ENGINE_UNAVAILABLE_MESSAGE)
+            return
+        }
         paused = false
         active = true
         stopRequested = false
         retryCount = 0
         _state.value = SessionSpeechState.Preparing
-        main.postDelayed({ if (active && !paused && !stopRequested) startListening() }, START_DELAY_MS)
+        startLocalEngine(engine)
+    }
+
+    /** Retoma pelo reconhecedor do sistema (sessão originalmente system). */
+    private fun resumeSystemEngine() {
+        paused = false
+        active = true
+        stopRequested = false
+        retryCount = 0
+        _localEngineActive.value = false
+        _state.value = SessionSpeechState.Preparing
+        poster.postDelayed({ if (active && !paused && !stopRequested) startListening() }, START_DELAY_MS)
+    }
+
+    /** Início bloqueado antes da seleção: escolhe o motor como startSession faria. */
+    private fun resumeWithFreshSelection() {
+        val engine = runCatching { engineProvider() }.getOrNull()
+        if (engine != null && engine.isAvailable()) {
+            paused = false
+            active = true
+            stopRequested = false
+            retryCount = 0
+            _state.value = SessionSpeechState.Preparing
+            sessionEngineChoice = SessionEngineChoice.LOCAL
+            startLocalEngine(engine)
+            return
+        }
+        sessionEngineChoice = SessionEngineChoice.SYSTEM
+        resumeSystemEngine()
+    }
+
+    /** Liga callbacks e inicia motor local. Não limpa transcrição do recognizer. */
+    private fun startLocalEngine(engine: SttEngine) {
+        activeEngine = engine
+        _localEngineActive.value = true
+        engine.start(
+            onReady = {
+                if (active && !paused && !stopRequested) {
+                    _state.value = SessionSpeechState.Listening
+                    startCaptureWatchdog()
+                }
+            },
+            onPartial = { text ->
+                _partial.value = text
+                if (text.any(Char::isLetterOrDigit)) {
+                    _speechStarted.value = true
+                }
+            },
+            onFinal = { text ->
+                if (text.isNotBlank()) {
+                    accumulator.addFinal(text)
+                    _transcript.value = accumulator.transcript()
+                    _speechStarted.value = true
+                }
+            },
+            onError = { msg -> interruptWith(msg) },
+        )
     }
 
     /** Parar explícito: pede o último segmento e finaliza em Idle. */
@@ -221,6 +294,7 @@ class SessionSpeechRecognizer(
         val engine = activeEngine
         if (engine != null) {
             stopRequested = true
+            removeCaptureWatchdog()
             _state.value = SessionSpeechState.Processing
             engine.stop { finalizeStopped() }
             return
@@ -234,13 +308,14 @@ class SessionSpeechRecognizer(
             return
         }
         stopRequested = true
+        removeCaptureWatchdog()
         _state.value = SessionSpeechState.Processing
         removeRestart()
         runCatching { recognizer?.stopListening() }
-        finalizeRunnable?.let(main::removeCallbacks)
+        finalizeRunnable?.let(poster::remove)
         val runnable = Runnable { finalizeStopped() }
         finalizeRunnable = runnable
-        main.postDelayed(runnable, FINALIZE_TIMEOUT_MS)
+        poster.postDelayed(runnable, FINALIZE_TIMEOUT_MS)
     }
 
     /** Cancela sem aproveitar o texto (fechar/descartar resultado). */
@@ -249,8 +324,10 @@ class SessionSpeechRecognizer(
         activeEngine?.release()
         activeEngine = null
         _localEngineActive.value = false
+        sessionEngineChoice = SessionEngineChoice.UNSET
+        removeCaptureWatchdog()
         removeRestart()
-        finalizeRunnable?.let(main::removeCallbacks)
+        finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
         active = false
         paused = false
@@ -285,10 +362,13 @@ class SessionSpeechRecognizer(
     }
 
     private fun createRecognizer(): SpeechRecognizer {
-        val r = SpeechRecognizer.createSpeechRecognizer(context)
+        val r = SpeechRecognizer.createSpeechRecognizer(context ?: throw IllegalStateException("context required for system STT"))
         r.setRecognitionListener(object : RecognitionListener {
             override fun onReadyForSpeech(params: Bundle?) {
-                if (active && !paused) _state.value = SessionSpeechState.Listening
+                if (active && !paused) {
+                    _state.value = SessionSpeechState.Listening
+                    startCaptureWatchdog()
+                }
             }
 
             override fun onBeginningOfSpeech() {
@@ -309,7 +389,7 @@ class SessionSpeechRecognizer(
             }
 
             override fun onResults(results: Bundle?) {
-                finalizeRunnable?.let(main::removeCallbacks)
+                finalizeRunnable?.let(poster::remove)
                 finalizeRunnable = null
                 val text = results
                     ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
@@ -410,12 +490,14 @@ class SessionSpeechRecognizer(
     private fun interruptWith(message: String) {
         active = false
         paused = false
+        removeCaptureWatchdog()
         removeRestart()
-        finalizeRunnable?.let(main::removeCallbacks)
+        finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
         runCatching { activeEngine?.cancel() }
         runCatching { activeEngine?.release() }
         activeEngine = null
+        _localEngineActive.value = false
         destroyRecognizer()
         _partial.value = ""
         _state.value = SessionSpeechState.Interrupted(message)
@@ -426,7 +508,7 @@ class SessionSpeechRecognizer(
         active = false
         paused = false
         removeRestart()
-        finalizeRunnable?.let(main::removeCallbacks)
+        finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
         destroyRecognizer()
         _partial.value = ""
@@ -440,19 +522,46 @@ class SessionSpeechRecognizer(
         runCatching { recognizer?.cancel() }
         val runnable = Runnable { if (active && !paused && !stopRequested) startListening() }
         restartRunnable = runnable
-        main.postDelayed(runnable, delayMs)
+        poster.postDelayed(runnable, delayMs)
     }
 
     private fun removeRestart() {
-        restartRunnable?.let(main::removeCallbacks)
+        restartRunnable?.let(poster::remove)
         restartRunnable = null
+    }
+
+    /** P40-C.2 (F40-2): sonda periódica segura — só interrompe com evidência positiva. */
+    private fun startCaptureWatchdog() {
+        removeCaptureWatchdog()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!active || paused || stopRequested) return
+                val block = micCaptureChecker()
+                if (block != null) {
+                    interruptWith(block.message)
+                    return
+                }
+                if (active && !paused && !stopRequested) {
+                    poster.postDelayed(this, CAPTURE_WATCHDOG_MS)
+                }
+            }
+        }
+        captureWatchdog = runnable
+        poster.postDelayed(runnable, CAPTURE_WATCHDOG_MS)
+    }
+
+    private fun removeCaptureWatchdog() {
+        captureWatchdog?.let(poster::remove)
+        captureWatchdog = null
     }
 
     private fun finalizeStopped() {
         activeEngine?.release()
         activeEngine = null
         _localEngineActive.value = false
-        finalizeRunnable?.let(main::removeCallbacks)
+        sessionEngineChoice = SessionEngineChoice.UNSET
+        removeCaptureWatchdog()
+        finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
         removeRestart()
         stopRequested = false
@@ -478,5 +587,9 @@ class SessionSpeechRecognizer(
         private const val RESTART_BUSY_MS = 2_000L
         private const val RESTART_NETWORK_MS = 5_000L
         private const val FINALIZE_TIMEOUT_MS = 3_000L
+        /** P40-C.2 (F40-1): motor local escolhido na sessão não pôde ser restaurado. */
+        internal const val LOCAL_ENGINE_UNAVAILABLE_MESSAGE =
+            "O motor de voz local não está disponível. Verifique o modelo local e toque em Retomar."
+        private const val CAPTURE_WATCHDOG_MS = 4_000L
     }
 }
