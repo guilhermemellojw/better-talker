@@ -239,8 +239,17 @@ jobs:
               ("COORD_P9_RUN_ID=" + run_id).encode("ascii", "strict"),
               ("COORD_TRUST_RUN_ID=" + run_id).encode("ascii", "strict"),
           )
+          def read_bytes(path):
+              try:
+                  with open(path, "rb") as handle:
+                      return handle.read()
+              except OSError:
+                  return None
+
           pids = []
           unreadable = []
+          cmdlines = {}
+          parents = {}
           proc_error = None
           try:
               entries = os.listdir("/proc")
@@ -250,16 +259,43 @@ jobs:
           for entry in entries:
               if not entry.isdigit():
                   continue
-              try:
-                  with open(f"/proc/{entry}/environ", "rb") as handle:
-                      environ = handle.read()
-              except OSError:
+              pid = int(entry)
+              environ = read_bytes(f"/proc/{entry}/environ")
+              if environ is None:
                   # Indisponível não é "sem sobreviventes": registrar e
-                  # propagar UNAVAILABLE na classificação externa.
-                  unreadable.append(int(entry))
-                  continue
-              if any(marker in environ for marker in markers):
-                  pids.append(int(entry))
+                  # avaliar relevância antes de propagar UNAVAILABLE.
+                  unreadable.append(pid)
+                  cmdlines[pid] = read_bytes(f"/proc/{entry}/cmdline")
+              elif any(marker in environ for marker in markers):
+                  pids.append(pid)
+              stat = read_bytes(f"/proc/{entry}/stat")
+              if stat is not None:
+                  try:
+                      parents[pid] = int(stat.rsplit(b")", 1)[1].split()[1])
+                  except (IndexError, ValueError):
+                      pass
+
+          run_bytes = run_id.encode("ascii", "strict")
+          relevant = set(pids)
+          for pid, cmdline in cmdlines.items():
+              if cmdline and (b"coord_ops_p9" in cmdline
+                              or run_bytes in cmdline):
+                  relevant.add(pid)
+          # Um processo relevante pode ter environ ilegível: propagar
+          # relevância aos descendentes para não produzir falso zero.
+          changed = True
+          while changed:
+              changed = False
+              for pid, parent in parents.items():
+                  if parent in relevant and pid not in relevant:
+                      relevant.add(pid)
+                      changed = True
+          # Kernel threads e processos externos com cmdline legível e sem
+          # relação com o piloto são comprovadamente irrelevantes; cmdline
+          # ilegível permanece relevante (não há como comprovar irrelevância).
+          relevant_unreadable = sorted(
+              pid for pid in unreadable
+              if pid in relevant or cmdlines.get(pid) is None)
 
           def removed(path):
               # lstat: FileNotFoundError = ausência comprovada; qualquer
@@ -280,10 +316,12 @@ jobs:
                   work_root == "/tmp/coord-trust-p9-" + run_id),
               "survivor_pids": sorted(pids),
               "process_scan": {
-                  "status": ("UNAVAILABLE" if unreadable or proc_error
+                  "status": ("UNAVAILABLE" if relevant_unreadable or proc_error
                              else "OBSERVED"),
                   "enumerated": sum(1 for e in entries if e.isdigit()),
                   "unreadable_pids": sorted(unreadable),
+                  "relevant_unreadable_pids": relevant_unreadable,
+                  "survivor_pids": sorted(pids),
                   "listdir_error": proc_error,
               },
               "paths_removed": {

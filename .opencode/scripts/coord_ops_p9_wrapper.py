@@ -221,14 +221,31 @@ class Probe:
     def __init__(self, uid: int, gid: int, paths: Sequence[str],
                  wrapper_path: Optional[str] = None, run_id: str = "",
                  runtime_dir: Optional[str] = None,
-                 timeout: float = 30.0) -> None:
+                 timeout: float = 30.0,
+                 identity_files: Optional[tuple[str, str]] = None) -> None:
         self.run_id = run_id
         self.runtime_dir = runtime_dir or ""
-        self.command = _setpriv_prefix(uid, gid) + [
+        self.last_stderr = ""
+        command = _setpriv_prefix(uid, gid) + [
             sys.executable, os.path.abspath(wrapper_path or __file__),
             "--role", "identity-probe",
             "--path", *paths,
         ]
+        # UIDs/GIDs efêmeros não têm entrada no NSS do runner. A probes
+        # precisam do mesmo /etc/passwd e /etc/group sintéticos usados pelo
+        # serviço e pelo signer, mas apenas dentro de um mount namespace
+        # privado — nunca no host.
+        if identity_files is not None:
+            passwd_path, group_path = identity_files
+            inner = " && ".join((
+                f"{h.MOUNT} --bind {shlex.quote(passwd_path)} /etc/passwd",
+                f"{h.MOUNT} --bind {shlex.quote(group_path)} /etc/group",
+                "exec " + shlex.join(command),
+            ))
+            self.command = [h.UNSHARE, "-m", "--propagation", "private",
+                            "--", "/bin/sh", "-c", inner]
+        else:
+            self.command = command
         self.timeout = timeout
 
     def run(self) -> dict[str, Any]:
@@ -239,6 +256,7 @@ class Probe:
                              "LC_ALL": "C", "COORD_P9_RUN_ID": self.run_id,
                              "PYTHONPATH": self.runtime_dir})
         if result.returncode != 0:
+            self.last_stderr = result.stderr[-2000:]
             raise RuntimeError("probe de identidade falhou")
         value = json.loads(result.stdout)
         if not isinstance(value, Mapping):
@@ -319,6 +337,8 @@ class P9Wrapper:
         self.trust_store_signer = os.path.join(self.signer_dir, "trust-store.json")
         self.signer_passwd = os.path.join(self.signer_dir, "passwd")
         self.signer_group = os.path.join(self.signer_dir, "group")
+        self.role_passwd = os.path.join(self.work_root, "role-passwd")
+        self.role_group = os.path.join(self.work_root, "role-group")
         self.p9_runtime: Optional[str] = None
         self.p9_runtime_manifest: dict[str, str] = {}
         os.makedirs(self.output, mode=0o755, exist_ok=True)
@@ -401,6 +421,28 @@ class P9Wrapper:
         for path in (self.signer_passwd, self.signer_group):
             os.chmod(path, 0o644)
             os.chown(path, 0, 0)
+        # NSS efêmero para TODOS os papéis, montado somente no namespace das
+        # probes. Sem estas entradas, getpwuid/getgrgid falham para os UIDs
+        # 65600–65604 e as cinco probes encerram com returncode != 0.
+        role_passwd_lines = [
+            "root:x:0:0:root:/root:/usr/sbin/nologin",
+            f"bt-p9-service:x:{SERVICE_UID}:{SERVICE_GID}:P9 service:"
+            "/tmp:/usr/sbin/nologin",
+        ]
+        role_passwd_lines.extend(
+            f"bt-p9-{role}:x:{uid}:{gid}:P9 {role}:/tmp:/usr/sbin/nologin"
+            for role, (uid, gid) in ROLES.items())
+        role_group_lines = [
+            "root:x:0:", f"bt-p9-service:x:{SERVICE_GID}:",
+        ]
+        role_group_lines.extend(
+            f"bt-p9-{role}:x:{gid}:" for role, (_, gid) in ROLES.items())
+        for path, payload in ((self.role_passwd, "\n".join(role_passwd_lines) + "\n"),
+                              (self.role_group, "\n".join(role_group_lines) + "\n")):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.chmod(path, 0o644)
+            os.chown(path, 0, 0)
         layout = harness.new_layout("p9")
         harness.prepare_trust(layout)
         from coord_trust_service import write_consumer_registry
@@ -450,7 +492,8 @@ class P9Wrapper:
                     wrapper_path=os.path.join(
                         self.p9_runtime, "coord_ops_p9_wrapper.py"),
                     run_id=self.run_id,
-                    runtime_dir=self.p9_runtime).run()
+                    runtime_dir=self.p9_runtime,
+                    identity_files=(self.role_passwd, self.role_group)).run()
             except Exception as exc:  # noqa: BLE001
                 probes[role] = {"error": type(exc).__name__}
         network = _network_probe()

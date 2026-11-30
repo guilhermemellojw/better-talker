@@ -299,6 +299,13 @@ class PilotDriver:
         self.receipt: Optional[dict[str, Any]] = None
         self.report: Optional[dict[str, Any]] = None
         self.evidence: Optional[dict[str, Any]] = None
+        # Autorização é um artifact da missão: registrada uma vez, reutilizada
+        # por propose/authorize/reserve. Regenerá-la com um novo `now` muda o
+        # digest e o ledger recusa a reserva (F3).
+        self._authorizations: dict[str, dict[str, Any]] = {}
+        # Instante observado após assert bem-sucedido: depois do despacho e
+        # antes da reconciliação no ledger (F2).
+        self.terminal_now: Optional[datetime] = None
 
     # ---------- infraestrutura de cenário ----------
 
@@ -335,6 +342,10 @@ class PilotDriver:
                               "message": "resposta inválida",
                               "reason": "INTERNAL"}}
         mapping = dict(response)
+        if action == "assert" and _ok(mapping):
+            # Cada missão ancora seu instante terminal no próprio assert:
+            # depois do despacho no ledger e antes da reconciliação.
+            self.terminal_now = self.clock()
         self.trace.append({
             "role": role, "action": action, "request_id": request_id,
             "ok": _ok(mapping), "code": _code(mapping),
@@ -420,7 +431,7 @@ class PilotDriver:
         }
 
     def _report(self, mission: cc.MissionEnvelope) -> cc.MissionReport:
-        now = self.clock()
+        now = self.terminal_now or self.clock()
         return cc.MissionReport(
             schema_version=cc.REPORT_SCHEMA_VERSION,
             project_id=mission.project_id, mission_id=mission.mission_id,
@@ -433,7 +444,7 @@ class PilotDriver:
             branch=mission.expected_branch, pull_request=None,
             test_evidence=({"name": "p9-synthetic", "result": "PASS"},),
             blockers=(), artifacts=("p9-report.json",),
-            completed_at=now + timedelta(minutes=1),
+            completed_at=now,
             acceptance_results={c: True for c in mission.acceptance_criteria},
             untrusted_text="Fixture P9; dado não confiável.",
         )
@@ -464,29 +475,93 @@ class PilotDriver:
 
     def _authorization(self, mission: cc.MissionEnvelope, *,
                        tamper: bool = False) -> dict[str, Any]:
+        cached = self._authorizations.get(mission.mission_id)
+        if cached is not None and not tamper:
+            return dict(cached)
         value = dict(self.signer.authorization(
             mission=mission, model=MODEL, environment="SHADOW",
             now=self.clock()))
+        if cached is None:
+            self._authorizations[mission.mission_id] = dict(value)
         if tamper:
             value = dict(value)
             value["signature"] = _signature_b64(b"tampered-signature")
         return value
 
     def _attestation(self, mission: cc.MissionEnvelope, digest: str,
-                     *, tamper: bool = False) -> dict[str, Any]:
-        if self.receipt is None or self.report is None or self.evidence is None:
+                     *, tamper: bool = False,
+                     outcome: str = "COMPLETED") -> dict[str, Any]:
+        if self.receipt is None or self.evidence is None:
             raise DriverError("evidências ausentes para atestação")
         value = dict(self.signer.attestation(
             mission=mission, authorization_digest=digest,
             receipt=self.receipt, report=self.report,
-            evidence=self.evidence, outcome="COMPLETED",
-            now=self.clock()))
+            evidence=self.evidence, outcome=outcome,
+            now=self.terminal_now or self.clock()))
         if tamper:
             value = dict(value)
             attestation = dict(value["attestation"])
             attestation["report_sha256"] = "0" * 64
             value["attestation"] = attestation
         return value
+
+    def _close_terminal(self, mission: cc.MissionEnvelope, digest: str,
+                        lease: Optional[str], *, outcome: str = "FAILED") -> bool:
+        """Encerra a missão por reconciliação assinada, liberando a reserva.
+
+        Não faz release de UNKNOWN nem altera o ledger: apenas registra uma
+        reconciliação terminal válida com atestação do signer separado.
+        """
+        if not isinstance(lease, str) or not lease:
+            return False
+        receipt = {
+            "source": "synthetic", "environment": "SHADOW",
+            "service_contacted": False, "transport_real": False,
+            "operation_id": mission.operation_id,
+            "mission_id": mission.mission_id,
+            "outcome": outcome,
+            "observed_message_id": "msg-close-" + mission.operation_id,
+        }
+        evidence = {
+            "source": "synthetic", "environment": "SHADOW",
+            "service_contacted": False, "transport_real": False,
+            "http_posts": 0, "operation_id": mission.operation_id,
+            "mission_id": mission.mission_id, "outcome": outcome,
+        }
+        report = {
+            "schema_version": cc.REPORT_SCHEMA_VERSION,
+            "project_id": mission.project_id,
+            "repository_id": mission.repository_id,
+            "mission_id": mission.mission_id,
+            "operation_id": mission.operation_id,
+            "agent_id": mission.target_agent,
+            "session_id": mission.target_session_id,
+            "payload_sha256": mission.payload_sha256,
+            "status": outcome,
+            "blockers": ["p9-synthetic-close"],
+        }
+        recorded = self._request(
+            "executor", "record_evidence",
+            {"mission_id": mission.mission_id,
+             "authorization_digest": digest, "lease_id": lease,
+             "receipt": receipt, "evidence": evidence},
+            request_id="close-evidence-" + mission.operation_id)
+        if not _ok(recorded):
+            return False
+        self.receipt, self.report, self.evidence = receipt, report, evidence
+        # O fechamento pode ocorrer sem assert próprio (ex.: H5); ainda assim
+        # a atestação precisa ser posterior ao despacho desta missão.
+        self.terminal_now = self.clock()
+        attestation = self._attestation(mission, digest, outcome=outcome)
+        reconciled = self._request(
+            "executor", "reconcile",
+            {"mission_id": mission.mission_id, "authorization_digest": digest,
+             "lease_id": lease, "target_state": outcome,
+             "attestation": attestation["attestation"],
+             "attestation_signature": attestation["signature"],
+             "report": report, "evidence": evidence},
+            request_id="close-reconcile-" + mission.operation_id)
+        return _ok(reconciled) or _state(reconciled) == outcome
 
     def _synthetic_dispatch(self, mission: cc.MissionEnvelope,
                             *, outcome: str = "success"
@@ -751,6 +826,7 @@ class PilotDriver:
             return False
         self._pass("H5", detail, code=_code(second),
                    evidence={"lease_id": lease})
+        self._close_terminal(mission, digest, lease)
         return True
 
     def run_missing_authorization(self) -> bool:
@@ -813,6 +889,7 @@ class PilotDriver:
         self._pass("H7", "interrupção levou a UNKNOWN; reenvio recusado",
                    code=_code(resend),
                    evidence={"state": state, "resend": _code(resend)})
+        self._close_terminal(mission, digest, lease)
         return True
 
     def run_unknown_transport(self) -> bool:
@@ -858,6 +935,7 @@ class PilotDriver:
         self._pass("H8", "timeout sintético ficou UNKNOWN; sem reenvio",
                    code=_code(resend),
                    evidence={"state": "UNKNOWN", "resend": _code(resend)})
+        self._close_terminal(mission, digest, lease)
         return True
 
     def run_ownership_conflict(self) -> bool:
@@ -890,6 +968,9 @@ class PilotDriver:
                    code=_code(reserved_b),
                    evidence={"first_lease": (reserved_a.get("result") or {}).get(
                        "lease_id"), "second": _code(reserved_b)})
+        self._close_terminal(
+            first, auth_a["authorization_digest"],
+            (reserved_a.get("result") or {}).get("lease_id"))
         return True
 
     def run_divergent_attestation(self) -> bool:
@@ -934,6 +1015,7 @@ class PilotDriver:
         self._pass("H10", "atestação divergente recusada",
                    code=_code(reconciled),
                    evidence={"code": _code(reconciled)})
+        self._close_terminal(mission, digest, lease)
         return True
 
     def run_internal_failure(self) -> bool:
