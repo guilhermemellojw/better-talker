@@ -73,6 +73,7 @@ class SpeechTranscriptAccumulator {
  */
 class SessionSpeechRecognizer(
     private val context: Context,
+    private val micCaptureChecker: () -> MicCaptureBlock? = { MicCaptureProbe.check(context) },
     private val engineProvider: () -> SttEngine? = { null },
 ) {
 
@@ -84,7 +85,6 @@ class SessionSpeechRecognizer(
     private var paused = false
     private var stopRequested = false
     private var retryCount = 0
-    private var silentNoSpeechCount = 0
     private var restartRunnable: Runnable? = null
     private var finalizeRunnable: Runnable? = null
 
@@ -108,6 +108,11 @@ class SessionSpeechRecognizer(
 
     fun startSession() {
         cancelSession()
+        val block = micCaptureChecker()
+        if (block != null) {
+            _state.value = SessionSpeechState.Interrupted(block.message)
+            return
+        }
         // Motor local (sherpa) se disponível e configurado.
         val engine = runCatching { engineProvider() }.getOrNull()
         if (engine != null && engine.isAvailable()) {
@@ -116,7 +121,6 @@ class SessionSpeechRecognizer(
             active = true
             paused = false
             stopRequested = false
-            silentNoSpeechCount = 0
             _speechStarted.value = false
             _state.value = SessionSpeechState.Preparing
             engine.start(
@@ -129,16 +133,14 @@ class SessionSpeechRecognizer(
                     _partial.value = text
                     if (text.any(Char::isLetterOrDigit)) {
                         _speechStarted.value = true
-                        silentNoSpeechCount = 0
-                    }
+                                }
                 },
                 onFinal = { text ->
                     if (text.isNotBlank()) {
                         accumulator.addFinal(text)
                         _transcript.value = accumulator.transcript()
                         _speechStarted.value = true
-                        silentNoSpeechCount = 0
-                    }
+                                }
                 },
                 onError = { msg -> interruptWith(msg) },
             )
@@ -155,7 +157,6 @@ class SessionSpeechRecognizer(
         paused = false
         stopRequested = false
         retryCount = 0
-        silentNoSpeechCount = 0
         _speechStarted.value = false
         // Preparing até onReadyForSpeech: o início da fala não deve ser
         // consumido enquanto o serviço ainda está abrindo o microfone.
@@ -190,6 +191,12 @@ class SessionSpeechRecognizer(
 
     /** Retoma a escuta do ponto anterior, mantendo o texto acumulado. */
     fun resumeSession() {
+        if (!paused && _state.value !is SessionSpeechState.Interrupted) return
+        val block = micCaptureChecker()
+        if (block != null) {
+            interruptWith(block.message)
+            return
+        }
         val engine = activeEngine
         if (engine != null) {
             paused = false
@@ -205,7 +212,6 @@ class SessionSpeechRecognizer(
         active = true
         stopRequested = false
         retryCount = 0
-        silentNoSpeechCount = 0
         _state.value = SessionSpeechState.Preparing
         main.postDelayed({ if (active && !paused && !stopRequested) startListening() }, START_DELAY_MS)
     }
@@ -314,8 +320,7 @@ class SessionSpeechRecognizer(
                     _transcript.value = accumulator.transcript()
                     _speechStarted.value = true
                     retryCount = 0
-                    silentNoSpeechCount = 0
-                }
+                        }
                 _partial.value = ""
                 if (stopRequested) {
                     finalizeStopped()
@@ -332,8 +337,7 @@ class SessionSpeechRecognizer(
                 _partial.value = text.trim()
                 if (text.any(Char::isLetterOrDigit)) {
                     _speechStarted.value = true
-                    silentNoSpeechCount = 0
-                }
+                        }
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -363,21 +367,14 @@ class SessionSpeechRecognizer(
         when (error) {
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
-                // Silêncio é normal no ensaio: reinicia sem pausar nem perder
-                // o texto já transcrito. Se nunca houve fala, pode ser microfone
-                // silenciado/revogado externamente (P36D-N1): interrompe com
-                // mensagem acionável em vez de ficar em "Ouvindo…" para sempre.
+                // Silêncio pode ser legítimo (usuário pensando/pausando) ou
+                // captura indisponível (P36D-N1). Só interrompe com evidência
+                // positiva de indisponibilidade; sem evidência, não bloqueia.
                 _partial.value = ""
-                if (!_speechStarted.value) {
-                    silentNoSpeechCount++
-                    if (shouldInterruptAfterSilentNoSpeech(
-                            speechStarted = false,
-                            silentNoSpeechCount = silentNoSpeechCount,
-                        )
-                    ) {
-                        interruptWith(SILENT_NO_SPEECH_MESSAGE)
-                        return
-                    }
+                val block = micCaptureChecker()
+                if (block != null) {
+                    interruptWith(block.message)
+                    return
                 }
                 scheduleRestart(RESTART_SILENCE_MS)
             }
@@ -481,15 +478,5 @@ class SessionSpeechRecognizer(
         private const val RESTART_BUSY_MS = 2_000L
         private const val RESTART_NETWORK_MS = 5_000L
         private const val FINALIZE_TIMEOUT_MS = 3_000L
-        /** P36D-N1: após N silêncios sem fala detectada, assume captura indisponível. */
-        internal const val SILENT_NO_SPEECH_LIMIT = 4
-        internal const val SILENT_NO_SPEECH_MESSAGE =
-            "Não consegui captar áudio do microfone. Verifique se o microfone está permitido e toque em Retomar."
     }
 }
-
-/** P36D-N1: silêncio repetido sem fala detectada sugere microfone indisponível. */
-internal fun shouldInterruptAfterSilentNoSpeech(
-    speechStarted: Boolean,
-    silentNoSpeechCount: Int,
-): Boolean = !speechStarted && silentNoSpeechCount >= SessionSpeechRecognizer.SILENT_NO_SPEECH_LIMIT
