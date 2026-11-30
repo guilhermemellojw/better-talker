@@ -3,7 +3,7 @@
 **Relatório gerado automaticamente com dados verificáveis da API do GitHub.** As alterações são propostas por PR; o planejamento estratégico não é modificado automaticamente.
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
-- `main` consultada: `de3f8f48179aaf501304bc8a7b3ad6490ed095ca`
+- `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
 - Checks da `main` consultada: **Pendente**
 - PRs encontrados na janela de consulta: **102** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-30.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
@@ -18,7 +18,7 @@
 | TRUST | 2 | 14 | 0 |
 | Beta e infraestrutura | 9 | 11 | 0 |
 | Documentação | 3 | 9 | 0 |
-| Outros | 7 | 12 | 0 |
+| Outros | 6 | 13 | 0 |
 
 ## PRs abertos
 
@@ -26,7 +26,6 @@
 | --- | --- | --- | --- |
 | [#105 — COORD-OPS/P9.9 — preflight final: verificação no runner, RUN_ID e classificação (Draft)](https://github.com/guilhermemellojw/better-talker/pull/105) | Outros | `450b53ac9706` | Verde (com ignorados) |
 | [#104 — COORD-TRANSPORT/P10.3 — ponte mínima de envio supervisionado (Draft)](https://github.com/guilhermemellojw/better-talker/pull/104) | Outros | `824c932e5a7f` | Verde (com ignorados) |
-| [#103 — COORD-OPS/P9.8 — habilitar dispatch P9 na main (documental/operacional) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/103) | Outros | `4f3f1931694b` | Verde (com ignorados) |
 | [#102 — DEBUG-FIRST/P21.1 — referente persistido e teardown (Draft)](https://github.com/guilhermemellojw/better-talker/pull/102) | Outros | `ecfbda0548df` | Verde (com ignorados) |
 | [#101 — BETA-LOCAL/P21 (P20-D1) — leitura bíblica contextual não depende de esboço (Draft)](https://github.com/guilhermemellojw/better-talker/pull/101) | Beta e infraestrutura | `7ec59bdfd211` | Verde |
 | [#99 — docs: oficializar DEBUG FIRST e homologação release consolidada (D-010)](https://github.com/guilhermemellojw/better-talker/pull/99) | Documentação | `3d11090c43de` | Verde (com ignorados) |
@@ -51,6 +50,7 @@
 
 | PR | Frente inferida | Data UTC |
 | --- | --- | --- |
+| [#103 — COORD-OPS/P9.8 — habilitar dispatch P9 na main (documental/operacional)](https://github.com/guilhermemellojw/better-talker/pull/103) | Outros | 2026-11-30 09:59 |
 | [#100 — DEBUG-FIRST/P21 — STALE e referente AI-09](https://github.com/guilhermemellojw/better-talker/pull/100) | Outros | 2026-11-29 20:18 |
 | [#84 — BETA-TRUST/P1 — fidelidade obrigatória às fontes](https://github.com/guilhermemellojw/better-talker/pull/84) | TRUST | 2026-11-28 15:17 |
 | [#85 — feat(pedagogy): BETA-PEDAGOGY/P1 — AI-03/04/09 (continuidade e revisão efetiva)](https://github.com/guilhermemellojw/better-talker/pull/85) | Beta e infraestrutura | 2026-11-28 15:17 |
@@ -75,7 +75,6 @@
 | [#65 — docs(coord): ACTIVE_TASKS R07 — reconciliação operacional pós-#60](https://github.com/guilhermemellojw/better-talker/pull/65) | Documentação | 2026-11-25 19:17 |
 | [#63 — feat(coord): paginate supervisor context snapshot (COORD-03/OP-2)](https://github.com/guilhermemellojw/better-talker/pull/63) | Outros | 2026-11-25 17:45 |
 | [#60 — feat(trust): protecao factual minima do chat — citacao sem apoio e aviso deterministico (P0A-2 P1)](https://github.com/guilhermemellojw/better-talker/pull/60) | TRUST | 2026-11-25 17:23 |
-| [#59 — feat(ux-simple-p2b): simplificar cabeçalho do card de seção](https://github.com/guilhermemellojw/better-talker/pull/59) | Referências e UX | 2026-11-25 15:27 |
 
 ## Interpretação e próximos gates
 
@@ -87,11 +86,11 @@
 ## Métricas operacionais observáveis
 
 - Janela efetiva da coleta: 2026-11-16 a 2026-11-30 (até 300 PRs, ordenados por `updated_at`).
-- PRs abertos: **22**; desses, Drafts: **21**.
-- Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=80.
+- PRs abertos: **21**; desses, Drafts: **20**.
+- Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
-- Mediana de idade dos PRs abertos: 1.3 dias (referência fixa: 2026-11-30).
-- Estados de check dos PRs abertos: Verde=8, Verde (com ignorados)=14.
+- Mediana de idade dos PRs abertos: 1.7 dias (referência fixa: 2026-11-30).
+- Estados de check dos PRs abertos: Verde=8, Verde (com ignorados)=13.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
