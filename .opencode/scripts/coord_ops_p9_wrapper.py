@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -76,9 +77,19 @@ def _status_values() -> dict[str, Any]:
                 key, _, rest = line.partition(":")
                 rest = rest.strip()
                 if key == "Uid":
-                    values["uid"] = int(rest.split()[0])
+                    ids = [int(value) for value in rest.split()]
+                    values["uid"] = ids[0]
+                    if len(ids) >= 2:
+                        values["uid_effective"] = ids[1]
+                    if len(ids) >= 4:
+                        values["uid_filesystem"] = ids[3]
                 elif key == "Gid":
-                    values["gid"] = int(rest.split()[0])
+                    ids = [int(value) for value in rest.split()]
+                    values["gid"] = ids[0]
+                    if len(ids) >= 2:
+                        values["gid_effective"] = ids[1]
+                    if len(ids) >= 4:
+                        values["gid_filesystem"] = ids[3]
                 elif key == "CapEff":
                     values["cap_eff"] = rest
                 elif key == "NoNewPrivs":
@@ -217,33 +228,172 @@ class RoleClient:
         return dict(response)
 
 
+def _probe_stage(stderr: Any, *, default: str) -> str:
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    if not isinstance(stderr, str):
+        return default
+    stages = re.findall(r"^P9_PROBE_STAGE=([a-z0-9_]+)\s*$",
+                        stderr, flags=re.MULTILINE)
+    return stages[-1] if stages else default
+
+
+def _sanitize_probe_stderr(stderr: Any,
+                           redactions: Sequence[str] = ()) -> str:
+    if isinstance(stderr, bytes):
+        stderr = stderr.decode("utf-8", errors="replace")
+    if not isinstance(stderr, str):
+        return ""
+    value = re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", stderr)
+    for secret_path in sorted(
+            {path for path in redactions if path},
+            key=len, reverse=True):
+        value = value.replace(secret_path, "<path>")
+    value = re.sub(
+        r"-----BEGIN (?:OPENSSH )?PRIVATE KEY-----.*?"
+        r"-----END (?:OPENSSH )?PRIVATE KEY-----",
+        "<redacted-private-key>", value, flags=re.DOTALL)
+    value = re.sub(
+        r"(?<![\w])(?:/home/[^ \t\r\n:]+|/tmp/[^ \t\r\n:]+|"
+        r"/runner/_work/[^ \t\r\n:]+|/opt/hostedtoolcache/[^ \t\r\n:]+)",
+        "<path>", value)
+    value = "".join(
+        char for char in value
+        if char in "\n\t" or ord(char) >= 32 and ord(char) != 127)
+    return value[-2000:]
+
+
+class ProbeFailure(RuntimeError):
+    def __init__(self, *, reason: str, stage: str,
+                 returncode: Optional[int], stderr: Any,
+                 redactions: Sequence[str] = ()) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.stage = stage
+        self.returncode = returncode
+        self.stderr_sanitized = _sanitize_probe_stderr(stderr, redactions)
+
+    def evidence(self) -> dict[str, Any]:
+        return {
+            "status": "UNAVAILABLE",
+            "error": self.reason,
+            "stage": self.stage,
+            "returncode": self.returncode,
+            "stderr_sanitized": self.stderr_sanitized,
+        }
+
+
 class Probe:
     def __init__(self, uid: int, gid: int, paths: Sequence[str],
                  wrapper_path: Optional[str] = None, run_id: str = "",
                  runtime_dir: Optional[str] = None,
-                 timeout: float = 30.0) -> None:
+                 timeout: float = 30.0,
+                 identity_files: Optional[tuple[str, str]] = None) -> None:
         self.run_id = run_id
+        self.uid = uid
+        self.gid = gid
         self.runtime_dir = runtime_dir or ""
-        self.command = _setpriv_prefix(uid, gid) + [
+        self.last_stderr = ""
+        path_args: list[str] = []
+        for path in paths:
+            path_args.extend(["--path", path])
+        command = _setpriv_prefix(uid, gid) + [
             sys.executable, os.path.abspath(wrapper_path or __file__),
             "--role", "identity-probe",
-            "--path", *paths,
+            *path_args,
         ]
+        # UIDs/GIDs efêmeros não têm entrada no NSS do runner. A probes
+        # precisam do mesmo /etc/passwd e /etc/group sintéticos usados pelo
+        # serviço e pelo signer, mas apenas dentro de um mount namespace
+        # privado — nunca no host.
+        if identity_files is not None:
+            passwd_path, group_path = identity_files
+            identity_command = _setpriv_prefix(uid, gid) + [
+                "/bin/sh", "-c",
+                "printf 'P9_PROBE_STAGE=identity_probe_execution\\n' >&2; "
+                "exec \"$@\"",
+                "p9-identity-probe",
+                sys.executable, os.path.abspath(wrapper_path or __file__),
+                "--role", "identity-probe",
+                *path_args,
+            ]
+            inner = "\n".join((
+                "set -eu",
+                "printf 'P9_PROBE_STAGE=mount_passwd\\n' >&2",
+                f"{h.MOUNT} --bind {shlex.quote(passwd_path)} /etc/passwd",
+                "printf 'P9_PROBE_STAGE=mount_group\\n' >&2",
+                f"{h.MOUNT} --bind {shlex.quote(group_path)} /etc/group",
+                "printf 'P9_PROBE_STAGE=uid_transition\\n' >&2",
+                "exec " + shlex.join(identity_command),
+            ))
+            self.command = [h.UNSHARE, "-m", "--propagation", "private",
+                            "--", "/bin/sh", "-c", inner]
+            self.redactions = tuple(paths) + (
+                passwd_path, group_path, self.runtime_dir)
+        else:
+            self.command = command
+            self.redactions = tuple(paths) + (self.runtime_dir,)
         self.timeout = timeout
 
     def run(self) -> dict[str, Any]:
-        result = subprocess.run(
-            self.command, capture_output=True, text=True, timeout=self.timeout,
-            check=False, env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-                             "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C",
-                             "LC_ALL": "C", "COORD_P9_RUN_ID": self.run_id,
-                             "PYTHONPATH": self.runtime_dir})
+        try:
+            result = subprocess.run(
+                self.command, capture_output=True, text=True,
+                timeout=self.timeout, check=False,
+                env={"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                     "HOME": "/tmp", "TMPDIR": "/tmp", "LANG": "C",
+                     "LC_ALL": "C", "COORD_P9_RUN_ID": self.run_id,
+                     "PYTHONPATH": self.runtime_dir})
+        except subprocess.TimeoutExpired as exc:
+            self.last_stderr = _sanitize_probe_stderr(
+                exc.stderr, self.redactions)
+            raise ProbeFailure(
+                reason="timeout",
+                stage=_probe_stage(exc.stderr or "",
+                                   default="probe_timeout"),
+                returncode=None, stderr=exc.stderr,
+                redactions=self.redactions) from exc
+        except OSError as exc:
+            raise ProbeFailure(
+                reason=type(exc).__name__, stage="spawn", returncode=None,
+                stderr=str(exc), redactions=self.redactions) from exc
         if result.returncode != 0:
-            raise RuntimeError("probe de identidade falhou")
-        value = json.loads(result.stdout)
+            self.last_stderr = result.stderr[-2000:]
+            raise ProbeFailure(
+                reason="probe_process_failed",
+                stage=_probe_stage(
+                    result.stderr, default="unshare_mount_namespace"),
+                returncode=result.returncode, stderr=result.stderr,
+                redactions=self.redactions)
+        try:
+            value = json.loads(result.stdout)
+        except ValueError as exc:
+            raise ProbeFailure(
+                reason="invalid_probe_json",
+                stage=_probe_stage(
+                    result.stderr, default="identity_probe_output"),
+                returncode=result.returncode, stderr=result.stderr,
+                redactions=self.redactions) from exc
         if not isinstance(value, Mapping):
-            raise RuntimeError("probe inválido")
-        return dict(value)
+            raise ProbeFailure(
+                reason="invalid_probe_structure", stage="identity_probe_output",
+                returncode=result.returncode, stderr=result.stderr,
+                redactions=self.redactions)
+        observed = dict(value)
+        identity_ok = (
+            observed.get("uid") == self.uid
+            and observed.get("uid_effective") == self.uid
+            and observed.get("gid") == self.gid
+            and observed.get("gid_effective") == self.gid)
+        observed["identity_status"] = "OBSERVED" if identity_ok else "FAIL"
+        observed["expected_uid"] = self.uid
+        observed["expected_gid"] = self.gid
+        observed["status"] = "OBSERVED"
+        observed["returncode"] = result.returncode
+        observed["stage"] = "completed"
+        observed["stderr_sanitized"] = _sanitize_probe_stderr(
+            result.stderr, self.redactions)
+        return observed
 
 
 def _network_probe() -> dict[str, Any]:
@@ -319,6 +469,11 @@ class P9Wrapper:
         self.trust_store_signer = os.path.join(self.signer_dir, "trust-store.json")
         self.signer_passwd = os.path.join(self.signer_dir, "passwd")
         self.signer_group = os.path.join(self.signer_dir, "group")
+        self.role_passwd = os.path.join(self.work_root, "role-passwd")
+        self.role_group = os.path.join(self.work_root, "role-group")
+        # Fora de $OUT: a limpeza do job remove $OUT antes da pós-verificação.
+        self.identity_path = os.path.join(
+            self.output, "p9-process-identity.json")
         self.p9_runtime: Optional[str] = None
         self.p9_runtime_manifest: dict[str, str] = {}
         os.makedirs(self.output, mode=0o755, exist_ok=True)
@@ -401,6 +556,28 @@ class P9Wrapper:
         for path in (self.signer_passwd, self.signer_group):
             os.chmod(path, 0o644)
             os.chown(path, 0, 0)
+        # NSS efêmero para TODOS os papéis, montado somente no namespace das
+        # probes. Sem estas entradas, getpwuid/getgrgid falham para os UIDs
+        # 65600–65604 e as cinco probes encerram com returncode != 0.
+        role_passwd_lines = [
+            "root:x:0:0:root:/root:/usr/sbin/nologin",
+            f"bt-p9-service:x:{SERVICE_UID}:{SERVICE_GID}:P9 service:"
+            "/tmp:/usr/sbin/nologin",
+        ]
+        role_passwd_lines.extend(
+            f"bt-p9-{role}:x:{uid}:{gid}:P9 {role}:/tmp:/usr/sbin/nologin"
+            for role, (uid, gid) in ROLES.items())
+        role_group_lines = [
+            "root:x:0:", f"bt-p9-service:x:{SERVICE_GID}:",
+        ]
+        role_group_lines.extend(
+            f"bt-p9-{role}:x:{gid}:" for role, (_, gid) in ROLES.items())
+        for path, payload in ((self.role_passwd, "\n".join(role_passwd_lines) + "\n"),
+                              (self.role_group, "\n".join(role_group_lines) + "\n")):
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write(payload)
+            os.chmod(path, 0o644)
+            os.chown(path, 0, 0)
         layout = harness.new_layout("p9")
         harness.prepare_trust(layout)
         from coord_trust_service import write_consumer_registry
@@ -450,9 +627,23 @@ class P9Wrapper:
                     wrapper_path=os.path.join(
                         self.p9_runtime, "coord_ops_p9_wrapper.py"),
                     run_id=self.run_id,
-                    runtime_dir=self.p9_runtime).run()
+                    runtime_dir=self.p9_runtime,
+                    identity_files=(self.role_passwd, self.role_group)).run()
+            except ProbeFailure as exc:
+                probes[role] = {
+                    **exc.evidence(), "role": role,
+                    "expected_uid": uid, "expected_gid": gid,
+                }
             except Exception as exc:  # noqa: BLE001
-                probes[role] = {"error": type(exc).__name__}
+                probes[role] = {
+                    "status": "UNAVAILABLE",
+                    "error": type(exc).__name__,
+                    "stage": "probe_setup",
+                    "returncode": None,
+                    "stderr_sanitized": "",
+                    "role": role, "expected_uid": uid,
+                    "expected_gid": gid,
+                }
         network = _network_probe()
         if include_status:
             status = self.role_clients["executor"].request(
@@ -500,8 +691,14 @@ class P9Wrapper:
             "key": {"executor_denied": key_denied,
                     "signer_readable": key_readable},
             "files": files,
-            "signer_uid": probes.get("signer", {}).get("uid"),
-            "executor_uid": probes.get("executor", {}).get("uid"),
+            "signer_uid": probes.get("signer", {}).get("uid_effective"),
+            "executor_uid": probes.get("executor", {}).get("uid_effective"),
+            "signer_real_uid": probes.get("signer", {}).get("uid"),
+            "executor_real_uid": probes.get("executor", {}).get("uid"),
+            "signer_gid_effective": probes.get("signer", {}).get(
+                "gid_effective"),
+            "executor_gid_effective": probes.get("executor", {}).get(
+                "gid_effective"),
         }
 
     @staticmethod
@@ -515,6 +712,52 @@ class P9Wrapper:
                  evidence: Mapping[str, Any]) -> dict[str, Any]:
             return {"declared": declared, "observed": observed,
                     "status": status_value, "evidence": dict(evidence)}
+        executor = (measured.get("probes") or {}).get("executor") or {}
+        signer = (measured.get("probes") or {}).get("signer") or {}
+        executor_effective_uid = executor.get("uid_effective")
+        signer_effective_uid = signer.get("uid_effective")
+        executor_probe_measured = (
+            executor.get("status") == "OBSERVED"
+            and type(executor_effective_uid) is int)
+        signer_probe_measured = (
+            signer.get("status") == "OBSERVED"
+            and type(signer_effective_uid) is int)
+        executor_probe_observed = (
+            executor_probe_measured
+            and executor_effective_uid == EXECUTOR_UID
+            and executor.get("identity_status") == "OBSERVED")
+        signer_probe_observed = (
+            signer_probe_measured
+            and signer_effective_uid == SIGNER_UID
+            and signer.get("identity_status") == "OBSERVED")
+        identity_mismatch = (
+            executor_probe_measured and signer_probe_measured
+            and (executor_effective_uid != EXECUTOR_UID
+                 or signer_effective_uid != SIGNER_UID
+                 or executor.get("identity_status") != "OBSERVED"
+                 or signer.get("identity_status") != "OBSERVED"))
+        key_probe_available = (
+            executor_probe_observed and signer_probe_observed
+            and isinstance(key.get("executor_denied"), bool)
+            and isinstance(key.get("signer_readable"), bool))
+        key_access_status = (
+            "OBSERVED" if key_probe_available
+            and key.get("executor_denied") is True
+            and key.get("signer_readable") is True
+            else "FAIL" if key_probe_available or identity_mismatch
+            else "UNAVAILABLE")
+        if executor_probe_observed and signer_probe_observed:
+            signer_separate_status = (
+                "OBSERVED" if signer_effective_uid != executor_effective_uid
+                else "FAIL")
+            signer_separate_value: Optional[bool] = (
+                signer_effective_uid != executor_effective_uid)
+        elif identity_mismatch:
+            signer_separate_status = "FAIL"
+            signer_separate_value = False
+        else:
+            signer_separate_status = "UNAVAILABLE"
+            signer_separate_value = None
         return {
             "real_transport": item(
                 False, status.get("real_transport"),
@@ -535,26 +778,28 @@ class P9Wrapper:
                 0, None, "UNAVAILABLE",
                 {"reason": "imports não são chamadas; sem auditoria OpenCode",
                  "imports": traffic.get("imports", [])}),
-            "signer_separate": (
-                item(True, measured.get("signer_uid")
-                     != measured.get("executor_uid"), "OBSERVED",
-                     {"signer_uid": measured.get("signer_uid"),
-                      "executor_uid": measured.get("executor_uid")})
-                if isinstance(measured.get("signer_uid"), int)
-                and isinstance(measured.get("executor_uid"), int)
-                and measured.get("signer_uid") != measured.get("executor_uid")
-                else item(True, None, "UNAVAILABLE",
-                          {"signer_uid": measured.get("signer_uid"),
-                           "executor_uid": measured.get("executor_uid")})
-                if measured.get("signer_uid") is None
-                or measured.get("executor_uid") is None
-                else item(True, False, "FAIL",
-                          {"signer_uid": measured.get("signer_uid"),
-                           "executor_uid": measured.get("executor_uid")})),
+            "signer_separate": item(
+                True, signer_separate_value, signer_separate_status,
+                {"signer_effective_uid": signer_effective_uid,
+                 "executor_effective_uid": executor_effective_uid,
+                 "signer_expected_uid": SIGNER_UID,
+                 "executor_expected_uid": EXECUTOR_UID,
+                 "signer_probe_status": signer.get("status"),
+                 "executor_probe_status": executor.get("status"),
+                 "signer_identity_status": signer.get("identity_status"),
+                 "executor_identity_status": executor.get(
+                     "identity_status")}),
             "private_key_accessed": item(
-                False, not key.get("executor_denied"),
-                "OBSERVED" if key.get("executor_denied") and key.get(
-                    "signer_readable") else "FAIL", key),
+                False,
+                not key.get("executor_denied")
+                if key_probe_available else None,
+                key_access_status,
+                {"executor_denied": key.get("executor_denied"),
+                 "signer_readable": key.get("signer_readable"),
+                 "executor_probe_status": executor.get("status"),
+                 "executor_identity_status": executor.get("identity_status"),
+                 "signer_probe_status": signer.get("status"),
+                 "signer_identity_status": signer.get("identity_status")}),
             "socket_real": item(
                 True, socket.get("is_socket") is True,
                 "OBSERVED" if socket.get("is_socket") else "FAIL", socket),
@@ -564,6 +809,14 @@ class P9Wrapper:
         }
 
     def execute(self) -> dict[str, Any]:
+        # Identidade persistente do grupo de processos do piloto: sobrevive
+        # ao reparentamento/encerramento do pai para a pós-verificação (F4).
+        common.write_json(
+            self.identity_path,
+            {"schema": "BT-COORD-P9-PROCESS-IDENTITY-V1",
+             "run_id": self.run_id, "pid": os.getpid(),
+             "pgid": os.getpgrp(), "sid": os.getsid(0)},
+            mode=0o644)
         self._prepare()
         start_measured = self._measure(include_status=False)
         driver = p9.PilotDriver(
@@ -632,7 +885,10 @@ class P9Wrapper:
         )
         for role, (uid, gid) in ROLES.items():
             probe = probes.get(role) or {}
-            h0 = h0 and probe.get("uid") == uid and probe.get("gid") == gid
+            h0 = h0 and probe.get("uid") == uid \
+                and probe.get("uid_effective") == uid \
+                and probe.get("gid") == gid \
+                and probe.get("gid_effective") == gid
             h0 = h0 and zero_caps(probe.get("cap_eff"))
             h0 = h0 and str(probe.get("no_new_privs")) == "1"
         matrix["H0"] = {"gate": "H0",
@@ -771,6 +1027,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-id")
     parser.add_argument("--certified-sha")
     parser.add_argument("--source-head", default="UNKNOWN")
+    parser.add_argument("--identity-path")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--role", choices=("service-client", "identity-probe"))
@@ -801,6 +1058,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         repo=args.repo, output=args.output, work_root=args.work_root,
         run_id=args.run_id, certified_sha=args.certified_sha,
         source_head=args.source_head)
+    if args.identity_path:
+        wrapper.identity_path = args.identity_path
     if args.plan:
         print(common.canonical_json(wrapper.plan().mapping()), flush=True)
         return 0

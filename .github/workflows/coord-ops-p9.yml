@@ -74,6 +74,7 @@ jobs:
           command -v mount
           command -v ssh-keygen
           command -v python3
+          test -f "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py"
           [ "$(id -u)" != "0" ] || { echo "RUNNER-MUST-NOT-BE-ROOT"; exit 1; }
           [ "${GITHUB_RUN_ATTEMPT:-}" = "1" ] || { echo "RUN-ATTEMPT-BLOCKED"; exit 1; }
           python3 -c 'import sys; assert sys.version_info >= (3, 12), sys.version_info'
@@ -86,6 +87,21 @@ jobs:
           echo "RUNNER-STANDARD-UBUNTU-PUBLIC-COST-ZERO-CONDITIONAL"
           OUT="$RUNNER_TEMP/coord-ops-p9-out"
           mkdir -p "$OUT" "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
+
+      - name: Preflight cgroup v2 dedicada (runner somente)
+        run: |
+          set -euo pipefail
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" prepare
+
+      - name: Preflight unshare, mount e UID efetivo (sem piloto)
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" probe-preflight \
+            --runner-temp "$RUNNER_TEMP" \
+            --output "$OUT/p9-probe-preflight.json.sanitized"
 
       - name: Plano do wrapper (sem serviço)
         run: |
@@ -107,8 +123,10 @@ jobs:
           TMP_DIR="$RUNNER_TEMP/coord-ops-p9-tmp"
           EXIT_FILE="$RUNNER_TEMP/p9-exit"
           set +e
-          sudo -n timeout --signal=TERM --kill-after=30 600 \
-            setsid --wait unshare -n -- /usr/bin/env -i \
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" attach -- \
+            /usr/bin/timeout --signal=TERM --kill-after=30 600 \
+            /usr/bin/setsid --wait /usr/bin/unshare -n -- /usr/bin/env -i \
             HOME="$HOME_DIR" TMPDIR="$TMP_DIR" \
             PATH="$pythonLocation/bin:/usr/local/bin:/usr/bin:/bin" \
             LANG=C LC_ALL=C \
@@ -118,6 +136,7 @@ jobs:
               --execute --repo "$GITHUB_WORKSPACE" --output "$OUT" \
               --work-root "$WORK_ROOT" --run-id "$RUN_ID" \
               --certified-sha "$CERTIFIED_SHA" --source-head "$CERTIFIED_SHA" \
+              --identity-path "$RUNNER_TEMP/coord-ops-p9-identity-$RUN_ID.json" \
               > "$OUT/p9-execute.log" 2>&1
           rc=$?
           set -e
@@ -183,51 +202,56 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/coord-ops-p9-out"
-          sudo -n python3 - "$RUN_ID" <<'PY'
-          import os, signal, sys, time
-          markers = (
-              ("COORD_P9_RUN_ID=" + sys.argv[1]).encode("ascii", "strict"),
-              ("COORD_TRUST_RUN_ID=" + sys.argv[1]).encode("ascii", "strict"),
-          )
-          groups = set()
-          for entry in os.listdir("/proc"):
-              if not entry.isdigit():
-                  continue
-              try:
-                  with open(f"/proc/{entry}/environ", "rb") as handle:
-                      environ = handle.read()
-                  with open(f"/proc/{entry}/stat", encoding="utf-8") as handle:
-                      fields = handle.read().split()
-                  if any(marker in environ for marker in markers):
-                      groups.add(int(fields[4]))
-              except (OSError, ValueError, IndexError):
-                  continue
-          for pgid in sorted(groups):
-              if pgid <= 1:
-                  continue
-              try:
-                  os.killpg(pgid, signal.SIGTERM)
-              except OSError:
-                  pass
-          time.sleep(0.3)
-          for pgid in sorted(groups):
-              if pgid <= 1:
-                  continue
-              try:
-                  os.killpg(pgid, signal.SIGKILL)
-              except OSError:
-                  pass
-          print(f"P9-CLEANUP-PGRPS={len(groups)}")
-          PY
+          set +e
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" terminate --timeout 5
+          terminate_rc=$?
+          set -e
+          echo "P9-CGROUP-TERMINATE-RC=$terminate_rc"
           sudo -n rm -rf -- "$WORK_ROOT" "$OUT" \
             "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
           echo "P9-CLEANUP-OK"
+
+      # P9.9: o runner hospedado é descartado ao fim do job, então a
+      # pós-verificação de processos precisa acontecer aqui, depois da limpeza.
+      # H13 continua BLOCKED por desenho: isto é evidência, não conversão.
+      - name: Pós-verificação externa no runner (H13 BLOCKED)
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          mkdir -p "$OUT"
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" verify \
+            --identity-path "$RUNNER_TEMP/coord-ops-p9-identity-$RUN_ID.json" \
+            --work-root "$WORK_ROOT" --runner-temp "$RUNNER_TEMP" \
+            --output "$OUT/p9-external-verify.json.sanitized"
+
+      - name: Publicar pós-verificação externa
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coord-ops-p9-verify
+          path: ${{ runner.temp }}/coord-ops-p9-out/p9-external-verify.json.sanitized
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Resultado final (PASS/BLOCKED/FAIL)
         if: always()
         run: |
           set -euo pipefail
+          set +e
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" remove
+          boundary_remove_rc=$?
+          set -e
+          echo "P9-CGROUP-REMOVE-RC=$boundary_remove_rc"
+          rm -f -- "$RUNNER_TEMP/coord-ops-p9-identity-$RUN_ID.json"
           rc="$(cat "$RUNNER_TEMP/p9-exit" 2>/dev/null || echo 1)"
+          if [ "$boundary_remove_rc" -ne 0 ]; then
+            echo "P9-BOUNDARY-REMOVE-FAILED"
+            exit 1
+          fi
           case "$rc" in
             0) echo "P9_FINAL=PASS"; exit 0 ;;
             2) echo "P9_FINAL=BLOCKED"; exit 2 ;;
