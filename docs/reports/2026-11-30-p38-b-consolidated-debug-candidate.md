@@ -2,7 +2,7 @@
 
 **Data:** 2026-11-30  
 **Branch:** `debug/p38-b-consolidated-candidate`  
-**HEAD:** `ea4b2f0452e92ed03429f2892d438543d5be0a5c` (docs finais; build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`)  
+**HEAD auditado do candidato:** `585925b4e7a626a4db9b1c4b9afce0101fff6db5` (build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`; delta HEAD-final apenas documental)  
 **PR Draft:** https://github.com/guilhermemellojw/better-talker/pull/108  
 **Status:** candidato consolidado preparado; **sem merge na main**; aguardando auditoria E e validação física D.
 
@@ -60,7 +60,7 @@ Resumo:
 ## 6. PR, HEAD e CI
 
 - **PR:** https://github.com/guilhermemellojw/better-talker/pull/108 (Draft)
-- **HEAD:** `ea4b2f0452e92ed03429f2892d438543d5be0a5c` (docs finais; build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`)
+- **HEAD auditado do candidato:** `585925b4e7a626a4db9b1c4b9afce0101fff6db5` (build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`; delta HEAD-final apenas documental)
 - **Base PR:** `main`
 - **CI:** checks iniciados no momento da abertura; acompanhar no PR. Nenhum check falho conhecido localmente no host.
 
@@ -122,3 +122,54 @@ Condições para GO final:
 4. Decisão explícita sobre status de aprovação de PR102/P21.1.
 
 **Parecer para release: NO-GO.** Nenhuma autorização de release, merge na main, bump, tag, assinatura ou publicação.
+
+
+## Addendum P39-B — Fechamento de identidade (D/E)
+
+### CI final (HEAD 585925b4)
+- PR #108: Draft, OPEN, MERGEABLE.
+- `build-apk` / Android run **46491004952** (`https://github.com/guilhermemellojw/better-talker/actions/runs/46491004952`) — **completed/success**, headSha `585925b4e7a626a4db9b1c4b9afce0101fff6db5`.
+- `coord-python` (push/PR contextos no PR) — **SUCCESS**.
+- `propose` — **SUCCESS**.
+- Cross-UID descartável (manual, SHA certificado) — **SKIPPED** (manual, esperado).
+
+### Delta build SHA vs HEAD final
+- Build/validação host: `122bd8924af34b4bf3c757b37590137ffe3655c9`.
+- HEAD auditado: `585925b4e7a626a4db9b1c4b9afce0101fff6db5`.
+- `git diff --name-status 122bd892..585925b4` contém apenas documentação: `docs/reports/2026-11-30-p38-b-SHA256SUMS.txt`, `composition-matrix.md`, `consolidated-debug-candidate.md`, `provenance-manifest.md`, `reproduction.md`.
+- Nenhum arquivo de produto/teste/build foi alterado após 122bd892.
+
+### Metadados de build / rastreabilidade dos APKs
+- `android/app/build.gradle` não injeta SHA git, dirty state, timestamp VCS ou BuildConfig de commit. Não há `vcsInfo`/`includeSourceContext`.
+- Inspeção dos APKs existentes: sem strings de SHA git embutidas nos dex (`122bd892/585925b4/ea4b2f04/3d0de2dc/GIT_SHA/BUILD_SHA` não encontrados).
+- `aapt2 dump badging`: `com.bettertalker.app.debug`, `versionCode=84`, `versionName=6.1.1-beta.3-debug`.
+- Assinatura debug (apksigner v2): Signer #1 `C=US, O=Android, CN=Android Debug`, SHA-256 cert `1389b756e137d59de009375ba366e0bc41318fbca5cf1d427adc39246dfd62a8`.
+- Conclusão: os APKs gerados em 122bd892 são rastreáveis e adequados para o HEAD 585925b4, pois o delta é exclusivamente documental. **Não gerar novos APKs apenas para alterar SHA documental.**
+
+### Identidade inequívoca para D/E
+- **Candidato auditado (HEAD):** `585925b4e7a626a4db9b1c4b9afce0101fff6db5`
+- **SHA de compilação/validação host:** `122bd8924af34b4bf3c757b37590137ffe3655c9`
+- **PR:** https://github.com/guilhermemellojw/better-talker/pull/108 (Draft)
+- **Branch:** `debug/p38-b-consolidated-candidate`
+- **Worktree:** `/home/guilherme/btwork/qa-b2/p38-b-consolidated-debug`
+- **Artefatos locais (absolutos):**
+  - `/home/guilherme/btwork/qa-b2/p38-b-artifacts/app-publicApp-debug.apk` — SHA256 `ed0b3d95db4044c50eae5beadf1c998a65ee53bb9fb6b01e931941ebf34a4cac`
+  - `/home/guilherme/btwork/qa-b2/p38-b-artifacts/app-publicApp-debug-androidTest.apk` — SHA256 `bfe134441a6042ec91f9931cf44399d47d4061892f60522cd286fdd5c8be5536`
+  - `/home/guilherme/btwork/qa-b2/p38-b-artifacts/app-syncBeta-debug.apk` — SHA256 `d577adfdfded1ef227196dd36d0b6895276b0d9af29d9e91a8ddced98bc61d48`
+  - `/home/guilherme/btwork/qa-b2/p38-b-artifacts/SHA256SUMS`
+- **Assinatura debug:** Android Debug, cert SHA-256 `1389b756e137d59de009375ba366e0bc41318fbca5cf1d427adc39246dfd62a8`.
+
+### Delta de versão 82 → 84 vs main (sem bump nesta missão)
+- `origin/main`: publicApp `versionCode 82` / `6.1.1-beta.1`, syncBeta `81` / `6.1.0-syncbeta`.
+- Candidato: publicApp `versionCode 84` / `6.1.1-beta.3`, syncBeta `81` / `6.1.0-syncbeta`.
+- Delta herdado da linhagem já integrada em PR106: beta.2 (83) e beta.3 (84), commits de release presentes na ancestralidade (`c62520cd`/linhagem beta.2, `134ed8b5` beta.3). **Nenhum bump realizado na P38-B/P39-B.** O delta é pré-existente ao candidato consolidado e deve ser tratado pela coordenação de release, não por esta missão.
+
+### releaseInstrumentation
+- `releaseInstrumentation` permanece **opt-in** (`-PreleaseInstrumentation=true`, default ausente/false). Sem opt-in, `testBuildType` permanece `debug`.
+- Com opt-in: apenas `testBuildType 'release'` e, se segredo disponível, assinatura do test APK com chave release para homologação; `debuggable` do release permanece `false`; sem flags/runtime/BuildConfig/exported activities adicionados. `ProviderSource` fake restrito a source sets de teste.
+- **Não modifica segurança/composição da release padrão**.
+
+### Parecer de prontidão
+- **Prontidão para encaminhamento a D e E: GO**, com ressalvas já registradas: P36-A aguarda QA independente D (identidade formal recebida); P21.1 autorizado para homologação debug com aprovação funcional condicionada a E/D.
+- **Sem novos commits produtivos**, sem rebase/force-push/merge/bump/release/ADB/chave real/chamadas pagas.
+- Candidato preservado para E e D.

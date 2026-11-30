@@ -2,7 +2,7 @@
 
 **Data:** 2026-11-30  
 **Branch:** `debug/p38-b-consolidated-candidate`  
-**HEAD:** `ea4b2f0452e92ed03429f2892d438543d5be0a5c` (docs finais; build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`)  
+**HEAD auditado do candidato:** `585925b4e7a626a4db9b1c4b9afce0101fff6db5` (build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`; delta HEAD-final apenas documental)  
 **Base de integração:** PR #106 head `c1e2243bf87220c48efa6236597ed752907849d3` + merge `origin/main` `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
 
 ## Estado reconfirmado (antes de iniciar)

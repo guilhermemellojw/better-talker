@@ -3,7 +3,7 @@
 ## Identidade do candidato
 
 - **Branch:** `debug/p38-b-consolidated-candidate`
-- **HEAD:** `ea4b2f0452e92ed03429f2892d438543d5be0a5c` (docs finais; build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`)
+- **HEAD auditado do candidato:** `585925b4e7a626a4db9b1c4b9afce0101fff6db5` (build/validação host executados em `122bd8924af34b4bf3c757b37590137ffe3655c9`; delta HEAD-final apenas documental)
 - **Repositório:** `https://github.com/guilhermemellojw/better-talker.git`
 - **Worktree de integração:** `/home/guilherme/btwork/qa-b2/p38-b-consolidated-debug`
 - **Data de geração:** 2026-11-30
