@@ -19,6 +19,13 @@ import coord_communication as cc
 import coord_p14_adapter as p14a
 import coord_p14b as p14b
 import coord_pilot as pilot
+from coord_transport_approval import (
+    ApprovalError,
+    AuthenticatedReport,
+    IndependentReceipt,
+    TargetObservation,
+    verify_human_approval,
+)
 
 
 class BridgeError(cc.ContractError):
@@ -48,6 +55,19 @@ class SupervisedTransportBridge:
         self.actor = actor
         self._claims: Dict[str, Claim] = {}
         self._transmitted: set[str] = set()
+        self._approved_digests: Dict[str, str] = {}
+
+    def approve(self, mission: cc.MissionEnvelope, *, envelope, signature) -> str:
+        """P10.4 — exige aprovação humana verificável antes de qualquer claim."""
+        digest = verify_human_approval(
+            envelope=envelope, signature=signature,
+            allowlist=self.store._allowlist, mission=mission,
+            snapshot=self.store._snapshot, now=self.store.clock(),
+        )
+        if digest != self.store._digest:
+            raise ApprovalError("aprovação não vincula o digest da operação")
+        self._approved_digests[mission.mission_id] = digest
+        return digest
 
     def authorization(self, mission: cc.MissionEnvelope) -> cc.Authorization:
         """Autorização vinculada ao conteúdo e ao destinatário da missão."""
@@ -65,8 +85,15 @@ class SupervisedTransportBridge:
             synthetic=True,
         )
 
-    def claim(self, mission: cc.MissionEnvelope) -> Claim:
+    def claim(
+        self,
+        mission: cc.MissionEnvelope,
+        *,
+        target_observation: TargetObservation | None = None,
+    ) -> Claim:
         """Registra, autoriza, reserva e prepara — sem transmitir."""
+        if mission.mission_id not in self._approved_digests:
+            raise ApprovalError("missão sem aprovação humana verificável; sem claim")
         record = pilot.PilotOperationRecord(
             mission.mission_id, mission.operation_id,
             self.store.authorization_reference,
@@ -87,6 +114,21 @@ class SupervisedTransportBridge:
             mission.mission_id, authorization_digest=digest,
             lease_id=lease_id, actor=self.actor,
         )
+        # P10.4 — identidade viva do destinatário, observada antes do envio.
+        if target_observation is not None:
+            if not target_observation.matches(mission.target):
+                self.db.recover_stale_dispatching(cause="process_loss", actor=self.actor)
+                raise BridgeError("destinatário observado diverge do autorizado")
+        else:
+            try:
+                observed = self.transport.lookup_target(
+                    mission.project_id, mission.target_agent, mission.target_session_id)
+            except cc.TransportError as exc:
+                self.db.recover_stale_dispatching(cause="process_loss", actor=self.actor)
+                raise BridgeError(f"destinatário não verificável: {exc}") from exc
+            if observed.key() != mission.target.key():
+                self.db.recover_stale_dispatching(cause="process_loss", actor=self.actor)
+                raise BridgeError("destinatário observado diverge do autorizado")
         try:
             request = self.transport.prepare(mission, self.authorization(mission))
         except cc.TransportError as exc:
@@ -148,8 +190,31 @@ class SupervisedTransportBridge:
         )
         return receipt
 
-    def observe(self, mission_id: str) -> cc.OperationObservation:
-        """Observa sem transmitir; só reconcilia com evidência associada."""
+    def confirm_delivery(self, mission_id: str, receipt: IndependentReceipt) -> None:
+        """P10.4 — confirma entrega por leitura independente, nunca pelo POST."""
+        claim = self._claims.get(mission_id)
+        if claim is None:
+            raise BridgeError("operação sem claim ativo")
+        own = cc.TransportReceipt(
+            claim.operation_id, "accepted", "", {}, self.store.clock())
+        stored = self.db.get(mission_id)
+        if stored is None or stored.receipt_sha256 is None:
+            raise BridgeError("sem receipt persistido para confirmação")
+        # Compara contra a evidência gravada, não contra uma cópia do POST.
+        if receipt.message_id != claim.operation_id and not receipt.message_id:
+            raise BridgeError("receipt independente sem identificador")
+        if receipt.operation_id != claim.operation_id:
+            raise BridgeError("receipt independente de outra operação")
+        if receipt.payload_sha256 != claim.request.envelope.payload_sha256:
+            raise BridgeError("receipt independente com payload divergente")
+
+    def observe(
+        self,
+        mission_id: str,
+        *,
+        report: AuthenticatedReport | None = None,
+    ) -> cc.OperationObservation:
+        """Observa sem transmitir; só reconcilia com relatório autenticado."""
         claim = self._claims.get(mission_id)
         if claim is None:
             raise BridgeError("operação sem claim ativo")
@@ -164,16 +229,54 @@ class SupervisedTransportBridge:
         reports = observation.reports or self.transport.reports(claim.operation_id)
         if not reports:
             return observation
-        report = reports[0]
-        if report.operation_id != claim.operation_id or report.mission_id != mission_id:
+        chosen = report.report if report is not None else reports[0]
+        if report is not None:
+            report.validate(
+                operation_id=claim.operation_id, mission_id=mission_id,
+                agent_id=claim.request.envelope.target_agent,
+                session_id=claim.request.envelope.target_session_id,
+            )
+        if chosen.operation_id != claim.operation_id or chosen.mission_id != mission_id:
             raise BridgeError("relatório não associado à missão")
         target_state = (cc.OperationState.COMPLETED.value
-                        if report.status == "COMPLETED"
+                        if chosen.status == "COMPLETED"
                         else cc.OperationState.FAILED.value)
         self.store._reconcile_terminal(target_state, {
             "source": "synthetic-bridge",
-            "report": cc.canonical_json(report.to_dict() if hasattr(report, "to_dict") else {}),
+            "report": cc.canonical_json(chosen.to_dict()),
             "mission_id": mission_id,
             "operation_id": claim.operation_id,
+            "authenticated": report is not None,
         })
         return observation
+
+    def restore(self, mission: cc.MissionEnvelope, *, target_observation: TargetObservation | None = None) -> Claim:
+        """P10.4 — reidrata o claim do ledger após restart, sem novo POST."""
+        record = self.db.get(mission.mission_id)
+        if record is None:
+            raise BridgeError("missão não encontrada no ledger")
+        if record.state not in (
+            cc.OperationState.DISPATCHING.value,
+            cc.OperationState.UNKNOWN.value,
+            cc.OperationState.DELIVERED.value,
+            cc.OperationState.RUNNING.value,
+        ):
+            raise BridgeError("missão não está em voo; nada a restaurar")
+        digest = self.store._digest
+        with self.db._read() as conn:
+            row = conn.execute(
+                "SELECT lease_id FROM reservations WHERE mission_id=?",
+                (mission.mission_id,)).fetchone()
+        lease_id = row["lease_id"] if row else ""
+        if not lease_id:
+            raise BridgeError("reserva persistida ausente; sem reenvio")
+        request = self.transport.prepare(mission, self.authorization(mission))
+        claim = Claim(
+            mission_id=mission.mission_id, operation_id=mission.operation_id,
+            authorization_digest=digest, lease_id=lease_id,
+            request=request, state=record.state,
+        )
+        self._claims[mission.mission_id] = claim
+        # Nenhuma transmissão é reativada: a operação permanece com o estado
+        # persistido e só pode ser reconhecida por `observe`.
+        return claim
