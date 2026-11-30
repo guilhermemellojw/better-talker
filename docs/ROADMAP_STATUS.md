@@ -4,7 +4,7 @@
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
-- Checks da `main` consultada: **Pendente**
+- Checks da `main` consultada: **Verde (com ignorados)**
 - PRs encontrados na janela de consulta: **105** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-30.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#108 — DEBUG-FIRST/P38-B — consolidated debug candidate (Draft)](https://github.com/guilhermemellojw/better-talker/pull/108) | Outros | `585925b4e7a6` | Verde (com ignorados) |
+| [#108 — DEBUG-FIRST/P38-B — consolidated debug candidate (Draft)](https://github.com/guilhermemellojw/better-talker/pull/108) | Outros | `b7a4240adc33` | Pendente |
 | [#107 — DEBUG-FIRST/P36-A — rótulos do Palco completos em landscape (Draft)](https://github.com/guilhermemellojw/better-talker/pull/107) | Outros | `a86d94d9c599` | Verde |
 | [#106 — DEBUG-FIRST/P36-C — mensagem coerente quando provider indisponível (P35-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/106) | Outros | `c1e2243bf872` | Verde (com ignorados) |
 | [#105 — COORD-OPS/P9.9 — preflight final: verificação no runner, RUN_ID e classificação (Draft)](https://github.com/guilhermemellojw/better-talker/pull/105) | Outros | `e2d31e58a581` | Verde (com ignorados) |
@@ -93,7 +93,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 2.0 dias (referência fixa: 2026-11-30).
-- Estados de check dos PRs abertos: Verde=9, Verde (com ignorados)=15.
+- Estados de check dos PRs abertos: Pendente=1, Verde=9, Verde (com ignorados)=14.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
