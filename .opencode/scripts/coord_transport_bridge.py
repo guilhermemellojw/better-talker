@@ -200,27 +200,6 @@ def propose_next_mission(
     )
 
 
-def _claims_mission_unique(conn, ddl: str) -> bool:
-    """`mission_id` PRIMARY KEY ou UNIQUE; via PRAGMA, não só string de DDL."""
-    norm = ddl.replace(" ", "").lower()
-    if ("unique(mission_id)" in norm or "primarykey(mission_id)" in norm
-            or "missionidtextprimarykey" in norm):
-        return True
-    info = conn.execute("PRAGMA table_info(transport_claims)").fetchall()
-    pk_cols = [str(r["name"]) for r in sorted(
-        (r for r in info if int(r["pk"] or 0) > 0),
-        key=lambda r: int(r["pk"] or 0))]
-    if pk_cols == ["mission_id"]:
-        return True
-    for idx in conn.execute("PRAGMA index_list(transport_claims)").fetchall():
-        if int(idx["unique"] or 0) != 1:
-            continue
-        cols = conn.execute(f"PRAGMA index_info({idx['name']})").fetchall()
-        if len(cols) == 1 and str(cols[0]["name"]) == "mission_id":
-            return True
-    return False
-
-
 @dataclass(frozen=True)
 class Claim:
     """Reserva durável + gate imediatamente antes da transmissão."""
@@ -439,8 +418,8 @@ class SupervisedTransportBridge:
                 "SELECT sql FROM sqlite_master WHERE type='table' "
                 "AND name='transport_claims'").fetchone()
             if row is not None:
-                ddl = str(row["sql"] or "")
-                if not _claims_mission_unique(conn, ddl):
+                ddl = str(row["sql"] or "").replace(" ", "").lower()
+                if "unique(mission_id)" not in ddl and "primarykey(mission_id)" not in ddl:
                     dup = conn.execute(
                         "SELECT mission_id FROM transport_claims "
                         "GROUP BY mission_id HAVING COUNT(*) > 1").fetchone()
@@ -448,7 +427,7 @@ class SupervisedTransportBridge:
                         raise BridgeError(
                             "banco legado com claims duplicados; sem exclusão silenciosa")
                     # P10.13/F4-residual — rebuild sem perder histórico: nova
-                    # tabela, cópia INTEGRAL (nada descartado), troca atômica.
+                    # tabela, cópia integral, troca atômica. Nada descartado.
                     conn.execute(
                         "CREATE TABLE transport_claims_new ("
                         "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "
