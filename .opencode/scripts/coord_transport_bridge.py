@@ -14,7 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 import coord_communication as cc
@@ -36,9 +36,15 @@ class BridgeError(cc.ContractError):
 
 def propose_next_mission(
     completed: cc.MissionEnvelope, *, mission_id: str, operation_id: str,
-    objective: str, now=None,
+    objective: str, now=None, previous_state: str = "", authenticated: bool = False,
 ) -> cc.MissionEnvelope:
-    """P10.7/F3 — próxima missão em PROPOSED, sem autorização/despacho."""
+    """P10.9/F3 — proposta do supervisor após conclusão autenticada.
+
+    `previous_state` e `authenticated` são lidos do LEDGER pelo chamador; sem
+    ambos não há proposta (guarda de estado real, não convenção textual).
+    """
+    if previous_state != cc.OperationState.COMPLETED.value or not authenticated:
+        raise BridgeError("missão anterior não está COMPLETED com evidência autenticada")
     payload = {"prompt": objective}
     return cc.MissionEnvelope(
         schema_version=completed.schema_version,
@@ -88,7 +94,7 @@ class SupervisedTransportBridge:
         self._approved_digests: Dict[str, str] = {}
 
     def approve(self, mission: cc.MissionEnvelope, *, envelope, signature) -> str:
-        """P10.4 — exige aprovação humana verificável antes de qualquer claim."""
+        """P10.9/F1 — aprovação verificada e persistida no ledger (auditável)."""
         digest = verify_human_approval(
             envelope=envelope, signature=signature,
             allowlist=self.store._allowlist, mission=mission,
@@ -96,8 +102,71 @@ class SupervisedTransportBridge:
         )
         if digest != self.store._digest:
             raise ApprovalError("aprovação não vincula o digest da operação")
+        material = {
+            "approval": "verified-human-authority",
+            "mission_id": mission.mission_id,
+            "operation_id": mission.operation_id,
+            "authorization_digest": digest,
+            "authority_id": envelope.authorization_id,
+            "approver_id": envelope.approver_id,
+            "approver_key_fingerprint": envelope.approver_key_fingerprint,
+            "trust_policy_sha256": envelope.trust_policy_sha256,
+            "mission_snapshot_sha256": self.store._snapshot.sha256(),
+            "expires_at": cc.iso(envelope.expires_at),
+        }
+        self._ensure_approval_table()
+        raw = cc.canonical_json(material)
+        sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+        with self.db._write() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO transport_approvals "
+                "(mission_id, approval_json, approval_sha256, recorded_at) "
+                "VALUES (?,?,?,?)",
+                (mission.mission_id, raw, sha, cc.iso(self.store.clock())),
+            )
         self._approved_digests[mission.mission_id] = digest
         return digest
+
+    def _ensure_approval_table(self) -> None:
+        with self.db._write() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS transport_approvals ("
+                "mission_id TEXT PRIMARY KEY, approval_json TEXT NOT NULL, "
+                "approval_sha256 TEXT NOT NULL, recorded_at TEXT NOT NULL)"
+            )
+
+    def _restore_approval(self, mission: cc.MissionEnvelope) -> str:
+        """Revalida a aprovação persistida: digest, autoridade, validade/revogação."""
+        with self.db._read() as conn:
+            row = conn.execute(
+                "SELECT approval_json, approval_sha256 FROM transport_approvals "
+                "WHERE mission_id=?", (mission.mission_id,)).fetchone()
+        if row is None:
+            raise ApprovalError("aprovação persistida ausente; sem reenvio")
+        if hashlib.sha256(row["approval_json"].encode("utf-8")).hexdigest() != row["approval_sha256"]:
+            raise ApprovalError("aprovação persistida adulterada")
+        material = json.loads(row["approval_json"])
+        if (material.get("mission_id") != mission.mission_id or
+                material.get("operation_id") != mission.operation_id or
+                material.get("authorization_digest") != self.store._digest or
+                material.get("mission_snapshot_sha256") != self.store._snapshot.sha256()):
+            raise ApprovalError("aprovação persistida não vincula a operação")
+        approver = self.store._allowlist.find(
+            material.get("approver_id", ""), material.get("approver_key_fingerprint", ""))
+        if approver is None or not approver.active_at(self.store.clock()):
+            raise ApprovalError("autoridade da aprovação ausente/inativa")
+        expires = material.get("expires_at", "")
+        if expires and datetime.fromisoformat(expires).astimezone(timezone.utc) <= self.store.clock():
+            raise ApprovalError("aprovação expirada")
+        # Revogação efetiva no ledger, se houver.
+        with self.db._read() as conn:
+            revoke = conn.execute(
+                "SELECT revoked_at FROM authorization_revocations WHERE authorization_digest=?",
+                (self.store._digest,)).fetchone()
+        if revoke is not None:
+            raise ApprovalError("aprovação revogada")
+        self._approved_digests[mission.mission_id] = self.store._digest
+        return self.store._digest
 
     def authorization(self, mission: cc.MissionEnvelope) -> cc.Authorization:
         """Autorização vinculada ao conteúdo e ao destinatário da missão."""
@@ -192,7 +261,15 @@ class SupervisedTransportBridge:
                 "(mission_id, lease_id, acquired_at) VALUES (?,?,?)",
                 (claim.mission_id, claim.lease_id, cc.iso(self.store.clock())),
             )
-            return conn.total_changes > before
+            won = conn.total_changes > before
+            # Titularidade é por missão, não por lease: um segundo lease para
+            # a mesma missão nunca adquire o envio.
+            owners = conn.execute(
+                "SELECT lease_id FROM transport_claims WHERE mission_id=?",
+                (claim.mission_id,)).fetchall()
+            if len(owners) > 1 or (owners and owners[0]["lease_id"] != claim.lease_id):
+                return False
+            return won
 
     def transmit(self, mission_id: str) -> cc.TransportReceipt:
         """Única transmissão permitida; revalida o gate e nunca reenvia."""
@@ -255,13 +332,39 @@ class SupervisedTransportBridge:
         )
         return receipt
 
-    def confirm_delivery(self, mission_id: str, receipt: IndependentReceipt) -> None:
-        """P10.4 — confirma entrega por leitura independente, nunca pelo POST."""
+    def confirm_delivery(self, mission_id: str, receipt: IndependentReceipt | None = None) -> None:
+        """P10.9/F2 — obtém a observação pelo GET/inbox do transporte.
+
+        O chamador NÃO fornece a confirmação: quando um `receipt` é passado,
+        ele é conferido contra a observação independente, nunca aceito sozinho.
+        """
         claim = self._claims.get(mission_id)
         if claim is None:
             raise BridgeError("operação sem claim ativo")
-        own = cc.TransportReceipt(
-            claim.operation_id, "accepted", "", {}, self.store.clock())
+        observation = self.transport.operation_status(claim.operation_id)
+        if not observation.message_id:
+            raise BridgeError("observação independente sem message_id")
+        if observation.target is not None and observation.target.key() != claim.request.envelope.target.key():
+            raise BridgeError("observação independente de destinatário divergente")
+        canonical = cc.canonical_json({
+            "operation_id": observation.operation_id,
+            "message_id": observation.message_id,
+            "target_key": list(observation.target.key()) if observation.target else [],
+            "payload_sha256": observation.payload_sha256,
+        })
+        observed = IndependentReceipt(
+            message_id=observation.message_id,
+            operation_id=observation.operation_id,
+            target_key=tuple(observation.target.key()) if observation.target else (),
+            payload_sha256=observation.payload_sha256 or "",
+        )
+        if receipt is not None and (
+            receipt.message_id != observed.message_id or
+            receipt.operation_id != observed.operation_id or
+            tuple(receipt.target_key) != observed.target_key or
+            receipt.payload_sha256 != observed.payload_sha256
+        ):
+            raise BridgeError("receipt do chamador diverge da observação independente")
         stored = self.db.get(mission_id)
         if stored is None or stored.receipt_sha256 is None:
             raise BridgeError("sem receipt persistido para confirmação")
@@ -272,15 +375,26 @@ class SupervisedTransportBridge:
         persisted = json.loads(row["receipt_json"]) if row and row["receipt_json"] else {}
         # F2 — comparação integral contra a evidência persistida, não apenas
         # a presença de um identificador.
-        if receipt.message_id != persisted.get("message_id"):
+        if observed.message_id != persisted.get("message_id"):
             raise BridgeError("receipt independente com message_id divergente")
-        if receipt.operation_id != persisted.get("operation_id"):
+        if observed.operation_id != persisted.get("operation_id"):
             raise BridgeError("receipt independente de outra operação")
         expected_key = tuple(claim.request.envelope.target.key())
-        if tuple(receipt.target_key) != expected_key:
+        if observed.target_key != expected_key:
             raise BridgeError("receipt independente de destinatário divergente")
-        if receipt.payload_sha256 != persisted.get("payload_sha256"):
+        if observed.payload_sha256 != persisted.get("payload_sha256"):
             raise BridgeError("receipt independente com payload divergente")
+        # Reconstrói a representação canônica do receipt observado e exige
+        # que ela case com o hash persistido; divergência falha fechado.
+        canonical_receipt = cc.canonical_json({
+            "operation_id": observed.operation_id,
+            "message_id": observed.message_id,
+            "observed_message_id": observed.message_id,
+            "source": persisted.get("source", "synthetic"),
+            "payload_sha256": observed.payload_sha256,
+        })
+        if hashlib.sha256(canonical_receipt.encode("utf-8")).hexdigest() != row["receipt_sha256"]:
+            raise BridgeError("hash canônico do receipt observado diverge do persistido")
         self._delivery_confirmed[mission_id] = True
 
     def observe(
@@ -353,6 +467,9 @@ class SupervisedTransportBridge:
         record = self.db.get(mission.mission_id)
         if record is None:
             raise BridgeError("missão não encontrada no ledger")
+        # F1 — aprovação persistida é revalidada no restart, antes de qualquer
+        # observação; uma transmissão já consumida nunca é reativada.
+        self._restore_approval(mission)
         if record.state not in (
             cc.OperationState.DISPATCHING.value,
             cc.OperationState.UNKNOWN.value,

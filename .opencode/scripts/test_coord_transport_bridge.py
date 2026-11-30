@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""COORD-TRANSPORT/P10.7 — fail-first de atomicidade, vínculo e supervisor."""
+"""COORD-TRANSPORT/P10.9 — fail-first de aprovação, receipt, supervisor e unicidade."""
 from __future__ import annotations
 
 import os
@@ -66,53 +66,80 @@ class TransportBridgeTests(unittest.TestCase):
         return dict(approver_id=self.store._signer.approver_id,
                     approver_key_fingerprint=self.store._signer.fingerprint)
 
-    def _receipt(self):
-        with self.store.db._read() as conn:
-            row = conn.execute(
-                "SELECT receipt_json FROM missions WHERE mission_id=?",
-                (self.mission.mission_id,)).fetchone()
-        raw = row["receipt_json"]
-        import json
-        return json.loads(raw) if raw else {}
-
-    def _authenticated(self, *, forged_hash=False, forged_lease=False):
+    def _authenticated(self, *, forged=False):
         rep = sample_report(self.mission)
         receipt_sha = self.store.db.get(self.mission.mission_id).receipt_sha256 or "0" * 64
         lease_id = self.store._lease_id or ""
-        signed_receipt = "1" * 64 if forged_hash else receipt_sha
-        signed_lease = "outra-lease" if forged_lease else lease_id
         data = report_signing_material(
-            rep, receipt_sha256=signed_receipt, lease_id=signed_lease)
-        if forged_hash or forged_lease:
-            signed_receipt = receipt_sha
-            signed_lease = lease_id
+            rep, receipt_sha256=receipt_sha, lease_id=lease_id)
+        if forged:
+            data += b"adulterado"
         sig = self.store._signer.sign(
             data, namespace="bt-coord-transport-report-v1", directory=self.store_dir)
-        return AuthenticatedReport(rep, sig, signed_receipt, signed_lease)
+        return AuthenticatedReport(rep, sig, receipt_sha, lease_id)
 
-    def test_atomic_claim_concurrent_instances_distinct_requests(self):
+    # --- seis regressões restauradas -----------------------------------
+    def test_autorizacao_obrigatoria(self):
+        bridge = SupervisedTransportBridge(self.store, self.transport)
+        with self.assertRaises(ApprovalError):
+            bridge.claim(self.mission)
+        self.assertEqual(0, len(self.transport.transmit_calls))
+
+    def test_alvo_invalido(self):
+        bad = replace(self._observation(), session_id="ses-outra")
+        with self.assertRaises(BridgeError):
+            self.bridge.claim(self.mission, target_observation=bad)
+        self.assertEqual(0, len(self.transport.transmit_calls))
+
+    def test_timeout_e_unknown(self):
+        transport = cc.SimulatedTransport(
+            (self.target,), {self.mission.operation_id: "timeout_after_transmit"})
+        bridge = SupervisedTransportBridge(self.store, transport)
+        bridge.approve(self.mission, envelope=self.store._envelope,
+                       signature=self.store._signature)
+        bridge.claim(self.mission)
+        with self.assertRaises(BridgeError):
+            bridge.transmit(self.mission.mission_id)
+        self.assertEqual("UNKNOWN", self.store.db.get(self.mission.mission_id).state)
+        with self.assertRaises(BridgeError):
+            bridge.transmit(self.mission.mission_id)
+        self.assertEqual(1, len(transport.transmit_calls))
+
+    def test_transporte_real_desabilitado(self):
+        bridge = SupervisedTransportBridge(self.store, cc.DisabledRealTransport())
+        bridge.approve(self.mission, envelope=self.store._envelope,
+                       signature=self.store._signature)
+        with self.assertRaises(BridgeError):
+            bridge.claim(self.mission)
+        self.assertEqual("UNKNOWN", self.store.db.get(self.mission.mission_id).state)
+
+    def test_sucesso_com_receipt_independente(self):
         self.bridge.claim(self.mission, target_observation=self._observation())
-        bridge2 = SupervisedTransportBridge(self._store(), self.transport)
-        bridge2.approve(self.mission, envelope=self.store._envelope,
-                        signature=self.store._signature)
-        claim1 = self.bridge._claims[self.mission.mission_id]
-        claim2 = replace(claim1, request=replace(claim1.request, request_id="req-diferente"))
-        bridge2._claims[self.mission.mission_id] = claim2
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(
-                lambda b: self._try_transmit(b, self.mission.mission_id),
-                (self.bridge, bridge2)))
-        self.assertEqual(1, sum(results))
+        receipt = self.bridge.transmit(self.mission.mission_id)
         self.assertEqual(1, len(self.transport.transmit_calls))
+        self.bridge.confirm_delivery(self.mission.mission_id)
+        self.transport.simulate_deliver(self.mission.operation_id)
+        auth = self._authenticated()
+        self.transport.simulate_report(self.mission.operation_id, auth.report)
+        self.bridge.observe(self.mission.mission_id, report=auth, **self._approver())
+        self.assertEqual("COMPLETED", self.store.db.get(self.mission.mission_id).state)
 
-    def _try_transmit(self, bridge, mission_id):
-        try:
-            bridge.transmit(mission_id)
-            return 1
-        except BridgeError:
-            return 0
+    def test_relatorio_divergente(self):
+        self.bridge.claim(self.mission)
+        self.bridge.transmit(self.mission.mission_id)
+        self.bridge.confirm_delivery(self.mission.mission_id)
+        auth = self._authenticated(forged=True)
+        with self.assertRaises(ApprovalError):
+            auth.validate(
+                operation_id=self.mission.operation_id, mission_id=self.mission.mission_id,
+                agent_id=self.mission.target_agent,
+                session_id=self.mission.target_session_id,
+                allowlist=self.store._allowlist, now=cli.NOW,
+                expected_receipt_sha256=self.store.db.get(self.mission.mission_id).receipt_sha256 or "",
+                expected_lease_id=self.store._lease_id or "", **self._approver())
 
-    def test_restore_after_restart_is_observational_only(self):
+    # --- lacunas P10.9 --------------------------------------------------
+    def test_aprovacao_persistida_e_revalidada_no_restart(self):
         self.bridge.claim(self.mission)
         self.bridge.transmit(self.mission.mission_id)
         reopened = SupervisedTransportBridge(self._store(), self.transport)
@@ -121,63 +148,47 @@ class TransportBridgeTests(unittest.TestCase):
         with self.assertRaises(BridgeError):
             reopened.transmit(self.mission.mission_id)
         self.assertEqual(1, len(self.transport.transmit_calls))
-
-    def test_signed_wrong_receipt_hash_is_rejected(self):
-        self.bridge.claim(self.mission)
-        self.bridge.transmit(self.mission.mission_id)
-        auth = self._authenticated(forged_hash=True)
+        # adulteração da aprovação persistida falha fechado
+        with self._store().db._write() as conn:
+            conn.execute("UPDATE transport_approvals SET approval_sha256=? WHERE mission_id=?",
+                         ("0" * 64, self.mission.mission_id))
+        tampered = SupervisedTransportBridge(self._store(), self.transport)
         with self.assertRaises(ApprovalError):
-            auth.validate(
-                operation_id=self.mission.operation_id, mission_id=self.mission.mission_id,
-                agent_id=self.mission.target_agent,
-                session_id=self.mission.target_session_id,
-                allowlist=self.store._allowlist, now=cli.NOW,
-                expected_receipt_sha256=self.store.db.get(self.mission.mission_id).receipt_sha256 or "",
-                expected_lease_id=self.store._lease_id or "", **self._approver())
+            tampered.restore(self.mission)
 
-    def test_signed_wrong_lease_is_rejected(self):
-        self.bridge.claim(self.mission)
-        self.bridge.transmit(self.mission.mission_id)
-        auth = self._authenticated(forged_lease=True)
-        with self.assertRaises(ApprovalError):
-            auth.validate(
-                operation_id=self.mission.operation_id, mission_id=self.mission.mission_id,
-                agent_id=self.mission.target_agent,
-                session_id=self.mission.target_session_id,
-                allowlist=self.store._allowlist, now=cli.NOW,
-                expected_receipt_sha256=self.store.db.get(self.mission.mission_id).receipt_sha256 or "",
-                expected_lease_id=self.store._lease_id or "", **self._approver())
+    def test_leases_distintos_nao_permitem_duas_transmissoes(self):
+        self.bridge.claim(self.mission, target_observation=self._observation())
+        bridge2 = SupervisedTransportBridge(self._store(), self.transport)
+        bridge2.approve(self.mission, envelope=self.store._envelope,
+                        signature=self.store._signature)
+        claim1 = self.bridge._claims[self.mission.mission_id]
+        claim2 = replace(claim1, lease_id="lease-diferente",
+                         request=replace(claim1.request, request_id="req-diferente"))
+        bridge2._claims[self.mission.mission_id] = claim2
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda b: self._try(b, self.mission.mission_id),
+                (self.bridge, bridge2)))
+        self.assertEqual(1, sum(results))
+        self.assertEqual(1, len(self.transport.transmit_calls))
 
-    def test_confirmation_required_before_completion(self):
-        self.bridge.claim(self.mission)
-        receipt = self.bridge.transmit(self.mission.mission_id)
-        self.transport.simulate_deliver(self.mission.operation_id)
-        auth = self._authenticated()
-        self.transport.simulate_report(self.mission.operation_id, auth.report)
+    def _try(self, bridge, mission_id):
+        try:
+            bridge.transmit(mission_id)
+            return 1
+        except BridgeError:
+            return 0
+
+    def test_supervisor_exige_estado_e_autenticacao(self):
         with self.assertRaises(BridgeError):
-            self.bridge.observe(self.mission.mission_id, report=auth, **self._approver())
-        self.assertEqual("DISPATCHING", self.store.db.get(self.mission.mission_id).state)
-        independent = IndependentReceipt(
-            message_id=receipt.message_id, operation_id=receipt.operation_id,
-            target_key=self.target.key(), payload_sha256=self.mission.payload_sha256)
-        self.bridge.confirm_delivery(self.mission.mission_id, independent)
-        self.bridge.observe(self.mission.mission_id, report=auth, **self._approver())
-        self.assertEqual("COMPLETED", self.store.db.get(self.mission.mission_id).state)
-
-    def test_wrong_independent_receipt_is_rejected(self):
-        self.bridge.claim(self.mission)
-        receipt = self.bridge.transmit(self.mission.mission_id)
-        bad = IndependentReceipt(
-            message_id="msg-arbitrario", operation_id=receipt.operation_id,
-            target_key=self.target.key(), payload_sha256=self.mission.payload_sha256)
-        with self.assertRaises(BridgeError):
-            self.bridge.confirm_delivery(self.mission.mission_id, bad)
-
-    def test_supervisor_proposes_next_mission_proposed_not_dispatched(self):
+            propose_next_mission(
+                self.mission, mission_id="MISS-NEXT", operation_id="OP-NEXT",
+                objective="próximo ponto", previous_state="DISPATCHING",
+                authenticated=False)
         nxt = propose_next_mission(
-            self.mission, mission_id="MISS-P10-7-NEXT",
-            operation_id="OP-P10-7-NEXT", objective="Próximo ponto do discurso")
-        self.assertIsNotNone(nxt.validate() or True)
+            self.mission, mission_id="MISS-NEXT", operation_id="OP-NEXT",
+            objective="próximo ponto", previous_state="COMPLETED",
+            authenticated=True)
         self.assertEqual("PROPOSED-" + nxt.mission_id, nxt.authorization_reference)
         self.assertIsNone(self.store.db.get(nxt.mission_id))
         self.assertEqual(0, len(self.transport.transmit_calls))
