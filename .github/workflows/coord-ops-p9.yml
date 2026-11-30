@@ -246,10 +246,10 @@ jobs:
               except OSError:
                   return None
 
-          pids = []
+          marked = []
           unreadable = []
           cmdlines = {}
-          parents = {}
+          infos = {}
           proc_error = None
           try:
               entries = os.listdir("/proc")
@@ -260,42 +260,78 @@ jobs:
               if not entry.isdigit():
                   continue
               pid = int(entry)
+              # cmdline é examinada para TODOS os PIDs, mesmo com environ
+              # legível: ausência de marcador não basta para irrelevância.
               environ = read_bytes(f"/proc/{entry}/environ")
-              if environ is None:
-                  # Indisponível não é "sem sobreviventes": registrar e
-                  # avaliar relevância antes de propagar UNAVAILABLE.
-                  unreadable.append(pid)
-                  cmdlines[pid] = read_bytes(f"/proc/{entry}/cmdline")
-              elif any(marker in environ for marker in markers):
-                  pids.append(pid)
+              cmdlines[pid] = read_bytes(f"/proc/{entry}/cmdline")
               stat = read_bytes(f"/proc/{entry}/stat")
+              if environ is None:
+                  unreadable.append(pid)
+              elif any(marker in environ for marker in markers):
+                  marked.append(pid)
+              infos[pid] = None
               if stat is not None:
                   try:
-                      parents[pid] = int(stat.rsplit(b")", 1)[1].split()[1])
+                      fields = stat.rsplit(b")", 1)[1].split()
+                      infos[pid] = (int(fields[1]), int(fields[2]),
+                                    int(fields[3]))
                   except (IndexError, ValueError):
                       pass
 
+          # Identidade persistente gravada pelo wrapper antes da execução:
+          # session/PGID sobrevivem ao reparentamento e ao fim do pai.
+          identity = {}
+          identity_path = os.path.join(out, "p9-process-identity.json")
+          if os.path.isfile(identity_path):
+              try:
+                  with open(identity_path, encoding="utf-8") as handle:
+                      value = json.load(handle)
+                  if isinstance(value, dict):
+                      identity = value
+              except (OSError, ValueError):
+                  pass
+
           run_bytes = run_id.encode("ascii", "strict")
-          relevant = set(pids)
+          relevant = set(marked)
           for pid, cmdline in cmdlines.items():
               if cmdline and (b"coord_ops_p9" in cmdline
                               or run_bytes in cmdline):
                   relevant.add(pid)
-          # Um processo relevante pode ter environ ilegível: propagar
-          # relevância aos descendentes para não produzir falso zero.
+
+          seed_sessions = {
+              infos[p][2] for p in marked
+              if infos.get(p) is not None and infos[p][2] > 0}
+          seed_pgrps = {
+              infos[p][1] for p in marked
+              if infos.get(p) is not None and infos[p][1] > 1}
+          for key, index, floor in (("sid", 2, 0), ("pgid", 1, 1)):
+              value = identity.get(key)
+              if isinstance(value, int) and value > floor:
+                  (seed_sessions if key == "sid" else seed_pgrps).add(value)
+          for pid, info in infos.items():
+              if info is None:
+                  continue
+              if ((info[2] in seed_sessions and info[2] > 0)
+                      or (info[1] in seed_pgrps and info[1] > 1)):
+                  relevant.add(pid)
+
+          # Descendência enquanto o pai ainda existe.
           changed = True
           while changed:
               changed = False
-              for pid, parent in parents.items():
-                  if parent in relevant and pid not in relevant:
+              for pid, info in infos.items():
+                  if info is not None and info[0] in relevant \
+                          and pid not in relevant:
                       relevant.add(pid)
                       changed = True
-          # Kernel threads e processos externos com cmdline legível e sem
-          # relação com o piloto são comprovadamente irrelevantes; cmdline
-          # ilegível permanece relevante (não há como comprovar irrelevância).
-          relevant_unreadable = sorted(
-              pid for pid in unreadable
-              if pid in relevant or cmdlines.get(pid) is None)
+
+          # Todo relevante é sobrevivente em potencial; nunca é ausência.
+          survivors = sorted(relevant)
+          # Evidência insuficiente não pode virar falso zero.
+          insufficient = sorted(
+              pid for pid in relevant
+              if pid in unreadable or cmdlines.get(pid) is None
+              or infos.get(pid) is None)
 
           def removed(path):
               # lstat: FileNotFoundError = ausência comprovada; qualquer
@@ -314,14 +350,15 @@ jobs:
               "run_id": run_id,
               "work_root_matches_run_id": (
                   work_root == "/tmp/coord-trust-p9-" + run_id),
-              "survivor_pids": sorted(pids),
+              "survivor_pids": survivors,
               "process_scan": {
-                  "status": ("UNAVAILABLE" if relevant_unreadable or proc_error
+                  "status": ("UNAVAILABLE" if insufficient or proc_error
                              else "OBSERVED"),
                   "enumerated": sum(1 for e in entries if e.isdigit()),
                   "unreadable_pids": sorted(unreadable),
-                  "relevant_unreadable_pids": relevant_unreadable,
-                  "survivor_pids": sorted(pids),
+                  "insufficient_evidence_pids": insufficient,
+                  "survivor_pids": survivors,
+                  "identity_observed": bool(identity),
                   "listdir_error": proc_error,
               },
               "paths_removed": {
@@ -337,7 +374,7 @@ jobs:
               json.dump(evidence, handle, sort_keys=True)
               handle.write("\n")
           os.chmod(target, 0o644)
-          print(f"P9-EXTERNAL-SURVIVORS={len(pids)} "
+          print(f"P9-EXTERNAL-SURVIVORS={len(survivors)} "
                 f"SCAN={evidence['process_scan']['status']}")
           PY
 

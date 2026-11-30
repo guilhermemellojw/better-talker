@@ -607,6 +607,14 @@ class P9Wrapper:
         }
 
     def execute(self) -> dict[str, Any]:
+        # Identidade persistente do grupo de processos do piloto: sobrevive
+        # ao reparentamento/encerramento do pai para a pós-verificação (F4).
+        common.write_json(
+            os.path.join(self.output, "p9-process-identity.json"),
+            {"schema": "BT-COORD-P9-PROCESS-IDENTITY-V1",
+             "run_id": self.run_id, "pid": os.getpid(),
+             "pgid": os.getpgrp(), "sid": os.getsid(0)},
+            mode=0o644)
         self._prepare()
         start_measured = self._measure(include_status=False)
         driver = p9.PilotDriver(
