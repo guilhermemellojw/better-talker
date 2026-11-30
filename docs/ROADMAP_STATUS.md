@@ -4,7 +4,7 @@
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
-- Checks da `main` consultada: **Verde (com ignorados)**
+- Checks da `main` consultada: **Pendente**
 - PRs encontrados na janela de consulta: **106** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-11-30.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
