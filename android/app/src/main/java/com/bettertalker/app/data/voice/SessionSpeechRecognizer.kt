@@ -84,6 +84,7 @@ class SessionSpeechRecognizer(
     private var paused = false
     private var stopRequested = false
     private var retryCount = 0
+    private var silentNoSpeechCount = 0
     private var restartRunnable: Runnable? = null
     private var finalizeRunnable: Runnable? = null
 
@@ -115,6 +116,7 @@ class SessionSpeechRecognizer(
             active = true
             paused = false
             stopRequested = false
+            silentNoSpeechCount = 0
             _speechStarted.value = false
             _state.value = SessionSpeechState.Preparing
             engine.start(
@@ -125,13 +127,17 @@ class SessionSpeechRecognizer(
                 },
                 onPartial = { text ->
                     _partial.value = text
-                    if (text.any(Char::isLetterOrDigit)) _speechStarted.value = true
+                    if (text.any(Char::isLetterOrDigit)) {
+                        _speechStarted.value = true
+                        silentNoSpeechCount = 0
+                    }
                 },
                 onFinal = { text ->
                     if (text.isNotBlank()) {
                         accumulator.addFinal(text)
                         _transcript.value = accumulator.transcript()
                         _speechStarted.value = true
+                        silentNoSpeechCount = 0
                     }
                 },
                 onError = { msg -> interruptWith(msg) },
@@ -149,6 +155,7 @@ class SessionSpeechRecognizer(
         paused = false
         stopRequested = false
         retryCount = 0
+        silentNoSpeechCount = 0
         _speechStarted.value = false
         // Preparing até onReadyForSpeech: o início da fala não deve ser
         // consumido enquanto o serviço ainda está abrindo o microfone.
@@ -198,6 +205,7 @@ class SessionSpeechRecognizer(
         active = true
         stopRequested = false
         retryCount = 0
+        silentNoSpeechCount = 0
         _state.value = SessionSpeechState.Preparing
         main.postDelayed({ if (active && !paused && !stopRequested) startListening() }, START_DELAY_MS)
     }
@@ -306,6 +314,7 @@ class SessionSpeechRecognizer(
                     _transcript.value = accumulator.transcript()
                     _speechStarted.value = true
                     retryCount = 0
+                    silentNoSpeechCount = 0
                 }
                 _partial.value = ""
                 if (stopRequested) {
@@ -323,6 +332,7 @@ class SessionSpeechRecognizer(
                 _partial.value = text.trim()
                 if (text.any(Char::isLetterOrDigit)) {
                     _speechStarted.value = true
+                    silentNoSpeechCount = 0
                 }
             }
 
@@ -354,8 +364,21 @@ class SessionSpeechRecognizer(
             SpeechRecognizer.ERROR_NO_MATCH,
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> {
                 // Silêncio é normal no ensaio: reinicia sem pausar nem perder
-                // o texto já transcrito.
+                // o texto já transcrito. Se nunca houve fala, pode ser microfone
+                // silenciado/revogado externamente (P36D-N1): interrompe com
+                // mensagem acionável em vez de ficar em "Ouvindo…" para sempre.
                 _partial.value = ""
+                if (!_speechStarted.value) {
+                    silentNoSpeechCount++
+                    if (shouldInterruptAfterSilentNoSpeech(
+                            speechStarted = false,
+                            silentNoSpeechCount = silentNoSpeechCount,
+                        )
+                    ) {
+                        interruptWith(SILENT_NO_SPEECH_MESSAGE)
+                        return
+                    }
+                }
                 scheduleRestart(RESTART_SILENCE_MS)
             }
             SpeechRecognizer.ERROR_TOO_MANY_REQUESTS -> {
@@ -458,5 +481,15 @@ class SessionSpeechRecognizer(
         private const val RESTART_BUSY_MS = 2_000L
         private const val RESTART_NETWORK_MS = 5_000L
         private const val FINALIZE_TIMEOUT_MS = 3_000L
+        /** P36D-N1: após N silêncios sem fala detectada, assume captura indisponível. */
+        internal const val SILENT_NO_SPEECH_LIMIT = 4
+        internal const val SILENT_NO_SPEECH_MESSAGE =
+            "Não consegui captar áudio do microfone. Verifique se o microfone está permitido e toque em Retomar."
     }
 }
+
+/** P36D-N1: silêncio repetido sem fala detectada sugere microfone indisponível. */
+internal fun shouldInterruptAfterSilentNoSpeech(
+    speechStarted: Boolean,
+    silentNoSpeechCount: Int,
+): Boolean = !speechStarted && silentNoSpeechCount >= SessionSpeechRecognizer.SILENT_NO_SPEECH_LIMIT
