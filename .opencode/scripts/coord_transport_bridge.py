@@ -11,6 +11,7 @@ prompt real, ativação ASSISTED/DELEGATED ou mudança de permissão.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from dataclasses import dataclass
@@ -39,10 +40,17 @@ def supervisor_propose_next(
     bridge: "SupervisedTransportBridge", completed: cc.MissionEnvelope, *,
     mission_id: str, operation_id: str, objective: str, now=None,
 ) -> cc.MissionEnvelope:
-    """P10.11/F3 — caminho executável do supervisor.
+    """P10.11/F3 + P10.13 — conexão efetiva do supervisor ao ledger.
 
     O estado COMPLETED e a autenticação são LIDOS DO LEDGER (evidência
     persistida e assinada), nunca recebidos como argumento do chamador.
+
+    P10.13/F3 — deduplicação persistente: uma única proposta por relatório
+    autenticado terminal (`completed_mission_id` + `mission_id`), sobrevivendo
+    a reprocessamento, concorrência e restart. A persistência da proposta
+    (`supervisor_proposals`) NÃO é autorização, reserva nem transmissão: a
+    missão proposta permanece sem registro em `missions`, `authorizations`,
+    `reservations`, `transport_claims` e sem POST.
     """
     record = bridge.db.get(completed.mission_id)
     if record is None or record.state != cc.OperationState.COMPLETED.value:
@@ -54,19 +62,113 @@ def supervisor_propose_next(
             (completed.mission_id,)).fetchone()
     if row is None:
         raise BridgeError("sem evidência de reconciliação autenticada no ledger")
-    import json as _json
-    evidence = _json.loads(row["evidence_json"])
+    evidence = json.loads(row["evidence_json"])
     # A autenticidade é a atestação assinada verificada pelo ledger #80/#77,
     # persistida como `attestation_signature_sha256` + `authority_id`.
     verified = bool(evidence.get("attestation_signature_sha256")) and bool(
         evidence.get("authority_id"))
     if not verified:
         raise BridgeError("conclusão persistida sem autenticação verificável")
-    return propose_next_mission(
+
+    key = _proposal_key(completed.mission_id, mission_id)
+    bridge._ensure_proposals_table()
+    # A próxima missão não pode ter registro/efeito implícito algum.
+    _assert_next_clean(bridge.db, mission_id)
+    with bridge.db._read() as conn:
+        existing = conn.execute(
+            "SELECT proposal_json, proposal_sha256 FROM supervisor_proposals "
+            "WHERE proposal_key=?", (key,)).fetchone()
+    if existing is not None:
+        _verify_proposal_integrity(existing)
+        return _mission_from_json(existing["proposal_json"])
+
+    stamp = now or cc.utc_now()
+    proposal = propose_next_mission(
         completed, mission_id=mission_id, operation_id=operation_id,
-        objective=objective, now=now,
+        objective=objective, now=stamp,
         previous_state=record.state, authenticated=True,
     )
+    raw = _mission_to_json(proposal)
+    sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    inserted = False
+    row = None
+    with bridge.db._write() as conn:
+        before = conn.total_changes
+        conn.execute(
+            "INSERT OR IGNORE INTO supervisor_proposals "
+            "(proposal_key, completed_mission_id, mission_id, operation_id, "
+            "objective, proposal_json, proposal_sha256, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (key, completed.mission_id, mission_id, operation_id, objective,
+             raw, sha, cc.iso(stamp)))
+        inserted = conn.total_changes > before
+        if not inserted:
+            row = conn.execute(
+                "SELECT proposal_json, proposal_sha256 FROM supervisor_proposals "
+                "WHERE proposal_key=?", (key,)).fetchone()
+    if not inserted:
+        _verify_proposal_integrity(row)
+        return _mission_from_json(row["proposal_json"])
+    return proposal
+
+
+def _proposal_key(completed_mission_id: str, mission_id: str) -> str:
+    return completed_mission_id + "\x1f" + mission_id
+
+
+def _table_exists(conn, name: str) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (name,)).fetchone() is not None
+
+
+def _assert_next_clean(db, mission_id: str) -> None:
+    """A missão proposta não pode ter registro, autorização, reserva ou claim."""
+    with db._read() as conn:
+        if conn.execute("SELECT 1 FROM missions WHERE mission_id=?",
+                        (mission_id,)).fetchone() is not None:
+            raise BridgeError("próxima missão já tem registro no ledger")
+        if _table_exists(conn, "authorizations") and conn.execute(
+                "SELECT 1 FROM authorizations WHERE mission_id=?",
+                (mission_id,)).fetchone() is not None:
+            raise BridgeError("próxima missão já tem autorização")
+        if _table_exists(conn, "reservations") and conn.execute(
+                "SELECT 1 FROM reservations WHERE mission_id=?",
+                (mission_id,)).fetchone() is not None:
+            raise BridgeError("próxima missão já tem reserva")
+        if _table_exists(conn, "transport_claims") and conn.execute(
+                "SELECT 1 FROM transport_claims WHERE mission_id=?",
+                (mission_id,)).fetchone() is not None:
+            raise BridgeError("próxima missão já tem claim/lease")
+
+
+def _verify_proposal_integrity(row) -> None:
+    if row is None:
+        raise BridgeError("proposta concorrente sem conteúdo persistido")
+    raw = row["proposal_json"]
+    if hashlib.sha256(raw.encode("utf-8")).hexdigest() != row["proposal_sha256"]:
+        raise BridgeError("proposta persistida adulterada")
+
+
+def _mission_to_json(env: cc.MissionEnvelope) -> str:
+    data = dataclasses.asdict(env)
+    data["created_at"] = cc.iso(env.created_at)
+    data["expires_at"] = cc.iso(env.expires_at)
+    data["expected_deliverables"] = list(env.expected_deliverables)
+    data["acceptance_criteria"] = list(env.acceptance_criteria)
+    data["ownership_constraints"] = list(env.ownership_constraints)
+    return cc.canonical_json(data)
+
+
+def _mission_from_json(raw: str) -> cc.MissionEnvelope:
+    data = json.loads(raw)
+    data["created_at"] = ledger.parse_iso(data["created_at"])
+    data["expires_at"] = ledger.parse_iso(data["expires_at"])
+    for key in ("expected_deliverables", "acceptance_criteria", "ownership_constraints"):
+        data[key] = tuple(data.get(key) or ())
+    data.setdefault("expected_head_sha", None)
+    data.setdefault("expected_branch", None)
+    return cc.MissionEnvelope(**data)
 
 
 def propose_next_mission(
@@ -96,6 +198,27 @@ def propose_next_mission(
         expires_at=(now or cc.utc_now()) + timedelta(hours=1),
         timeout=completed.timeout, scope=completed.scope,
     )
+
+
+def _claims_mission_unique(conn, ddl: str) -> bool:
+    """`mission_id` PRIMARY KEY ou UNIQUE; via PRAGMA, não só string de DDL."""
+    norm = ddl.replace(" ", "").lower()
+    if ("unique(mission_id)" in norm or "primarykey(mission_id)" in norm
+            or "missionidtextprimarykey" in norm):
+        return True
+    info = conn.execute("PRAGMA table_info(transport_claims)").fetchall()
+    pk_cols = [str(r["name"]) for r in sorted(
+        (r for r in info if int(r["pk"] or 0) > 0),
+        key=lambda r: int(r["pk"] or 0))]
+    if pk_cols == ["mission_id"]:
+        return True
+    for idx in conn.execute("PRAGMA index_list(transport_claims)").fetchall():
+        if int(idx["unique"] or 0) != 1:
+            continue
+        cols = conn.execute(f"PRAGMA index_info({idx['name']})").fetchall()
+        if len(cols) == 1 and str(cols[0]["name"]) == "mission_id":
+            return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -170,6 +293,17 @@ class SupervisedTransportBridge:
                 "approval_sha256 TEXT NOT NULL, recorded_at TEXT NOT NULL)"
             )
 
+    def _ensure_proposals_table(self) -> None:
+        """P10.13/F3 — dedup persistente de propostas; não é autorização/reserva."""
+        with self.db._write() as conn:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS supervisor_proposals ("
+                "proposal_key TEXT PRIMARY KEY, completed_mission_id TEXT NOT NULL, "
+                "mission_id TEXT NOT NULL, operation_id TEXT NOT NULL, "
+                "objective TEXT NOT NULL, proposal_json TEXT NOT NULL, "
+                "proposal_sha256 TEXT NOT NULL, created_at TEXT NOT NULL)"
+            )
+
     def _restore_approval(self, mission: cc.MissionEnvelope) -> str:
         """Revalida a aprovação persistida: digest, autoridade, validade/revogação."""
         with self.db._read() as conn:
@@ -203,8 +337,23 @@ class SupervisedTransportBridge:
                 "SELECT revoked_at FROM authorization_revocations WHERE authorization_digest=?",
                 (self.store._digest,)).fetchone()
         if revoke is not None:
-            revoked_at = ledger.parse_iso(revoke["revoked_at"])
-            if revoked_at.astimezone(timezone.utc) <= self.store.clock():
+            # P10.13/F1-residual — `revoked_at` ausente ou malformado FALHA
+            # FECHADO: a linha é tratada como revogação imediata, nunca como
+            # autorização. Nenhuma exceção aqui vira permissão.
+            keys = revoke.keys() if hasattr(revoke, "keys") else ()
+            try:
+                raw_revoked = revoke["revoked_at"] if "revoked_at" in keys else None
+            except (KeyError, IndexError):
+                raw_revoked = None
+            if raw_revoked is None or (isinstance(raw_revoked, str)
+                                       and raw_revoked.strip() == ""):
+                raise ApprovalError("revogação sem timestamp válido; falha fechada")
+            try:
+                revoked_at = ledger.parse_iso(str(raw_revoked)).astimezone(timezone.utc)
+            except (ValueError, TypeError, AttributeError, OverflowError) as exc:
+                raise ApprovalError(
+                    "revogação com timestamp malformado; falha fechada") from exc
+            if revoked_at <= self.store.clock().astimezone(timezone.utc):
                 raise ApprovalError("aprovação revogada")
         self._approved_digests[mission.mission_id] = self.store._digest
         return self.store._digest
@@ -290,16 +439,16 @@ class SupervisedTransportBridge:
                 "SELECT sql FROM sqlite_master WHERE type='table' "
                 "AND name='transport_claims'").fetchone()
             if row is not None:
-                ddl = str(row["sql"] or "").replace(" ", "").lower()
-                if "unique(mission_id)" not in ddl and "primarykey(mission_id)" not in ddl:
+                ddl = str(row["sql"] or "")
+                if not _claims_mission_unique(conn, ddl):
                     dup = conn.execute(
                         "SELECT mission_id FROM transport_claims "
                         "GROUP BY mission_id HAVING COUNT(*) > 1").fetchone()
                     if dup is not None:
                         raise BridgeError(
                             "banco legado com claims duplicados; sem exclusão silenciosa")
-                    # Rebuild sem perder histórico: nova tabela, cópia integral,
-                    # troca atômica. Nenhum registro é descartado.
+                    # P10.13/F4-residual — rebuild sem perder histórico: nova
+                    # tabela, cópia INTEGRAL (nada descartado), troca atômica.
                     conn.execute(
                         "CREATE TABLE transport_claims_new ("
                         "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "

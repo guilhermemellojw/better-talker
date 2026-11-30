@@ -352,21 +352,16 @@ class TransportBridgeTests(unittest.TestCase):
         except BridgeError:
             return 0
 
-    def test_forja_de_hash_e_lease_separados(self):
+    def test_forja_de_hash_falha_fechado(self):
         self.bridge.claim(self.mission)
         self.bridge.transmit(self.mission.mission_id)
         stored_receipt = self.store.db.get(self.mission.mission_id).receipt_sha256 or "0" * 64
         stored_lease = self.store._lease_id or ""
         rep = sample_report(self.mission)
-
-        def validate(receipt_sha, lease_id):
-            sig = self.store._signer.sign(
-                report_signing_material(rep, receipt_sha256=receipt_sha, lease_id=lease_id),
-                namespace="bt-coord-transport-report-v1", directory=self.store_dir)
-            return AuthenticatedReport(rep, sig, receipt_sha, lease_id)
-
-        bad_hash = validate("1" * 64, stored_lease)
-        bad_lease = validate(stored_receipt, "lease-forjado")
+        sig = self.store._signer.sign(
+            report_signing_material(rep, receipt_sha256="1" * 64, lease_id=stored_lease),
+            namespace="bt-coord-transport-report-v1", directory=self.store_dir)
+        bad_hash = AuthenticatedReport(rep, sig, "1" * 64, stored_lease)
         with self.assertRaises(ApprovalError):
             bad_hash.validate(
                 operation_id=self.mission.operation_id, mission_id=self.mission.mission_id,
@@ -375,6 +370,17 @@ class TransportBridgeTests(unittest.TestCase):
                 allowlist=self.store._allowlist, now=cli.NOW,
                 expected_receipt_sha256=stored_receipt,
                 expected_lease_id=stored_lease, **self._approver())
+
+    def test_forja_de_lease_falha_fechado(self):
+        self.bridge.claim(self.mission)
+        self.bridge.transmit(self.mission.mission_id)
+        stored_receipt = self.store.db.get(self.mission.mission_id).receipt_sha256 or "0" * 64
+        stored_lease = self.store._lease_id or ""
+        rep = sample_report(self.mission)
+        sig = self.store._signer.sign(
+            report_signing_material(rep, receipt_sha256=stored_receipt, lease_id="lease-forjado"),
+            namespace="bt-coord-transport-report-v1", directory=self.store_dir)
+        bad_lease = AuthenticatedReport(rep, sig, stored_receipt, "lease-forjado")
         with self.assertRaises(ApprovalError):
             bad_lease.validate(
                 operation_id=self.mission.operation_id, mission_id=self.mission.mission_id,
@@ -383,6 +389,7 @@ class TransportBridgeTests(unittest.TestCase):
                 allowlist=self.store._allowlist, now=cli.NOW,
                 expected_receipt_sha256=stored_receipt,
                 expected_lease_id=stored_lease, **self._approver())
+
 
 
 if __name__ == "__main__":
