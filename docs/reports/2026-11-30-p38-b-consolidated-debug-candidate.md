@@ -3,7 +3,7 @@
 **Data:** 2026-11-30  
 **Branch:** `debug/p38-b-consolidated-candidate`  
 **HEAD:** `122bd8924af34b4bf3c757b37590137ffe3655c9`  
-**PR Draft:** (a abrir)  
+**PR Draft:** https://github.com/guilhermemellojw/better-talker/pull/108  
 **Status:** candidato consolidado preparado; **sem merge na main**; aguardando auditoria E e validação física D.
 
 ## 1. Estratégia de integração
