@@ -161,7 +161,7 @@ class TransportBridgeTests(unittest.TestCase):
             tampered.restore(self.mission)
 
     def test_leases_distintos_nao_permitem_duas_transmissoes(self):
-        """P10.15/F6.3 — leases distintos: nenhuma transmissão indevida/duplicada."""
+        """P10.17/F6 — leases distintos: caso válido 1 transmissão; inválido 0 com erro específico."""
         bridge2 = SupervisedTransportBridge(self._store(), self.transport)
         bridge2.approve(self.mission, envelope=self.store._envelope,
                         signature=self.store._signature)
@@ -170,23 +170,22 @@ class TransportBridgeTests(unittest.TestCase):
         claim2 = replace(claim1, lease_id="lease-diferente",
                          request=replace(claim1.request, request_id="req-diferente"))
         bridge2._claims[self.mission.mission_id] = claim2
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            winners = list(pool.map(
-                lambda b: self._try_acquire(b, claim1 if b is self.bridge else claim2),
-                (self.bridge, bridge2)))
+
+        # Disputa determinística no claim: exatamente um vencedor.
+        winners = [
+            self._try_acquire(self.bridge, claim1),
+            self._try_acquire(bridge2, claim2),
+        ]
         self.assertEqual(1, sum(winners))
-        winner = self.bridge if winners[0] else bridge2
-        if winner is self.bridge:
-            # Lease válido e titular: transmite exatamente uma vez.
-            winner.transmit(self.mission.mission_id)
-            self.assertEqual(1, len(self.transport.transmit_calls))
-        else:
-            # Lease distinto do persistido: zero transmissão, erro específico.
-            with self.assertRaisesRegex(BridgeError, "reserva/lease divergente|sem reenvio"):
-                winner.transmit(self.mission.mission_id)
-            self.assertEqual(0, len(self.transport.transmit_calls))
-        # Em qualquer caso, nunca transmissão indevida/duplicada.
-        self.assertLessEqual(len(self.transport.transmit_calls), 1)
+
+        # Caso válido: titular transmite exatamente 1 vez pelo caminho produtivo.
+        self.bridge.transmit(self.mission.mission_id)
+        self.assertEqual(1, len(self.transport.transmit_calls))
+
+        # Caso inválido: lease divergente -> 0 transmissões adicionais, erro específico.
+        with self.assertRaisesRegex(BridgeError, "claim não titular|sem reenvio"):
+            bridge2.transmit(self.mission.mission_id)
+        self.assertEqual(1, len(self.transport.transmit_calls))
 
     def test_lease_invalido_zero_transmissoes_erro_especifico(self):
         """P10.15/F6.2 — lease inválido: 0 transmissões e erro específico."""
@@ -323,45 +322,52 @@ class TransportBridgeTests(unittest.TestCase):
             self.bridge._ensure_claims_table()
 
     def test_transmit_concorrente_com_barreira_deterministica(self):
-        barrier = threading.Barrier(2)
-        attempts = []
+        """P10.17/F6 — transmit() produtivo original, disputa efetiva entre 2
+        instâncias. Sincronização por dependência sintética (start gate), sem
+        sobrescrever bridge/transmit. Barreira NÃO depende de 2 chegarem ao
+        transporte (só o vencedor chega)."""
+        class CountingTransport(cc.SimulatedTransport):
+            def __init__(self, *a, **kw):
+                super().__init__(*a, **kw)
+                self.transmit_entered = 0
+                self._lock = threading.Lock()
 
-        class BarrierBridge(SupervisedTransportBridge):
-            def transmit(self, mission_id):
-                barrier.wait(timeout=5)
-                claim = self._claims[mission_id]
-                with self.db._read() as conn:
-                    owner = conn.execute(
-                        "SELECT lease_id FROM transport_claims WHERE mission_id=?",
-                        (mission_id,)).fetchone()
-                if owner is None or owner["lease_id"] != claim.lease_id:
-                    raise BridgeError("claim não titular; sem reenvio")
-                attempts.append(mission_id)
-                return cc.TransportReceipt(
-                    self._claims[mission_id].operation_id, "accepted", "msg-barrier",
-                    {"source": "synthetic-barrier",
-                     "payload_sha256": self._claims[mission_id].request.envelope.payload_sha256,
-                     "operation_id": self._claims[mission_id].operation_id,
-                     "message_id": "msg-barrier"},
-                    self.store.clock())
+            def transmit(self, request):
+                with self._lock:
+                    self.transmit_entered += 1
+                return super().transmit(request)
 
-        b1 = BarrierBridge(self.store, self.transport)
-        b2 = BarrierBridge(self._store(), self.transport)
+        transport = CountingTransport((self.target,))
+        b1 = SupervisedTransportBridge(self.store, transport)
+        b2 = SupervisedTransportBridge(self._store(), transport)
         b1.approve(self.mission, envelope=self.store._envelope,
                    signature=self.store._signature)
         b2.approve(self.mission, envelope=self.store._envelope,
                    signature=self.store._signature)
-        c = b1.claim(self.mission)
-        b1._claims[self.mission.mission_id] = c
-        self.assertTrue(b1._acquire_claim(c))
-        c2 = replace(c, lease_id="lease-outro",
-                     request=replace(c.request, request_id="req-outro"))
-        b2._claims[self.mission.mission_id] = c2
+        # Claim único no ledger; ambas as instâncias competem pelo mesmo claim.
+        claim = b1.claim(self.mission, target_observation=self._observation())
+        b1._claims[self.mission.mission_id] = claim
+        b2._claims[self.mission.mission_id] = claim
+
+        # Prova: transmit produtivo original, sem sobrescrita.
+        self.assertIs(b1.transmit.__func__, SupervisedTransportBridge.transmit)
+        self.assertIs(b2.transmit.__func__, SupervisedTransportBridge.transmit)
+
+        start = threading.Barrier(2)
+
+        def go(bridge):
+            start.wait(timeout=5)
+            try:
+                bridge.transmit(self.mission.mission_id)
+                return 1
+            except BridgeError:
+                return 0
+
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(
-                lambda b: self._try(b, self.mission.mission_id), (b1, b2)))
+            results = list(pool.map(go, (b1, b2)))
         self.assertEqual(1, sum(results))
-        self.assertEqual(1, len(attempts))
+        self.assertEqual(1, len(transport.transmit_calls))
+        self.assertEqual(1, transport.transmit_entered)
 
     def _try(self, bridge, mission_id):
         try:

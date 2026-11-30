@@ -13,8 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+import base64
 import coord_communication as cc
 import coord_ledger as ledger
+import coord_ledger_authority as cla
+import coord_p14b as p14b
 import coord_pilot_cli as cli
 from coord_transport_approval import (
     ApprovalError,
@@ -258,6 +261,187 @@ print(json.dumps({"n": n, "mission_id": row["mission_id"] if row else None}))
             after = [tuple(r) for r in conn.execute(
                 "SELECT mission_id,lease_id,acquired_at FROM transport_claims ORDER BY mission_id")]
         self.assertEqual(before, after)
+
+
+class P1017F3ATests(unittest.TestCase):
+    """P10.17/F3-A — verificação assimétrica, sem segredo do assinante."""
+
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory(prefix="p1017f3a-")
+        self.store_dir = self.td.name
+        ctx = cli._fixture_context(store_dir=self.store_dir)
+        self.mission = ctx["mission"]
+        self.target = ctx["auth"].target
+        self.store = ctx["store"]
+        self.transport = cc.SimulatedTransport((self.target,))
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def _observation(self):
+        return TargetObservation(
+            project_id=self.target.project_id, agent_id=self.target.agent_id,
+            session_id=self.target.session_id, instance_id=self.target.instance_id,
+            location=self.target.location)
+
+    def _approver(self):
+        return dict(approver_id=self.store._signer.approver_id,
+                    approver_key_fingerprint=self.store._signer.fingerprint)
+
+    def _reconciled(self):
+        bridge = SupervisedTransportBridge(self.store, self.transport)
+        bridge.approve(self.mission, envelope=self.store._envelope,
+                       signature=self.store._signature)
+        bridge.claim(self.mission, target_observation=self._observation())
+        bridge.transmit(self.mission.mission_id)
+        bridge.confirm_delivery(self.mission.mission_id)
+        self.transport.simulate_deliver(self.mission.operation_id)
+        rep = sample_report(self.mission)
+        receipt_sha = self.store.db.get(self.mission.mission_id).receipt_sha256 or "0" * 64
+        lease = self.store._lease_id or ""
+        sig = self.store._signer.sign(
+            report_signing_material(rep, receipt_sha256=receipt_sha, lease_id=lease),
+            namespace="bt-coord-transport-report-v1", directory=self.store_dir)
+        auth = AuthenticatedReport(rep, sig, receipt_sha, lease)
+        self.transport.simulate_report(self.mission.operation_id, auth.report)
+        bridge.observe(self.mission.mission_id, report=auth, **self._approver())
+        return bridge
+
+    def _scalar(self, sql, args=()):
+        with self.store.db._read() as conn:
+            try:
+                return conn.execute(sql, args).fetchone()[0]
+            except Exception as e:
+                if "no such table" in str(e).lower():
+                    return 0
+                raise
+
+    def _reconcile_row(self):
+        with self.store.db._read() as conn:
+            return conn.execute(
+                "SELECT evidence_json, evidence_sha256, seq FROM mission_evidence "
+                "WHERE mission_id=? AND kind='RECONCILE' ORDER BY seq DESC LIMIT 1",
+                (self.mission.mission_id,)).fetchone()
+
+    def _tamper_reconcile(self, mutate):
+        with self.store.db._write() as conn:
+            row = conn.execute(
+                "SELECT evidence_json, seq FROM mission_evidence "
+                "WHERE mission_id=? AND kind='RECONCILE' ORDER BY seq DESC LIMIT 1",
+                (self.mission.mission_id,)).fetchone()
+            payload = json.loads(row["evidence_json"])
+            mutate(payload)
+            raw = cc.canonical_json(payload)
+            conn.execute(
+                "UPDATE mission_evidence SET evidence_json=?, evidence_sha256=? WHERE seq=?",
+                (raw, __import__("hashlib").sha256(raw.encode()).hexdigest(), row["seq"]))
+            # Também atualiza reconciliation_sha256 da missão para ficar coerente com payload
+            # quando o teste quer isolar só a assinatura; testes de forja ajustam conforme necessário.
+            conn.execute(
+                "UPDATE missions SET reconciliation_json=?, reconciliation_sha256=? WHERE mission_id=?",
+                (raw, __import__("hashlib").sha256(raw.encode()).hexdigest(), self.mission.mission_id))
+
+    def test_assinatura_valida_verificada_sem_chave_privada(self):
+        bridge = self._reconciled()
+        # Verificador de leitura: só chave pública, sem signer/private key.
+        approver = self.store._signer.approver_key(cli.NOW)
+        pub_only = p14b.ReconciliationPort(approver=approver)
+        self.assertFalse(hasattr(pub_only, "key"))
+        row = self._reconcile_row()
+        evidence = json.loads(row["evidence_json"])
+        sig = base64.b64decode(evidence["attestation_signature_b64"])
+        expected = cla.ExpectedReconciliation(
+            mission_id=self.mission.mission_id,
+            authorization_digest=self.store.db.get(self.mission.mission_id).authorization_digest,
+            payload_sha256=self.mission.payload_sha256,
+            receipt_sha256=evidence["receipt_sha256"],
+            report_sha256=evidence["report_sha256"],
+            evidence_sha256=evidence["evidence_sha256"],
+            outcome=evidence["target_state"],
+        )
+        verified = pub_only.verify_reconciliation(
+            attestation=evidence["attestation"], signature=sig,
+            expected=expected, now=cli.NOW)
+        self.assertEqual(self.mission.mission_id, verified.mission_id)
+        # Caminho produtivo também aceita.
+        res = cli.propose_next(self.store, self.mission,
+                               mission_id="MISS-P1017-OK", operation_id="OP-P1017-OK",
+                               objective="ok")
+        self.assertEqual("PROPOSED", res["state"])
+
+    def test_assinatura_adulterada_falha_fechado(self):
+        bridge = self._reconciled()
+        def mutate(p):
+            sig = bytearray(base64.b64decode(p["attestation_signature_b64"]))
+            sig[0] ^= 0x01
+            p["attestation_signature_b64"] = base64.b64encode(bytes(sig)).decode("ascii")
+            p["attestation_signature_sha256"] = __import__("hashlib").sha256(bytes(sig)).hexdigest()
+        self._tamper_reconcile(mutate)
+        with self.assertRaises(BridgeError):
+            cli.propose_next(self.store, self.mission,
+                             mission_id="MISS-P1017-BAD", operation_id="OP-P1017-BAD",
+                             objective="x")
+        self.assertEqual(0, self._scalar("SELECT COUNT(*) FROM supervisor_proposals"))
+
+    def test_autoridade_divergente_falha_fechado(self):
+        bridge = self._reconciled()
+        def mutate(p):
+            p["attestation"]["authority_id"] = "outro-autor"
+            p["authority_id"] = "outro-autor"
+        self._tamper_reconcile(mutate)
+        with self.assertRaises(BridgeError):
+            cli.propose_next(self.store, self.mission,
+                             mission_id="MISS-P1017-AUTH", operation_id="OP-P1017-AUTH",
+                             objective="x")
+        self.assertEqual(0, self._scalar("SELECT COUNT(*) FROM supervisor_proposals"))
+
+    def test_chave_publica_incorreta_falha_fechado(self):
+        self._reconciled()
+        # Verificador com chave pública diferente (não tem privada).
+        other = p14b.SyntheticSigner(tempfile.mkdtemp(prefix="p1017-other-"))
+        wrong_port = p14b.ReconciliationPort(approver=other.approver_key(cli.NOW))
+        self.store.db.reconciliation_verifier = wrong_port
+        with self.assertRaises(BridgeError):
+            cli.propose_next(self.store, self.mission,
+                             mission_id="MISS-P1017-KEY", operation_id="OP-P1017-KEY",
+                             objective="x")
+        self.assertEqual(0, self._scalar("SELECT COUNT(*) FROM supervisor_proposals"))
+
+    def test_recuperacao_apos_restart(self):
+        self._reconciled()
+        # Restart: novo bridge/store reaberto, verificador apenas com chave pública.
+        approver_pub = self.store._signer.approver_key(cli.NOW)
+        # Garante que verificador não tem segredo do assinante.
+        pub_port = p14b.ReconciliationPort(approver=approver_pub)
+        self.assertFalse(hasattr(pub_port, "key"))
+        # Simula restart: novo store apontando mesmo store_dir/ledger.
+        store2 = p14b.SignedOperationStore(
+            mission=self.mission, store_dir=self.store_dir,
+            model=cli.selected_model_for_dispatch(cli.fixture_model_recommendation()),
+            now=cli.NOW, target=self.target,
+            authorization_reference=self.mission.authorization_reference,
+            authorization_canonical=self.mission.authorization_reference,
+            clock=lambda: cli.NOW, cache_dir=self.store_dir)
+        store2.db.reconciliation_verifier = pub_port
+        res = cli.propose_next(store2, self.mission,
+                               mission_id="MISS-P1017-RESTART", operation_id="OP-P1017-RESTART",
+                               objective="restart")
+        self.assertEqual("PROPOSED", res["state"])
+        self.assertTrue(res["authorization_reference"].startswith("PROPOSED-"))
+        self.assertIsNone(store2.db.get(res["mission_id"]))
+
+    def test_legado_sem_assinatura_original_falha_fechado(self):
+        bridge = self._reconciled()
+        def mutate(p):
+            p.pop("attestation_signature_b64", None)
+            p.pop("attestation", None)
+            # mantém sha/hashes para isolar ausência de assinatura original
+        self._tamper_reconcile(mutate)
+        with self.assertRaises(BridgeError):
+            cli.propose_next(self.store, self.mission,
+                             mission_id="MISS-P1017-LEG", operation_id="OP-P1017-LEG",
+                             objective="x")
+        self.assertEqual(0, self._scalar("SELECT COUNT(*) FROM supervisor_proposals"))
 
 
 if __name__ == "__main__":

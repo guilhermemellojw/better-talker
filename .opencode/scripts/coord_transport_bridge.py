@@ -11,6 +11,7 @@ prompt real, ativação ASSISTED/DELEGATED ou mudança de permissão.
 """
 from __future__ import annotations
 
+import base64
 import dataclasses
 import hashlib
 import json
@@ -184,6 +185,27 @@ def _verified_authenticated_completion(bridge: "SupervisedTransportBridge",
         if not evidence.get(field):
             raise BridgeError(f"evidência RECONCILE sem {field}")
 
+    # P10.17/F3-A — assinatura original obrigatória. Evidência legada sem
+    # assinatura original verificável falha fechado (sem fabricar/reassinar).
+    sig_b64 = evidence.get("attestation_signature_b64")
+    if not isinstance(sig_b64, str) or not sig_b64:
+        raise BridgeError("evidência RECONCILE sem assinatura original verificável")
+    try:
+        sig = base64.b64decode(sig_b64.encode("ascii"), validate=True)
+    except Exception as exc:
+        raise BridgeError("assinatura original inválida") from exc
+    if not sig:
+        raise BridgeError("assinatura original vazia")
+    if hashlib.sha256(bytes(sig)).hexdigest() != evidence["attestation_signature_sha256"]:
+        raise BridgeError("assinatura de atestação não confere com evidência")
+
+    attestation = evidence.get("attestation")
+    if not isinstance(attestation, dict):
+        raise BridgeError("evidência RECONCILE sem atestação original")
+    attestation_authority = attestation.get("authority_id") or attestation.get("authority")
+    if not attestation_authority:
+        raise BridgeError("atestação sem authority_id")
+
     # Vincula ao registro autorizado/persistido da missão.
     if row["state"] != cc.OperationState.COMPLETED.value:
         raise BridgeError("registro do ledger não está COMPLETED")
@@ -204,6 +226,8 @@ def _verified_authenticated_completion(bridge: "SupervisedTransportBridge",
         "authority_id": evidence["authority_id"],
         "attestation_sha256": evidence.get("attestation_sha256"),
         "attestation_signature_sha256": evidence["attestation_signature_sha256"],
+        "attestation_signature_b64": sig_b64,
+        "attestation": dict(attestation),
         "receipt_sha256": evidence["receipt_sha256"],
         "report_sha256": evidence["report_sha256"],
         "evidence_sha256": evidence["evidence_sha256"],
@@ -229,7 +253,7 @@ def _verified_authenticated_completion(bridge: "SupervisedTransportBridge",
         if report.get(key) != expected:
             raise BridgeError(f"relatório diverge: {key}")
 
-    # Reusa cadeia criptográfica existente.
+    # P10.17/F3-A — cadeia criptográfica existente, SEM segredo do assinante.
     verifier = getattr(bridge.db, "reconciliation_verifier", None)
     if verifier is None or not hasattr(verifier, "verify_reconciliation"):
         raise BridgeError("verificador de reconciliação ausente")
@@ -243,10 +267,6 @@ def _verified_authenticated_completion(bridge: "SupervisedTransportBridge",
         outcome=evidence["target_state"],
     )
     expected.validate()
-    attestation = {"authority": evidence["authority_id"], "outcome": evidence["target_state"]}
-    sig = _recompute_attestation_signature(verifier, expected)
-    if hashlib.sha256(bytes(sig)).hexdigest() != evidence["attestation_signature_sha256"]:
-        raise BridgeError("assinatura de atestação não confere com evidência")
     try:
         verified = verifier.verify_reconciliation(
             attestation=attestation, signature=bytes(sig),
@@ -262,6 +282,8 @@ def _verified_authenticated_completion(bridge: "SupervisedTransportBridge",
         raise BridgeError("atestação verificada não é COMPLETED")
     if verified.authority_id != evidence["authority_id"]:
         raise BridgeError("autoridade verificada diverge")
+    if verified.authority_id != attestation_authority:
+        raise BridgeError("autoridade da atestação diverge")
 
     completion_sha = hashlib.sha256(cc.canonical_json({
         "mission_id": completed.mission_id,
@@ -282,26 +304,6 @@ def _verified_authenticated_completion(bridge: "SupervisedTransportBridge",
         "authorization_digest": auth_digest,
     }
 
-
-def _recompute_attestation_signature(verifier, expected: cla.ExpectedReconciliation) -> bytes:
-    """Recomputa a assinatura determinística suportada pela cadeia existente."""
-    # ReconciliationPort (p14b) e verificador compatível: assinatura
-    # determinística sobre o material canônico com chave do verificador.
-    key = getattr(verifier, "key", None)
-    if isinstance(key, (bytes, bytearray)):
-        material = {
-            "authority_id": "synthetic-attestor",
-            "mission_id": expected.mission_id,
-            "authorization_digest": expected.authorization_digest,
-            "payload_sha256": expected.payload_sha256,
-            "receipt_sha256": expected.receipt_sha256,
-            "report_sha256": expected.report_sha256,
-            "evidence_sha256": expected.evidence_sha256,
-            "outcome": expected.outcome,
-        }
-        digest = hashlib.sha256(cla.canonical_json(material).encode("utf-8")).hexdigest()
-        return hashlib.sha256(bytes(key) + digest.encode("utf-8")).digest()
-    raise BridgeError("cadeia de atestação não suporta recomputação segura")
 
 
 def _proposal_key(completed_mission_id: str) -> str:

@@ -1,0 +1,16 @@
+# P10.17 fail-first evidence
+baseline=fdd2fbbb0e06ca55bef733b9289f49fefb312e2e
+
+## F3-A blocker on baseline
+247:    sig = _recompute_attestation_signature(verifier, expected)
+286:def _recompute_attestation_signature(verifier, expected: cla.ExpectedReconciliation) -> bytes:
+293:            "authority_id": "synthetic-attestor",
+
+## F6 blocker on baseline
+329:        class BarrierBridge(SupervisedTransportBridge):
+330:            def transmit(self, mission_id):
+348:        b1 = BarrierBridge(self.store, self.transport)
+349:        b2 = BarrierBridge(self._store(), self.transport)
+
+## Conclusion
+Baseline depends on verifier.key/_recompute_attestation_signature and fixed synthetic-attestor; F6 test overrides transmit() via BarrierBridge.
