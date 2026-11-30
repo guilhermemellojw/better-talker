@@ -90,6 +90,7 @@ class SupervisedTransportBridge:
         self.db = store.db
         self.actor = actor
         self._claims: Dict[str, Claim] = {}
+        self._owned: set[str] = set()
         self._transmitted: set[str] = set()
         self._delivery_confirmed: Dict[str, bool] = {}
         self._approved_digests: Dict[str, str] = {}
@@ -270,6 +271,8 @@ class SupervisedTransportBridge:
                 (claim.mission_id,)).fetchall()
             if len(owners) > 1 or (owners and owners[0]["lease_id"] != claim.lease_id):
                 return False
+            if won:
+                self._owned.add(claim.mission_id)
             return won
 
     def transmit(self, mission_id: str) -> cc.TransportReceipt:
@@ -280,7 +283,7 @@ class SupervisedTransportBridge:
         record = self.db.get(mission_id)
         # P10.7/F1 — aquisição atômica por (missão, lease): independente do
         # request_id. Somente o vencedor do INSERT transmitir.
-        if not self._acquire_claim(claim):
+        if mission_id not in self._owned and not self._acquire_claim(claim):
             raise BridgeError("claim já adquirido por outra instância; sem reenvio")
         attempt = {
             "transport_attempt": claim.operation_id,

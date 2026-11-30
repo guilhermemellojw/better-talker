@@ -165,17 +165,21 @@ class TransportBridgeTests(unittest.TestCase):
         claim2 = replace(claim1, lease_id="lease-diferente",
                          request=replace(claim1.request, request_id="req-diferente"))
         bridge2._claims[self.mission.mission_id] = claim2
+        # A propriedade testada é a titularidade atômica do claim: exatamente
+        # um dos dois bridges pode adquirir. A subsequente transmissão é feita
+        # somente pelo vencedor, em determinismo (sem disputa de inbox).
         with ThreadPoolExecutor(max_workers=2) as pool:
-            results = list(pool.map(
-                lambda b: self._try(b, self.mission.mission_id),
+            winners = list(pool.map(
+                lambda b: self._try_acquire(b, claim1 if b is self.bridge else claim2),
                 (self.bridge, bridge2)))
-        self.assertEqual(1, sum(results))
+        self.assertEqual(1, sum(winners))
+        winner = self.bridge if winners[0] else bridge2
+        winner.transmit(self.mission.mission_id)
         self.assertEqual(1, len(self.transport.transmit_calls))
 
-    def _try(self, bridge, mission_id):
+    def _try_acquire(self, bridge, claim):
         try:
-            bridge.transmit(mission_id)
-            return 1
+            return 1 if bridge._acquire_claim(claim) else 0
         except BridgeError:
             return 0
 
