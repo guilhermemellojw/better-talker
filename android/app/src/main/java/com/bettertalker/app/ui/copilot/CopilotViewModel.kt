@@ -765,6 +765,28 @@ internal fun isDirectBibleRead(topic: String): Boolean {
  */
 internal fun askRequiresOutline(topic: String): Boolean = !isDirectBibleRead(topic)
 
+/**
+ * P36 — apenas perguntas que não são leitura literal, explicação/resumo nem
+ * trazem referência bíblica dependem de esboço para responder do acervo.
+ * Puro/testável; explicações dependem de geração, leitura literal não.
+ */
+internal fun requiresOutlineForAsk(topic: String): Boolean =
+    !isDirectBibleRead(topic) &&
+        !isProviderExplanationRequest(topic) &&
+        com.bettertalker.app.data.util.RefDetector.detectBible(topic).isEmpty()
+
+internal fun isProviderExplanationRequest(text: String): Boolean {
+    val t = text.lowercase()
+    return Regex(
+        """\b(explica|explique|explicação|explicacao|detalha|detalhe|resuma|resumo|elabora|elabore)\b""",
+    ).containsMatchIn(t)
+}
+
+/** P36 — linguagem simples; não menciona esboço nem inventa conteúdo bíblico. */
+internal fun providerUnavailableExplanationMessage(): String =
+    "Para explicar com a IA, configure uma chave na tela IA. " +
+        "Sem chave, consigo apenas ler o texto bíblico literal se você pedir."
+
 /** P2 — seam REAL usado por `answerAsk`: ref exata → TNM indexada → rótulo. */
 internal fun retrieveBibleForAsk(
     topic: String,
@@ -9258,9 +9280,25 @@ class CopilotViewModel(
         finalResponse: Boolean = false,
         simplify: Boolean = false,
     ) {
-        // P21 (P20-D1): a leitura direta da TNM é resolvida SEM esboço.
-        // O gate permanece integral para tarefas que dependem de material da nota.
-        if (askRequiresOutline(topic) && needOutline()) {
+        // P36 — explicação com provider indisponível: mensagem coerente com
+        // a causa real. Antes, este caminho exigia esboço mesmo quando ele já
+        // estava vinculado. Leitura literal é determinística e passa direto.
+        if (!isDirectBibleRead(topic) && isProviderExplanationRequest(topic)) {
+            val currentRemote = providerSource.resolveRemote(settings, app)
+            if (!providerSource.useRemoteRoute(currentRemote)) {
+                post(
+                    false, "text",
+                    ChatCodec.escMap(mapOf("text" to providerUnavailableExplanationMessage())),
+                    MessageOrigin.LOCAL,
+                    finalResponse = finalResponse,
+                )
+                return
+            }
+        }
+        // P21/P36 — leitura direta e explicações não dependem de esboço.
+        // Perguntas que realmente dependem do material da nota mantêm o gate.
+        val needsOutlineForAsk = askRequiresOutline(topic) && requiresOutlineForAsk(topic)
+        if (needsOutlineForAsk && needOutline()) {
             post(false, "text", ChatCodec.escMap(mapOf(
                 "text" to "Para responder com base nos materiais, toque no + e vincule um esboço.")),
                 MessageOrigin.LOCAL, finalResponse = finalResponse)
