@@ -59,6 +59,7 @@ import com.bettertalker.app.data.copilot.cardTargetForNote
 import com.bettertalker.app.data.copilot.cardTargetForSection
 import com.bettertalker.app.data.copilot.capCardSummary
 import com.bettertalker.app.data.copilot.extractCardText
+import com.bettertalker.app.data.copilot.cleanOratoryResponse
 import com.bettertalker.app.data.copilot.resolveCardStatus
 import com.bettertalker.app.data.copilot.EvidenceMeta
 import com.bettertalker.app.data.copilot.FOLLOW_UP_SUGGESTIONS
@@ -6687,43 +6688,39 @@ class CopilotViewModel(
             // Fidelidade estrita mantida: o mesmo gate da oratória agora
             // audita o texto do card, e remoções do verificador entram no
             // texto final (não no payload de conversa).
-            val fidelity = com.bettertalker.app.data.copilot.OratoryFidelityCheck
-                .check(cardText, ready, fidelityRefs)
-            // Fidelidade bloqueante para o card: se o verificador achou ref/
-            // número sem apoio, remove as sentenças ofensoras ANTES de
-            // publicar. Se sobrar vazio ou ainda houver ofensa, não entrega o
-            // card — melhor regenerar do que inserir citação inventada.
-            val cleanedCardText = if (fidelity.ok) {
-                cardText
-            } else {
-                com.bettertalker.app.data.copilot
-                    .removeUnsupportedFidelitySentences(cardText, fidelity)
+            val originalFidelity = com.bettertalker.app.data.copilot.OratoryFidelityCheck
+                .check(res.text, ready, fidelityRefs)
+            val cleanedResponse = cleanOratoryResponse(res.text, ready, fidelityRefs)
+            val cleanedCardText = extractCardText(cleanedResponse.text)
+            if (cleanedCardText == null) {
+                val fallback = cleanedResponse.text.ifBlank {
+                    "Não consegui entregar este card sem referências sem apoio. Tente regenerar."
+                }
+                post(false, "text", ChatCodec.escMap(mapOf("text" to fallback)))
+                return
             }
-            val cleanedFidelity = if (cleanedCardText == cardText) {
-                fidelity
-            } else {
-                com.bettertalker.app.data.copilot.OratoryFidelityCheck
-                    .check(cleanedCardText, ready, fidelityRefs)
-            }
-            if (cleanedCardText.isBlank() || !cleanedFidelity.ok) {
+            if (!cleanedResponse.report.ok) {
                 postText(
                     "Não consegui entregar este card sem referências sem apoio. " +
                         "Tente regenerar."
                 )
                 return
             }
-            val fidelityNotice = if (fidelity.ok) {
+            val fidelityNotice = if (originalFidelity.ok) {
                 null
             } else {
-                // O texto já foi limpo; não repete as refs inventadas na UI
-                // (o log abaixo guarda o detalhe para diagnóstico).
                 "⚠️ Revise: removi do texto referências/números sem apoio."
             }
             if (fidelityNotice != null) {
                 android.util.Log.w(
                     "CopilotLLM",
-                    "oratória-card: aviso de fidelidade (invented=${fidelity.inventedReferences.size} " +
-                        "leaked=${fidelity.leakedReferences.size} unsupported=${fidelity.unsupportedNumbers.size})"
+                    "oratória-card: aviso de fidelidade " +
+                        "(invented=[${originalFidelity.inventedReferences.joinToString()}] " +
+                        "outOfScope=[${originalFidelity.outOfScopeReferences.joinToString()}] " +
+                        "pending=[${originalFidelity.pendingSourceReferences.joinToString()}] " +
+                        "attributed=[${originalFidelity.unsupportedAttributions.joinToString()}] " +
+                        "leaked=${originalFidelity.leakedReferences.size} " +
+                        "unsupported=${originalFidelity.unsupportedNumbers.size})"
                 )
             }
             // P7: o corpus factual do gate é SÓ fonte tipada e recuperada
@@ -6733,10 +6730,6 @@ class CopilotViewModel(
             // (dossiê inteiro), texto do editor, memória canônica e
             // contexto de prática continuam no prompt como contexto
             // (userContextBlock/structural), nunca como evidência.
-            // turnContext do foco (A) permanece null: evidência exclusiva
-            // de A não valida afirmações de B.
-            // BETA-TRUST/P1: o mesmo corpus tipado alimenta o gate central de
-            // elegibilidade usado depois por cópia e inserção do card.
             val cardSources = OratoryGeneration.oruaryDocumentarySources(resolvedDossier, ready, section.id)
             activeDeliveryCorpus = cardSources.map { it.text }
             activeQuestionRefs = emptyList()
@@ -6761,11 +6754,11 @@ class CopilotViewModel(
                 )
             }
             val (cleanText, removalNotice) = stripRemovalNotice(verified.text)
-            val finalText = if (verified.hasRemovals) cleanText else cleanedCardText
-            val finalResponse = if (finalText == cardText) {
-                res.text
+            val finalCardText = if (verified.hasRemovals) cleanText else cleanedCardText
+            val finalResponse = if (finalCardText == cleanedCardText) {
+                cleanedResponse.text
             } else {
-                replaceCardTextBlock(res.text, finalText) ?: run {
+                replaceCardTextBlock(cleanedResponse.text, finalCardText) ?: run {
                     postText(
                         "Não consegui atualizar o card sem as referências sem apoio. " +
                             "Tente regenerar."
