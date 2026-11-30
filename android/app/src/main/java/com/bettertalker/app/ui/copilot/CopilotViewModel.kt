@@ -59,6 +59,7 @@ import com.bettertalker.app.data.copilot.cardTargetForNote
 import com.bettertalker.app.data.copilot.cardTargetForSection
 import com.bettertalker.app.data.copilot.capCardSummary
 import com.bettertalker.app.data.copilot.extractCardText
+import com.bettertalker.app.data.copilot.cleanOratoryResponse
 import com.bettertalker.app.data.copilot.resolveCardStatus
 import com.bettertalker.app.data.copilot.EvidenceMeta
 import com.bettertalker.app.data.copilot.FOLLOW_UP_SUGGESTIONS
@@ -75,6 +76,8 @@ import com.bettertalker.app.data.copilot.DeliveryProvenance
 import com.bettertalker.app.data.copilot.RewriteHandoff
 import com.bettertalker.app.data.copilot.provenanceForMessage
 import com.bettertalker.app.data.copilot.cancelledPayload
+import com.bettertalker.app.data.copilot.contentForProvenance
+import com.bettertalker.app.data.copilot.isCancelledTurn
 import com.bettertalker.app.data.copilot.QUICK_ACTIONS
 import com.bettertalker.app.data.copilot.buildTurnContext
 import com.bettertalker.app.data.copilot.applyStructurePartMessage
@@ -160,7 +163,9 @@ import com.bettertalker.app.data.edit.validateEditProposal
 import com.bettertalker.app.data.llm.GroundednessVerifier
 import com.bettertalker.app.data.llm.LlmAction
 import com.bettertalker.app.data.llm.LlmRequest
+import com.bettertalker.app.data.llm.DefaultProviderSource
 import com.bettertalker.app.data.llm.ProviderFactory
+import com.bettertalker.app.data.llm.ProviderSource
 import com.bettertalker.app.data.llm.ProviderError
 import com.bettertalker.app.data.llm.ResponseFormat
 import com.bettertalker.app.data.llm.DeepSeekProvider
@@ -752,6 +757,36 @@ internal fun isDirectBibleRead(topic: String): Boolean {
     return direct.containsMatchIn(topic)
 }
 
+/**
+ * P21 (P20-D1) — leitura literal da TNM NÃO depende de esboço vinculado.
+ *
+ * Tarefas que realmente precisam de material da nota (explicar, aplicar,
+ * gerar ideias) continuam exigindo vínculo. Este gate é puro e testável.
+ */
+internal fun askRequiresOutline(topic: String): Boolean = !isDirectBibleRead(topic)
+
+/**
+ * P36 — apenas perguntas que não são leitura literal, explicação/resumo nem
+ * trazem referência bíblica dependem de esboço para responder do acervo.
+ * Puro/testável; explicações dependem de geração, leitura literal não.
+ */
+internal fun requiresOutlineForAsk(topic: String): Boolean =
+    !isDirectBibleRead(topic) &&
+        !isProviderExplanationRequest(topic) &&
+        com.bettertalker.app.data.util.RefDetector.detectBible(topic).isEmpty()
+
+internal fun isProviderExplanationRequest(text: String): Boolean {
+    val t = text.lowercase()
+    return Regex(
+        """\b(explica|explique|explicação|explicacao|detalha|detalhe|resuma|resumo|elabora|elabore)\b""",
+    ).containsMatchIn(t)
+}
+
+/** P36 — linguagem simples; não menciona esboço nem inventa conteúdo bíblico. */
+internal fun providerUnavailableExplanationMessage(): String =
+    "Para explicar com a IA, configure uma chave na tela IA. " +
+        "Sem chave, consigo apenas ler o texto bíblico literal se você pedir."
+
 /** P2 — seam REAL usado por `answerAsk`: ref exata → TNM indexada → rótulo. */
 internal fun retrieveBibleForAsk(
     topic: String,
@@ -1092,6 +1127,8 @@ class CopilotViewModel(
     private val db: AppDatabase,
     private val noteId: String? = null,
     private val voiceEngine: com.bettertalker.app.data.voice.VoiceEngine? = null,
+    /** BETA-TESTABILITY/P10 — seam de provider; default = produção. */
+    private val providerSource: ProviderSource = DefaultProviderSource,
 ) : ViewModel() {
     private val app = ctx.applicationContext
     private val repo = CopilotRepository(db)
@@ -1588,15 +1625,23 @@ class CopilotViewModel(
      * Sem vínculo vigente (restart, troca de nota/seção), falha fechada: o
      * texto permanece no registro, mas não é copiado nem reinserido.
      */
+    /** P10.2 — vínculo utilizável: cancelada nunca é conteúdo final. */
+    private fun eligibleBound(messageId: String, text: String): DeliveryProvenance? {
+        val payload = messagePayloads[messageId] ?: return null
+        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
+            ?: return null
+        if (!bound.usableForFinalUse(payload)) return null
+        if (payload.contentForProvenance() != text) return null
+        return bound.takeIf { it.authorizesMessage(noteId, text, turnScope ?: _chatScope.value) }
+    }
+
     fun eligibleTextForUse(
         messageId: String,
         text: String,
         fromMe: Boolean = false,
     ): String {
         if (fromMe) return text
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return ""
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return ""
+        val bound = eligibleBound(messageId, text) ?: return ""
         val decision = ContentEligibilityGate.forHistory(
             text, bound.corpus, bound.questionRefs,
         )
@@ -1605,11 +1650,23 @@ class CopilotViewModel(
 
     /** P3/P4 — rota real de inserção usa `forTopicInsert`, não `forHistory`. */
     fun insertEligibleTextIntoScope(messageId: String, text: String) {
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return
+        val bound = eligibleBound(messageId, text) ?: return
         val decision = ContentEligibilityGate.forTopicInsert(
             text, bound.corpus, bound.questionRefs,
+        )
+        if (decision.allowed && decision.text.isNotBlank()) {
+            insertTextIntoScope(decision.text)
+        }
+    }
+
+    /** P10.2 — recorte da última resposta: mantém o vínculo, mas não exige
+     * hash do texto integral (o recorte é, por definição, um subconjunto). */
+    fun insertEligibleSnippetIntoScope(messageId: String, snippet: String) {
+        val payload = messagePayloads[messageId] ?: return
+        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId) ?: return
+        if (!bound.usableForFinalUse(payload)) return
+        val decision = ContentEligibilityGate.forTopicInsert(
+            snippet, bound.corpus, bound.questionRefs,
         )
         if (decision.allowed && decision.text.isNotBlank()) {
             insertTextIntoScope(decision.text)
@@ -1630,9 +1687,7 @@ class CopilotViewModel(
         fromMe: Boolean = false,
     ): String {
         if (fromMe) return text
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return ""
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return ""
+        val bound = eligibleBound(messageId, text) ?: return ""
         val decision = ContentEligibilityGate.forResponseCopy(
             text, bound.corpus, bound.questionRefs,
         )
@@ -1641,9 +1696,7 @@ class CopilotViewModel(
 
     /** BETA-TRUST/P2 — cópia de card usa a entrada específica da rota. */
     fun eligibleCardCopyText(messageId: String, text: String): String {
-        val bound = provenanceForMessage(deliveryProvenance, messageId, noteId)
-            ?: return ""
-        if (!bound.authorizesMessage(noteId, text, turnScope ?: _chatScope.value)) return ""
+        val bound = eligibleBound(messageId, text) ?: return ""
         val decision = ContentEligibilityGate.forCardCopy(text, bound.corpus, bound.questionRefs)
         return if (decision.allowed) decision.text else ""
     }
@@ -1656,7 +1709,9 @@ class CopilotViewModel(
      */
     suspend fun deliveryProvenanceFor(messageId: String): DeliveryProvenance? {
         val entity = db.chatDao().get(messageId) ?: return null
-        return DeliveryProvenance.fromPayload(ChatCodec.unescMap(entity.payload))
+        val map = ChatCodec.unescMap(entity.payload)
+        if (map.isCancelledTurn()) return null
+        return DeliveryProvenance.fromPayload(map)
             ?.takeIf { it.messageId == messageId }
     }
 
@@ -1811,7 +1866,7 @@ class CopilotViewModel(
         val card = CardPayload.fromMap(map) ?: return
         val rawText = extractCardText(map["text"].orEmpty()) ?: return
         val bound = DeliveryProvenance.fromPayload(map)
-        if (bound == null || bound.messageId != messageId ||
+        if (map.isCancelledTurn() || bound == null || bound.messageId != messageId ||
             !bound.authorizesCard(entity.noteId, cardTargetKey(card), rawText, entity.sectionId)
         ) {
             _cardEvents.tryEmit(
@@ -2114,13 +2169,18 @@ class CopilotViewModel(
     private var activeQuestionRefs: List<String> = emptyList()
     /** P2: cache hidratado do payload persistido; nunca autoridade própria. */
     private val deliveryProvenance = mutableMapOf<String, DeliveryProvenance>()
+    /** P10.2 — espelho do payload persistido para detectar cancelamento legado. */
+    private val messagePayloads = mutableMapOf<String, Map<String, String>>()
 
     /** Fonte de verdade é o payload; o mapa só evita I/O nos call sites de UI. */
     private fun hydrateDeliveryProvenance(entities: List<com.bettertalker.app.data.db.ChatEntity>) {
         val ids = entities.map { it.id }.toSet()
         deliveryProvenance.clear()
+        messagePayloads.clear()
         entities.forEach { entity ->
-            DeliveryProvenance.fromPayload(ChatCodec.unescMap(entity.payload))
+            val map = ChatCodec.unescMap(entity.payload)
+            messagePayloads[entity.id] = map
+            DeliveryProvenance.fromPayload(map)
                 ?.takeIf { it.messageId == entity.id && it.noteId == noteId }
                 ?.let { deliveryProvenance[entity.id] = it }
         }
@@ -3136,7 +3196,7 @@ class CopilotViewModel(
             ),
             now = System.currentTimeMillis(),
         )
-        val remote = ProviderFactory.resolveRemote(settings, app)
+        val remote = providerSource.resolveRemote(settings, app)
         val words = pointReviewWordCount(snapshot)
         val hasKey = remote.apiKey.isNotBlank()
         val canQuality = shouldRequestPointQuality(words, hasKey)
@@ -3323,18 +3383,24 @@ class CopilotViewModel(
         val earlySource = deliveryProvenanceFor(sourceMessageId)
         val earlyTargetMismatch = sourceTargetKey != null &&
             earlySource?.targetKey != null && earlySource.targetKey != sourceTargetKey
+        // P21.1 — a fonte efetiva é o texto PERSISTIDO da mensagem referida,
+        // não o texto que o recovery/supersessão eventualmente selecionou.
+        val persistedDraft = db.chatDao().get(sourceMessageId)
+            ?.let { ChatCodec.unescMap(it.payload).contentForProvenance() }
+            ?.takeIf { it.isNotBlank() }
+        val effectiveDraft = persistedDraft ?: draft
         val earlyEligible = earlySource != null && !earlySource.rejected &&
             earlySource.messageId == sourceMessageId && earlySource.noteId == nid &&
-            earlySource.scopeId == recoveryScope && earlySource.binds(draft) &&
+            earlySource.scopeId == recoveryScope && earlySource.binds(effectiveDraft) &&
             !earlyTargetMismatch && ContentEligibilityGate.forDraftReview(
-                draft, earlySource.corpus, earlySource.questionRefs,
+                effectiveDraft, earlySource.corpus, earlySource.questionRefs,
             ).allowed
         if (!earlyEligible) {
             postText("Fonte rejeitada ou sem proveniência válida; nenhuma revisão foi gerada.")
             return
         }
-        val remote = ProviderFactory.resolveRemote(settings, app)
-        if (!ProviderFactory.useRemoteRoute(remote)) {
+        val remote = providerSource.resolveRemote(settings, app)
+        if (!providerSource.useRemoteRoute(remote)) {
             postText("Configure a chave de IA na tela Modelo IA para eu entregar o texto revisado.")
             return
         }
@@ -3349,7 +3415,7 @@ class CopilotViewModel(
             sourceProvenance.messageId != sourceMessageId ||
             sourceProvenance.noteId != nid ||
             sourceProvenance.scopeId != recoveryScope ||
-            !sourceProvenance.binds(draft) ||
+            !sourceProvenance.binds(effectiveDraft) ||
             sourceTargetMismatch
         ) {
             postText(
@@ -3361,7 +3427,7 @@ class CopilotViewModel(
                 "rewrite|status=PROVENANCE_INVALID|source=$sourceMessageId|" +
                     "noteOk=${sourceProvenance?.noteId == nid}|" +
                     "scopeOk=${sourceProvenance?.scopeId == recoveryScope}|" +
-                    "hashOk=${sourceProvenance?.binds(draft) == true}|" +
+                    "hashOk=${sourceProvenance?.binds(effectiveDraft) == true}|" +
                     "targetOk=${!sourceTargetMismatch}",
             )
             return
@@ -3374,7 +3440,7 @@ class CopilotViewModel(
             ?.let { t -> body.indexOfFirst { it.id == t.id } + 1 }
             ?.takeIf { it > 0 }
             ?: 1
-        val draftPlain = htmlToPlainText(draft).trim()
+        val draftPlain = htmlToPlainText(effectiveDraft).trim()
         if (draftPlain.isBlank()) {
             postText("O rascunho anterior está vazio; não há texto para revisar.")
             return
@@ -3425,7 +3491,7 @@ class CopilotViewModel(
             nextPointTitle = target?.let { body.getOrNull(pointNumber)?.title },
             targetDecision = targetDecision,
             sourceProvenance = sourceProvenance,
-            sourceText = draft,
+            sourceText = effectiveDraft,
             sourceTargetKey = sourceTargetKey,
         )
     }
@@ -3439,14 +3505,13 @@ class CopilotViewModel(
         source: DeliveryProvenance,
     ): Boolean {
         val stored = deliveryProvenanceFor(messageId) ?: return false
-        return stored.messageId == messageId &&
-            stored.noteId == source.noteId &&
-            stored.scopeId == expectedScope &&
-            stored.targetKey == expectedTargetKey &&
-            stored.binds(expectedText) &&
-            stored.corpus == source.corpus &&
-            stored.questionRefs == source.questionRefs &&
-            stored.sourceMessageId == (source.sourceMessageId ?: source.messageId)
+        return stored.matchesRewritten(
+            messageId = messageId,
+            expectedText = expectedText,
+            expectedTargetKey = expectedTargetKey,
+            expectedScope = expectedScope,
+            source = source,
+        )
     }
 
     /**
@@ -3502,6 +3567,7 @@ class CopilotViewModel(
                 scopeMismatch ||
                 !source.binds(sourceBody) ||
                 source.targetKey != sourceTargetKey ||
+                messagePayloads[source.messageId]?.isCancelledTurn() == true ||
                 !sourceEligible
             if (invalidSource) {
                 postText(
@@ -3573,7 +3639,7 @@ class CopilotViewModel(
                 return@coroutineScope
             }
             try {
-                val provider = ProviderFactory.createFor(
+                val provider = providerSource.createFor(
                     remote.copy(model = DeepSeekProvider.MODEL_FLASH),
                     app,
                 )
@@ -3941,7 +4007,7 @@ class CopilotViewModel(
             val prompts = buildPointReviewQualityPrompts(context)
             val allowedKeys = allowedPublicationKeys(s34Section, prompts.evidenceText)
             try {
-                val provider = ProviderFactory.createFor(
+                val provider = providerSource.createFor(
                     remote.copy(model = DeepSeekProvider.MODEL_FLASH),
                     app,
                 )
@@ -4464,7 +4530,10 @@ class CopilotViewModel(
             _runState.value = ChatRunState.Sending
             try {
                 val target = db.chatDao().all(nid)
-                    .firstOrNull { it.id == messageId && !it.fromMe && it.kind == "text" }
+                    .firstOrNull {
+                        it.id == messageId && !it.fromMe && it.kind == "text" &&
+                            !ChatCodec.unescMap(it.payload).isCancelledTurn()
+                    }
                     ?: return@launch
                 // C1: o orçamento do "Continuar" olha para o que FALTA da meta,
                 // não para o tamanho da resposta anterior. A meta é persistida
@@ -4500,12 +4569,12 @@ class CopilotViewModel(
                     targetWords = oldMap["targetWords"]?.toIntOrNull(),
                     targetTurns = oldMap["targetTurns"]?.toIntOrNull(),
                 )
-                val remote = ProviderFactory.resolveRemote(settings, app)
-                if (!ProviderFactory.useRemoteRoute(remote)) {
+                val remote = providerSource.resolveRemote(settings, app)
+                if (!providerSource.useRemoteRoute(remote)) {
                     postText("Configure a chave de IA na tela Modelo IA para gerar esta parte.")
                     return@launch
                 }
-                val provider = ProviderFactory.createFor(
+                val provider = providerSource.createFor(
                     remote, app, thinkingEffortFor(_thinkingMode.value)
                 )
                 val history = conversationTurnsScoped()
@@ -4851,13 +4920,8 @@ class CopilotViewModel(
         val messageId = newId("msg")
         // P1-B: trecho rejeitado continua visível como parcial seguro, mas
         // nunca vira conteúdo copiável/inserível após o cancelamento.
-        val partialDecision = if (looksLikeOutlineJson(turn.partialText)) {
-            null
-        } else {
-            ContentEligibilityGate.forCancelledPartial(
-                turn.partialText, activeDeliveryCorpus, activeQuestionRefs,
-            )
-        }
+        // P10.2 — TODA parcial cancelada é inelegível, mesmo quando o gate
+        // a considera fundamentada. A decisão não depende só de novas gravações.
         val provenance = DeliveryProvenance.newForMessage(
             messageId = messageId,
             turnId = safeTurn.turnId,
@@ -4868,9 +4932,10 @@ class CopilotViewModel(
             questionRefs = activeQuestionRefs,
             content = safeTurn.partialText,
             boundAt = System.currentTimeMillis(),
-            rejected = partialDecision?.allowed == false,
+            rejected = true,
         )
         payload.putAll(provenance.toPayload())
+        messagePayloads[messageId] = payload
         deliveryProvenance[messageId] = provenance
         db.chatDao().put(
             ChatEntity(
@@ -5006,6 +5071,7 @@ class CopilotViewModel(
         // cache hidratado do banco (copiar/inserir usa o payload após restart).
         if (storedProvenance != null) {
             withOrigin.putAll(storedProvenance.toPayload())
+            messagePayloads[messageId] = withOrigin
             deliveryProvenance[messageId] = storedProvenance
         }
         // Card-first: se a resposta tem <texto-do-card>, o alvo capturado na
@@ -5731,6 +5797,20 @@ class CopilotViewModel(
                 }
                 throw historyFailure
             }
+            // P31 — leitura literal da TNM é determinística ANTES de qualquer
+            // roteamento remoto (GENERAL com chave ativa também entra aqui).
+            // `answerAsk` resolve localmente com TNM indexada; sem fonte, falha
+            // fechada. Explicações/aplicações não casam com isDirectBibleRead
+            // e seguem o roteamento pedagógico/LLM homologado.
+            if (isDirectBibleRead(text)) {
+                android.util.Log.i(
+                    "BibleReadLocal",
+                    "route=DETERMINISTIC direct=1 guideSections=${_guideSections.value.size}",
+                )
+                answerAsk(text, finalResponse = true)
+                return@launch
+            }
+
             val nid = noteId
             val focus = if (_focusMode.value == FocusMode.WHOLE)
                 ConversationalReferentResolver.Focus.WHOLE
@@ -5969,8 +6049,8 @@ class CopilotViewModel(
                         route.mode, route.sectionId, route.relatedSectionId
                     )
                     // Provider remoto (DeepSeek) + sua chave.
-                    val remote = ProviderFactory.resolveRemote(settings, app)
-                    if (!ProviderFactory.useRemoteRoute(remote)) {
+                    val remote = providerSource.resolveRemote(settings, app)
+                    if (!providerSource.useRemoteRoute(remote)) {
                         postText("Configure a chave de IA na tela Modelo IA para gerar esta parte.")
                         return@launch
                     }
@@ -6045,8 +6125,8 @@ class CopilotViewModel(
             // Sem chave, o motor legado local continua (comportamento atual).
             // Provider remoto (DeepSeek) + sua chave.
             // (try aberto acima cobre também as rotas com return@launch.)
-            val remote = ProviderFactory.resolveRemote(settings, app)
-            if (ProviderFactory.useRemoteRoute(remote)) {
+            val remote = providerSource.resolveRemote(settings, app)
+            if (providerSource.useRemoteRoute(remote)) {
                 // Guiado seção-a-seção: determinístico, antes do LLM
                 // (mesmo padrão dos comandos de referência do Bug #7).
                 if (resolveSectionNav(text)) return@launch
@@ -6578,7 +6658,7 @@ class CopilotViewModel(
             CardSuggestedAction.APPEND
         }
         try {
-            val provider = ProviderFactory.createFor(remote, app)
+            val provider = providerSource.createFor(remote, app)
             val oratoryBudget = OutputBudget.oratory(
                 focusChars = block.length,
                 minutes = ready.minutes ?: lastDossier?.currentSection?.minutes,
@@ -6650,43 +6730,39 @@ class CopilotViewModel(
             // Fidelidade estrita mantida: o mesmo gate da oratória agora
             // audita o texto do card, e remoções do verificador entram no
             // texto final (não no payload de conversa).
-            val fidelity = com.bettertalker.app.data.copilot.OratoryFidelityCheck
-                .check(cardText, ready, fidelityRefs)
-            // Fidelidade bloqueante para o card: se o verificador achou ref/
-            // número sem apoio, remove as sentenças ofensoras ANTES de
-            // publicar. Se sobrar vazio ou ainda houver ofensa, não entrega o
-            // card — melhor regenerar do que inserir citação inventada.
-            val cleanedCardText = if (fidelity.ok) {
-                cardText
-            } else {
-                com.bettertalker.app.data.copilot
-                    .removeUnsupportedFidelitySentences(cardText, fidelity)
+            val originalFidelity = com.bettertalker.app.data.copilot.OratoryFidelityCheck
+                .check(res.text, ready, fidelityRefs)
+            val cleanedResponse = cleanOratoryResponse(res.text, ready, fidelityRefs)
+            val cleanedCardText = extractCardText(cleanedResponse.text)
+            if (cleanedCardText == null) {
+                val fallback = cleanedResponse.text.ifBlank {
+                    "Não consegui entregar este card sem referências sem apoio. Tente regenerar."
+                }
+                post(false, "text", ChatCodec.escMap(mapOf("text" to fallback)))
+                return
             }
-            val cleanedFidelity = if (cleanedCardText == cardText) {
-                fidelity
-            } else {
-                com.bettertalker.app.data.copilot.OratoryFidelityCheck
-                    .check(cleanedCardText, ready, fidelityRefs)
-            }
-            if (cleanedCardText.isBlank() || !cleanedFidelity.ok) {
+            if (!cleanedResponse.report.ok) {
                 postText(
                     "Não consegui entregar este card sem referências sem apoio. " +
                         "Tente regenerar."
                 )
                 return
             }
-            val fidelityNotice = if (fidelity.ok) {
+            val fidelityNotice = if (originalFidelity.ok) {
                 null
             } else {
-                // O texto já foi limpo; não repete as refs inventadas na UI
-                // (o log abaixo guarda o detalhe para diagnóstico).
                 "⚠️ Revise: removi do texto referências/números sem apoio."
             }
             if (fidelityNotice != null) {
                 android.util.Log.w(
                     "CopilotLLM",
-                    "oratória-card: aviso de fidelidade (invented=${fidelity.inventedReferences.size} " +
-                        "leaked=${fidelity.leakedReferences.size} unsupported=${fidelity.unsupportedNumbers.size})"
+                    "oratória-card: aviso de fidelidade " +
+                        "(invented=[${originalFidelity.inventedReferences.joinToString()}] " +
+                        "outOfScope=[${originalFidelity.outOfScopeReferences.joinToString()}] " +
+                        "pending=[${originalFidelity.pendingSourceReferences.joinToString()}] " +
+                        "attributed=[${originalFidelity.unsupportedAttributions.joinToString()}] " +
+                        "leaked=${originalFidelity.leakedReferences.size} " +
+                        "unsupported=${originalFidelity.unsupportedNumbers.size})"
                 )
             }
             // P7: o corpus factual do gate é SÓ fonte tipada e recuperada
@@ -6696,10 +6772,6 @@ class CopilotViewModel(
             // (dossiê inteiro), texto do editor, memória canônica e
             // contexto de prática continuam no prompt como contexto
             // (userContextBlock/structural), nunca como evidência.
-            // turnContext do foco (A) permanece null: evidência exclusiva
-            // de A não valida afirmações de B.
-            // BETA-TRUST/P1: o mesmo corpus tipado alimenta o gate central de
-            // elegibilidade usado depois por cópia e inserção do card.
             val cardSources = OratoryGeneration.oruaryDocumentarySources(resolvedDossier, ready, section.id)
             activeDeliveryCorpus = cardSources.map { it.text }
             activeQuestionRefs = emptyList()
@@ -6724,11 +6796,11 @@ class CopilotViewModel(
                 )
             }
             val (cleanText, removalNotice) = stripRemovalNotice(verified.text)
-            val finalText = if (verified.hasRemovals) cleanText else cleanedCardText
-            val finalResponse = if (finalText == cardText) {
-                res.text
+            val finalCardText = if (verified.hasRemovals) cleanText else cleanedCardText
+            val finalResponse = if (finalCardText == cleanedCardText) {
+                cleanedResponse.text
             } else {
-                replaceCardTextBlock(res.text, finalText) ?: run {
+                replaceCardTextBlock(cleanedResponse.text, finalCardText) ?: run {
                     postText(
                         "Não consegui atualizar o card sem as referências sem apoio. " +
                             "Tente regenerar."
@@ -6796,8 +6868,8 @@ class CopilotViewModel(
         history: List<ChatTurn>,
         isFirst: Boolean,
     ) {
-        val remote = ProviderFactory.resolveRemote(settings, app)
-        if (!ProviderFactory.useRemoteRoute(remote)) {
+        val remote = providerSource.resolveRemote(settings, app)
+        if (!providerSource.useRemoteRoute(remote)) {
             postText("Configure a chave de IA na tela Modelo IA para conversar sobre o esboço.")
             return
         }
@@ -6806,7 +6878,7 @@ class CopilotViewModel(
             postText("Cole o esboço de novo — perdi o texto colado.")
             return
         }
-        val provider = com.bettertalker.app.data.llm.ProviderFactory.createFor(remote, app)
+        val provider = providerSource.createFor(remote, app)
         // 1C.2.2B0: no modo colar, só o ledger confirmado vira memória. O
         // resumo rolante não promove falas do histórico a decisão. O bloco
         // entra como CONTEÚDO da mensagem; o system continua minimalista.
@@ -6945,7 +7017,7 @@ class CopilotViewModel(
     ) {
         // #17-fix: a rota de chat respeita o chip (Rápido = low / Profundo = high);
         // rotas estruturadas (oratória/proposta) forçam "none" dentro do provider.
-        val provider = com.bettertalker.app.data.llm.ProviderFactory.createFor(
+        val provider = providerSource.createFor(
             remote, app, thinkingEffortFor(_thinkingMode.value)
         )
         // Inversão de contexto (correção): o payload recebe AMBOS — o dossiê
@@ -7700,8 +7772,8 @@ class CopilotViewModel(
                     return@launch
                 }
                 // Provider remoto (DeepSeek) + sua chave.
-                val remote = ProviderFactory.resolveRemote(settings, app)
-                if (!ProviderFactory.useRemoteRoute(remote)) {
+                val remote = providerSource.resolveRemote(settings, app)
+                if (!providerSource.useRemoteRoute(remote)) {
                     postText("Configure a chave de IA na tela Modelo IA para gerar propostas.")
                     return@launch
                 }
@@ -7713,7 +7785,7 @@ class CopilotViewModel(
                     history, history.none { it.fromMe }, focus, proposalMinutes)
                 _chatEvidence.value = turnContext.evidence
                 android.util.Log.e("CopilotLLM", "proposal context ok focus=" + focus.length)
-                val provider = ProviderFactory.createFor(remote, app)
+                val provider = providerSource.createFor(remote, app)
                 val proposalBudget = OutputBudget.proposal(
                     focusChars = focus.length,
                     operations = 1 + focus.length / 6000,
@@ -8003,8 +8075,8 @@ class CopilotViewModel(
             postText("Não achei a seção em foco. Reabra o tópico no editor.")
             return
         }
-        val remote = ProviderFactory.resolveRemote(settings, app)
-        if (!ProviderFactory.useRemoteRoute(remote)) {
+        val remote = providerSource.resolveRemote(settings, app)
+        if (!providerSource.useRemoteRoute(remote)) {
             postText("Configure a chave de IA na tela Modelo IA para gerar esta parte.")
             return
         }
@@ -8014,7 +8086,7 @@ class CopilotViewModel(
         // guarda); a seção só costuma ter refs depois de um aceite anterior.
         val subPoints = db.subPointDao().forSection(sectionId).map { it.toDomain() }
         val generator = com.bettertalker.app.data.planning.OutlineGeneratorImpl(
-            ProviderFactory.createFor(remote, app)
+            providerSource.createFor(remote, app)
         )
         val request = buildStructureRequest(section, principles, subPoints = subPoints)
         // Refs vazias no request: o prompt manda o LLM não inventar — validar
@@ -8333,12 +8405,12 @@ class CopilotViewModel(
             postText(STRUCTURE_PASTED_NEEDS_SECTION_MESSAGE)
             return
         }
-        val remote = ProviderFactory.resolveRemote(settings, app)
-        if (!ProviderFactory.useRemoteRoute(remote)) {
+        val remote = providerSource.resolveRemote(settings, app)
+        if (!providerSource.useRemoteRoute(remote)) {
             postText("Configure a chave de IA na tela Modelo IA para gerar esta parte.")
             return
         }
-        val generator = OutlineGeneratorImpl(ProviderFactory.createFor(remote, app))
+        val generator = OutlineGeneratorImpl(providerSource.createFor(remote, app))
         val request = buildStructureFromPastedRequest(
             section, sourceText, materialNature = materialNature,
         )
@@ -8439,8 +8511,8 @@ class CopilotViewModel(
             postText(ANGLES_NEEDS_THEME_MESSAGE)
             return
         }
-        val remote = ProviderFactory.resolveRemote(settings, app)
-        if (!ProviderFactory.useRemoteRoute(remote)) {
+        val remote = providerSource.resolveRemote(settings, app)
+        if (!providerSource.useRemoteRoute(remote)) {
             postText("Configure a chave de IA na tela Modelo IA para gerar esta parte.")
             return
         }
@@ -8448,7 +8520,7 @@ class CopilotViewModel(
             OutlineProposerFactory(
                 passageDao = db.passageDao(),
                 attachmentDao = db.attachmentDao(),
-                llmProvider = ProviderFactory.createFor(remote, app),
+                llmProvider = providerSource.createFor(remote, app),
             ).create().propose(clean, ANGLES_TOTAL_MINUTES, Audience.GENERAL)
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
@@ -8486,8 +8558,8 @@ class CopilotViewModel(
             postText("Abra uma nota para eu montar o discurso.")
             return
         }
-        val remote = ProviderFactory.resolveRemote(settings, app)
-        if (!ProviderFactory.useRemoteRoute(remote)) {
+        val remote = providerSource.resolveRemote(settings, app)
+        if (!providerSource.useRemoteRoute(remote)) {
             postText("Configure a chave de IA na tela Modelo IA para gerar esta parte.")
             return
         }
@@ -8503,7 +8575,7 @@ class CopilotViewModel(
             emptyList()
         }
         val generator = com.bettertalker.app.data.planning.OutlineGeneratorImpl(
-            ProviderFactory.createFor(remote, app),
+            providerSource.createFor(remote, app),
         )
         val request = com.bettertalker.app.domain.planning.OutlineGenerationRequest(
             id = newId("nl"),
@@ -8568,8 +8640,8 @@ class CopilotViewModel(
                 onResult(TribunaFailures.noNote())
                 return@launch
             }
-            val remote = ProviderFactory.resolveRemote(settings, app)
-            if (!ProviderFactory.useRemoteRoute(remote)) {
+            val remote = providerSource.resolveRemote(settings, app)
+            if (!providerSource.useRemoteRoute(remote)) {
                 val failure = TribunaFailures.noAiKey()
                 postText(failure.message)
                 onResult(failure)
@@ -8584,7 +8656,7 @@ class CopilotViewModel(
                 onResult(failure)
                 return@launch
             }
-            val provider = ProviderFactory.createFor(
+            val provider = providerSource.createFor(
                 remote, app, thinkingEffortFor(_thinkingMode.value)
             )
             val noteDetail = settings.tribunaDetail(nid).first()
@@ -8638,8 +8710,8 @@ class CopilotViewModel(
         onResult: (TribunaResult) -> Unit = {},
     ) {
         viewModelScope.launch {
-            val remote = ProviderFactory.resolveRemote(settings, app)
-            if (!ProviderFactory.useRemoteRoute(remote)) {
+            val remote = providerSource.resolveRemote(settings, app)
+            if (!providerSource.useRemoteRoute(remote)) {
                 val failure = TribunaFailures.noAiKey()
                 postText(failure.message)
                 onResult(failure)
@@ -8662,7 +8734,7 @@ class CopilotViewModel(
                 .sortedBy { it.order }
                 .firstOrNull { it.order > section.order }
                 ?.title
-            val provider = ProviderFactory.createFor(
+            val provider = providerSource.createFor(
                 remote, app, thinkingEffortFor(_thinkingMode.value)
             )
             val detail = settings.tribunaSectionDetail(section.noteId, section.id).first()
@@ -8955,16 +9027,20 @@ class CopilotViewModel(
         val snippet = parseInsertSnippet(text)
         if (snippet != null) {
             val last = lastCopilotText()
-            if (last.isBlank()) {
+            if (last.cancelled) {
+                postText("A última resposta foi cancelada; gere o texto novamente.")
+                return true
+            }
+            if (last.text.isBlank()) {
                 postText("Não há uma resposta minha recente para inserir. Gere o texto e tente de novo.")
                 return true
             }
-            val cut = extractSnippet(last, snippet)
+            val cut = extractSnippet(last.text, snippet)
             if (cut.isNullOrBlank()) {
                 postText("Não encontrei ${snippetLabel(snippet)} na última resposta.")
                 return true
             }
-            insertTextIntoScope(cut)
+            insertEligibleSnippetIntoScope(last.messageId, cut)
             postText(insertConfirmation(currentTopicName()) + " ✔")
             return true
         }
@@ -8972,29 +9048,39 @@ class CopilotViewModel(
             return false
         }
         val last = lastCopilotText()
-        if (last.isBlank()) {
+        if (last.cancelled) {
+            postText("A última resposta foi cancelada; gere o texto novamente.")
+            return true
+        }
+        if (last.text.isBlank()) {
             postText("Não há uma resposta minha recente para inserir. Gere o texto e tente de novo.")
             return true
         }
-        insertTextIntoScope(last)
+        insertEligibleTextIntoScope(last.messageId, last.text)
         val topic = currentTopicName()
         postText(insertConfirmation(topic) + " ✔")
         return true
     }
 
-    /** Última resposta de texto do Copilot no fio da nota ("" se não houver). */
-    private suspend fun lastCopilotText(): String {
-        val nid = noteId ?: return ""
-        return db.chatDao().all(nid)
+    private data class LastCopilot(
+        val messageId: String = "",
+        val text: String = "",
+        val cancelled: Boolean = false,
+    )
+
+    /** Última resposta de texto do Copilot; cancelada nunca é candidata. */
+    private suspend fun lastCopilotText(): LastCopilot {
+        val nid = noteId ?: return LastCopilot()
+        val entity = db.chatDao().all(nid)
             .asReversed()
             .firstOrNull { !it.fromMe && it.kind == "text" }
-            ?.let { entity ->
-                eligibleTextForUse(
-                    entity.id, ChatCodec.unescMap(entity.payload)["text"].orEmpty(),
-                )
-            }
-            ?.trim()
-            .orEmpty()
+            ?: return LastCopilot()
+        val payload = ChatCodec.unescMap(entity.payload)
+        if (payload.isCancelledTurn()) return LastCopilot(entity.id, "", true)
+        return LastCopilot(
+            messageId = entity.id,
+            text = eligibleTextForUse(entity.id, payload["text"].orEmpty()).trim(),
+        )
     }
 
     /** Título do tópico em foco (null = conversa sem alvo). */
@@ -9200,7 +9286,25 @@ class CopilotViewModel(
         finalResponse: Boolean = false,
         simplify: Boolean = false,
     ) {
-        if (needOutline()) {
+        // P36 — explicação com provider indisponível: mensagem coerente com
+        // a causa real. Antes, este caminho exigia esboço mesmo quando ele já
+        // estava vinculado. Leitura literal é determinística e passa direto.
+        if (!isDirectBibleRead(topic) && isProviderExplanationRequest(topic)) {
+            val currentRemote = providerSource.resolveRemote(settings, app)
+            if (!providerSource.useRemoteRoute(currentRemote)) {
+                post(
+                    false, "text",
+                    ChatCodec.escMap(mapOf("text" to providerUnavailableExplanationMessage())),
+                    MessageOrigin.LOCAL,
+                    finalResponse = finalResponse,
+                )
+                return
+            }
+        }
+        // P21/P36 — leitura direta e explicações não dependem de esboço.
+        // Perguntas que realmente dependem do material da nota mantêm o gate.
+        val needsOutlineForAsk = askRequiresOutline(topic) && requiresOutlineForAsk(topic)
+        if (needsOutlineForAsk && needOutline()) {
             post(false, "text", ChatCodec.escMap(mapOf(
                 "text" to "Para responder com base nos materiais, toque no + e vincule um esboço.")),
                 MessageOrigin.LOCAL, finalResponse = finalResponse)
@@ -9220,6 +9324,10 @@ class CopilotViewModel(
         val bibleLines = retrieveBibleForAsk(topic, textsByReference)
         val bibleBlock = retrievedBibleBlock(bibleLines)
         val readSatisfied = directRead && bibleBlock.isNotBlank()
+        android.util.Log.i(
+            "BibleReadLocal",
+            "resolve refs=${bibleLines.size} direct=$directRead satisfied=$readSatisfied",
+        )
         val hits = repo.askScoped(topic, noteId, 6,
             extraIds = scope.keys.toList(), extraLabels = scope)
         val plan = if (hits.isEmpty()) {
@@ -10291,8 +10399,8 @@ class CopilotViewModel(
     private suspend fun requestApplyStructure(history: List<ChatTurn>) {
         detachStructuredProgress()
         val nid = noteId ?: return
-        val remote = ProviderFactory.resolveRemote(settings, app)
-        if (!ProviderFactory.useRemoteRoute(remote)) {
+        val remote = providerSource.resolveRemote(settings, app)
+        if (!providerSource.useRemoteRoute(remote)) {
             postText("Configure a chave de IA na tela Modelo IA para gerar a estrutura.")
             return
         }
@@ -10300,7 +10408,7 @@ class CopilotViewModel(
         resetLocalProgress()
         _runState.value = ChatRunState.Generating
         try {
-            val provider = com.bettertalker.app.data.llm.ProviderFactory.createFor(remote, app)
+            val provider = providerSource.createFor(remote, app)
             // C1: orçamento pelo total de minutos/seções e divisão ANTES do
             // teto. Acima de 30 min a resposta única é proibida: o modelo
             // recebe os títulos de cada parte e o app une na ordem.

@@ -111,6 +111,36 @@ class GlobalIntentRouterTest {
     }
 
     @Test
+    fun j05_leituraDiretaVaiParaRotaLocalSemProvider() {
+        for (text in listOf(
+            "Leia João 17:17",
+            "leia joao 17:17",
+            "Leia Jo 17:17",
+            "O que diz João 17:17?",
+            "mostre João 17:17",
+        )) {
+            assertEquals(
+                "roteamento de '$text'",
+                GlobalRoute.BibleRead(text),
+                GlobalIntentRouter.route(text, notes),
+            )
+        }
+    }
+
+    @Test
+    fun j05_explicacaoENavegacaoNaoSaoLeitura() {
+        for (text in listOf(
+            "Explique João 17:17",
+            "Como aplicar João 17:17?",
+            "Leia esta seção",
+            "abrir o esboço esperança",
+        )) {
+            val r = GlobalIntentRouter.route(text, notes)
+            assertTrue("'$text' não deve ser BibleRead: $r", r !is GlobalRoute.BibleRead)
+        }
+    }
+
+    @Test
     fun ajudaEConfigurarIa() {
         assertEquals(GlobalRoute.Help, GlobalIntentRouter.route("ajuda", notes))
         assertEquals(GlobalRoute.ConfigureAi, GlobalIntentRouter.route("configurar IA", notes))

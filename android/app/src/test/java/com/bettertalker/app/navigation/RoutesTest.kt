@@ -44,6 +44,15 @@ class RoutesTest {
     }
 
     @Test
+    fun biblioteca_chatRespeitaNotaVinculadaOuAssistenteGlobal() {
+        assertEquals(Routes.ASSISTANT, Routes.libraryChatDestination(null))
+        assertEquals(Routes.ASSISTANT, Routes.libraryChatDestination(""))
+        assertEquals(Routes.ASSISTANT, Routes.libraryChatDestination("   "))
+        assertEquals(Routes.chat("nota-42"),
+            Routes.libraryChatDestination("nota-42"))
+    }
+
+    @Test
     fun assistente_restauraUltimaNotaSomenteSeElaAindaExiste() {
         assertEquals("nota-1", resolveAssistantNoteId("nota-1", setOf("nota-1", "nota-2")))
         assertNull(resolveAssistantNoteId("nota-1", setOf("nota-2")))

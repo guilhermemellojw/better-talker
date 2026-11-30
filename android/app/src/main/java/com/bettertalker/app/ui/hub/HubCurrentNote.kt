@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.Button
@@ -111,7 +112,17 @@ internal fun HubCurrentNoteCard(
                 )
             }
             Spacer(Modifier.height(16.dp))
+            // P35-D1/P36-A: em paisagem, a `Column` (altura limitada) repassa
+            // ao `Row` das ações um `maxHeight` menor que a altura natural dos
+            // botões; sem teto, o `Text` interno de `Button`/`OutlinedButton`
+            // é comprimido verticalmente e os rótulos `Apresentar` /
+            // `Trocar esboço` ficam cortados (permanecem na árvore semântica).
+            // Medir o conteúdo sem esse teto (`unbounded`) preserva rótulo
+            // completo, alvo de toque (≥48dp), ausência de sobreposição, o
+            // layout vertical (portrait) e escalas de fonte razoáveis, nas
+            // duas paletas. Apenas medida da linha de ações; sem redesign.
             Row(
+                modifier = Modifier.wrapContentHeight(unbounded = true),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {

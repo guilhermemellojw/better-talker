@@ -1,0 +1,3 @@
+bfe134441a6042ec91f9931cf44399d47d4061892f60522cd286fdd5c8be5536  app-publicApp-debug-androidTest.apk
+ed0b3d95db4044c50eae5beadf1c998a65ee53bb9fb6b01e931941ebf34a4cac  app-publicApp-debug.apk
+d577adfdfded1ef227196dd36d0b6895276b0d9af29d9e91a8ddced98bc61d48  app-syncBeta-debug.apk
