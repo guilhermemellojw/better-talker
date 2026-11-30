@@ -5769,6 +5769,16 @@ class CopilotViewModel(
                 }
                 throw historyFailure
             }
+            // P31 — leitura literal da TNM é determinística ANTES de qualquer
+            // roteamento remoto (GENERAL com chave ativa também entra aqui).
+            // `answerAsk` resolve localmente com TNM indexada; sem fonte, falha
+            // fechada. Explicações/aplicações não casam com isDirectBibleRead
+            // e seguem o roteamento pedagógico/LLM homologado.
+            if (isDirectBibleRead(text)) {
+                answerAsk(text, finalResponse = true)
+                return@launch
+            }
+
             val nid = noteId
             val focus = if (_focusMode.value == FocusMode.WHOLE)
                 ConversationalReferentResolver.Focus.WHOLE
