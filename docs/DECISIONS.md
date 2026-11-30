@@ -28,6 +28,7 @@
 | D-007 | 2026-11-24 | Estratégia de modelos e custos — três categorias (F4) | PROPOSTA (substitui D-003) |
 | D-008 | 2026-11-24 | Permissões efetivas: política × configuração × controle testado (F5) | PROPOSTA |
 | D-009 | 2026-11-24 | Estratégia Free First de coordenação; identidade ≠ modelo (evolução de D-007) | PROPOSTA |
+| D-010 | 2026-11-29 | DEBUG FIRST: validação física rápida e certificação consolidada | VIGENTE (direção; integração documental pendente) |
 
 ---
 
@@ -129,3 +130,14 @@
 - **Evidências:** direcionamento COORD-03/P1 Adendo 01; consulta somente leitura `GET /api/session` em 24/11 registrou duas observações da sessão do coordenador: preflight 23:32Z = `opencode-go/qwen4-max#xhigh`; fechamento ~23:50Z = `opencode-go/hungerg-free#default` (gratuito, cost 0), sem troca executada pelo Agente S. Identificadores locais de sessão e métricas acumuladas foram omitidos deste registro versionado; a evidência operacional e as métricas permanecem no relatório COORD-03/P1. Catálogo de modelos confirmou `hungerg-free` e `deepseek-v4.1-flash-free` com custo 0; `GET /api/model/default` = `opencode-go/hungerg-free` (padrão global, não prova do modelo de toda sessão). O ciclo atravessou dois modelos; seu desempenho **não** é atribuído exclusivamente ao Hungerg Free.
 - **Escopo:** estratégia de consumo e configuração do supervisor; sem alteração de modelos de sessões existentes, sem custo adicional, sem modificação de D-007.
 - **Condições para revisão:** deliberação do mantenedor sobre a discrepância de modelo e sobre Free First; baseline de tokens e avaliação de qualidade nos próximos ciclos; disponibilidade dos modelos gratuitos; autorização para escalonamento a GLM-5.3/DeepSeek Pro.
+
+## D-010 — DEBUG FIRST: validação física rápida e certificação consolidada
+
+- **Data:** 29/11/2026 · **Autoridade:** mantenedor, por decisão expressa na coordenação humana · **Estado:** VIGENTE como direcionamento operacional; integração documental pendente de revisão e merge expressamente autorizados.
+- **Contexto:** na homologação beta.2, ciclos de correção, composição, assinatura e reteste revelaram defeitos de produto em rodadas sucessivas. O mantenedor decidiu validar correções no aparelho antes da assinatura oficial para evitar repetir processos demorados. A beta.3 já em preparação mantém seu plano.
+- **Decisão:** adotar DEBUG FIRST a partir da próxima correção, conforme [TEAM_COORDINATION.md, §5.1](TEAM_COORDINATION.md#51-política-debug-first--validar-no-aparelho-antes-de-certificar-release). Ciclo focal: reproduzir → corrigir → compilar debug incremental → testar no dispositivo → repetir. Assinatura oficial, suíte completa, CI consolidada, revisão e homologação release são reservadas ao candidato consolidado, ressalvados riscos específicos da configuração release. Evidência curta por iteração e revisão cruzada proporcional permanecem obrigatórias.
+- **Fundamentação:** reduzir tempo entre correção e feedback físico, recompilações, assinaturas, relatórios e handoffs redundantes, sem reduzir os critérios de qualidade da distribuição.
+- **Alternativas consideradas:** assinatura release em toda iteração (rejeitada como padrão de desenvolvimento); distribuição baseada apenas em debug (rejeitada, não comprova configuração release).
+- **Evidências:** decisão do mantenedor em 29/11/2026: manter o trabalho de C já em curso e reduzir o caminho nas próximas correções; candidato beta.3 `134ed8b5aeae04d314d4d920d608b50ef3ab0dad`; registro operacional P13–P18 e PRs #95–#98.
+- **Escopo:** metodologia de desenvolvimento e QA do Better Talker. Não altera arquitetura, política factual/TRUST, proteção de dados, autoridade de merges, distribuição, chaves, custo ou modos de coordenação. Instalações debug requerem autorização de escopo; testes destrutivos e release continuam sujeitos a autorização específica.
+- **Condições para revisão:** medir tempo correção→validação física, quantidade de builds release intermediários, regressões e bloqueadores P0/P1 nos próximos ciclos; revisar se diferenças debug/release exigirem gates antecipados. Nenhum ganho de tempo é presumido sem medição.
