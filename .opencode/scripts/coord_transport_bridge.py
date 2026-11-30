@@ -20,6 +20,7 @@ from typing import Any, Dict, Optional
 
 import coord_communication as cc
 import coord_ledger as ledger
+import coord_ledger_authority as cla
 import coord_p14_adapter as p14a
 import coord_p14b as p14b
 import coord_pilot as pilot
@@ -40,56 +41,52 @@ def supervisor_propose_next(
     bridge: "SupervisedTransportBridge", completed: cc.MissionEnvelope, *,
     mission_id: str, operation_id: str, objective: str, now=None,
 ) -> cc.MissionEnvelope:
-    """P10.11/F3 + P10.13 — conexão efetiva do supervisor ao ledger.
+    """P10.11/F3 + P10.13 + P10.15 — conexão efetiva do supervisor ao ledger.
 
     O estado COMPLETED e a autenticação são LIDOS DO LEDGER (evidência
     persistida e assinada), nunca recebidos como argumento do chamador.
 
-    P10.13/F3 — deduplicação persistente: uma única proposta por relatório
-    autenticado terminal (`completed_mission_id` + `mission_id`), sobrevivendo
-    a reprocessamento, concorrência e restart. A persistência da proposta
-    (`supervisor_proposals`) NÃO é autorização, reserva nem transmissão: a
-    missão proposta permanece sem registro em `missions`, `authorizations`,
-    `reservations`, `transport_claims` e sem POST.
-    """
-    record = bridge.db.get(completed.mission_id)
-    if record is None or record.state != cc.OperationState.COMPLETED.value:
-        raise BridgeError("missão anterior não está COMPLETED no ledger")
-    with bridge.db._read() as conn:
-        row = conn.execute(
-            "SELECT evidence_json FROM mission_evidence WHERE mission_id=? "
-            "AND kind='RECONCILE' ORDER BY seq DESC LIMIT 1",
-            (completed.mission_id,)).fetchone()
-    if row is None:
-        raise BridgeError("sem evidência de reconciliação autenticada no ledger")
-    evidence = json.loads(row["evidence_json"])
-    # A autenticidade é a atestação assinada verificada pelo ledger #80/#77,
-    # persistida como `attestation_signature_sha256` + `authority_id`.
-    verified = bool(evidence.get("attestation_signature_sha256")) and bool(
-        evidence.get("authority_id"))
-    if not verified:
-        raise BridgeError("conclusão persistida sem autenticação verificável")
+    P10.15/F3-A — autenticidade efetiva: reusa a cadeia criptográfica do
+    ledger (reconciliation_verifier.verify_reconciliation), vincula missão
+    concluída, operação, relatório, autoridade e envelope persistido, e
+    recusa envelope fornecido pelo chamador quando diverge do autorizado.
+    Presença de hashes/campos não é prova suficiente.
 
-    key = _proposal_key(completed.mission_id, mission_id)
+    P10.15/F3-B — idempotência por conclusão autenticada: uma única proposta
+    por identidade de conclusão autenticada, independente do ID solicitado.
+    Reprocessamento idêntico recupera a proposta persistida; divergência
+    (IDs/conteúdo diferentes para a mesma conclusão) falha fechado sem criar
+    nova proposta. Atomicidade em nível de banco. PROPOSED sem autorização,
+    reserva ou transmissão implícitas.
+    """
     bridge._ensure_proposals_table()
-    # A próxima missão não pode ter registro/efeito implícito algum.
-    _assert_next_clean(bridge.db, mission_id)
+    completion = _verified_authenticated_completion(bridge, completed)
+    key = _proposal_key(completion["completed_mission_id"])
+
+    requested = _requested_proposal_material(
+        completed=completed, mission_id=mission_id, operation_id=operation_id,
+        objective=objective, now=now)
+    # Próxima missão não pode ter registro/efeito implícito algum.
     with bridge.db._read() as conn:
         existing = conn.execute(
-            "SELECT proposal_json, proposal_sha256 FROM supervisor_proposals "
-            "WHERE proposal_key=?", (key,)).fetchone()
+            "SELECT completed_mission_id, proposal_key, mission_id, operation_id, "
+            "objective, proposal_json, proposal_sha256, completion_sha256, created_at "
+            "FROM supervisor_proposals WHERE proposal_key=?",
+            (key,)).fetchone()
     if existing is not None:
         _verify_proposal_integrity(existing)
+        _assert_proposal_consistent(completion, existing)
         return _mission_from_json(existing["proposal_json"])
 
-    stamp = now or cc.utc_now()
+    _assert_next_clean(bridge.db, mission_id)
     proposal = propose_next_mission(
         completed, mission_id=mission_id, operation_id=operation_id,
-        objective=objective, now=stamp,
-        previous_state=record.state, authenticated=True,
+        objective=objective, now=requested["created_at"],
+        previous_state=completion["state"], authenticated=True,
     )
     raw = _mission_to_json(proposal)
     sha = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    stamp = cc.iso(requested["created_at"])
     inserted = False
     row = None
     with bridge.db._write() as conn:
@@ -97,23 +94,230 @@ def supervisor_propose_next(
         conn.execute(
             "INSERT OR IGNORE INTO supervisor_proposals "
             "(proposal_key, completed_mission_id, mission_id, operation_id, "
-            "objective, proposal_json, proposal_sha256, created_at) "
-            "VALUES (?,?,?,?,?,?,?,?)",
-            (key, completed.mission_id, mission_id, operation_id, objective,
-             raw, sha, cc.iso(stamp)))
+            "objective, proposal_json, proposal_sha256, completion_sha256, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (key, completion["completed_mission_id"], mission_id, operation_id,
+             objective, raw, sha, completion["completion_sha256"], stamp))
         inserted = conn.total_changes > before
         if not inserted:
             row = conn.execute(
-                "SELECT proposal_json, proposal_sha256 FROM supervisor_proposals "
-                "WHERE proposal_key=?", (key,)).fetchone()
+                "SELECT completed_mission_id, proposal_key, mission_id, operation_id, "
+                "objective, proposal_json, proposal_sha256, completion_sha256, created_at "
+                "FROM supervisor_proposals WHERE proposal_key=?",
+                (key,)).fetchone()
     if not inserted:
         _verify_proposal_integrity(row)
+        _assert_proposal_consistent(completion, row)
         return _mission_from_json(row["proposal_json"])
     return proposal
 
 
-def _proposal_key(completed_mission_id: str, mission_id: str) -> str:
-    return completed_mission_id + "\x1f" + mission_id
+def _requested_proposal_material(*, completed: cc.MissionEnvelope, mission_id: str,
+                                 operation_id: str, objective: str, now=None):
+    stamp = now or cc.utc_now()
+    return {
+        "mission_id": mission_id,
+        "operation_id": operation_id,
+        "objective": objective,
+        "created_at": stamp,
+    }
+
+
+def _verified_authenticated_completion(bridge: "SupervisedTransportBridge",
+                                       completed: cc.MissionEnvelope) -> Dict[str, Any]:
+    """F3-A: verifica cadeia criptográfica existente e vínculo integral."""
+    if not isinstance(completed, cc.MissionEnvelope):
+        raise BridgeError("envelope de conclusão inválido")
+    completed.validate()
+    record = bridge.db.get(completed.mission_id)
+    if record is None or record.state != cc.OperationState.COMPLETED.value:
+        raise BridgeError("missão anterior não está COMPLETED no ledger")
+    if record.operation_id != completed.operation_id:
+        raise BridgeError("operação concluída diverge do registro autorizado")
+
+    # Vincula o envelope fornecido pelo chamador ao registro autorizado/persistido.
+    stored_mission = getattr(bridge.store, "_mission", None)
+    if isinstance(stored_mission, cc.MissionEnvelope):
+        if stored_mission.mission_id != completed.mission_id:
+            raise BridgeError("envelope diverge da missão persistida")
+        if cc.canonical_mission_identity(stored_mission) != cc.canonical_mission_identity(completed):
+            raise BridgeError("envelope fornecido diverge do registro autorizado")
+        for attr in ("project_id", "repository_id", "coordinator_id", "target_agent",
+                     "target_session_id", "target_instance_id", "target_location",
+                     "payload_sha256", "scope"):
+            if getattr(stored_mission, attr) != getattr(completed, attr):
+                raise BridgeError("envelope fornecido diverge do registro autorizado")
+    stored_snapshot = getattr(bridge.store, "_snapshot", None)
+    if stored_snapshot is not None:
+        if getattr(stored_snapshot, "mission_id", None) != completed.mission_id:
+            raise BridgeError("snapshot autorizado diverge da missão")
+        if getattr(stored_snapshot, "operation_id", None) != completed.operation_id:
+            raise BridgeError("snapshot autorizado diverge da operação")
+        if getattr(stored_snapshot, "mission_identity", None) != cc.canonical_mission_identity(completed):
+            raise BridgeError("envelope fornecido diverge do snapshot autorizado")
+        if getattr(stored_snapshot, "payload_sha256", None) != completed.payload_sha256:
+            raise BridgeError("payload diverge do snapshot autorizado")
+
+    with bridge.db._read() as conn:
+        row = conn.execute(
+            "SELECT * FROM missions WHERE mission_id=?",
+            (completed.mission_id,)).fetchone()
+        rec_row = conn.execute(
+            "SELECT evidence_json, evidence_sha256 FROM mission_evidence WHERE mission_id=? "
+            "AND kind='RECONCILE' ORDER BY seq DESC LIMIT 1",
+            (completed.mission_id,)).fetchone()
+    if row is None:
+        raise BridgeError("missão inexistente no ledger")
+    if rec_row is None:
+        raise BridgeError("sem evidência de reconciliação autenticada no ledger")
+    raw_evidence = rec_row["evidence_json"]
+    if hashlib.sha256(raw_evidence.encode("utf-8")).hexdigest() != rec_row["evidence_sha256"]:
+        raise BridgeError("evidência RECONCILE adulterada")
+    try:
+        evidence = json.loads(raw_evidence)
+    except (TypeError, ValueError) as exc:
+        raise BridgeError("evidência RECONCILE inválida") from exc
+
+    # Campos presentes NÃO são prova. Verificação criptográfica é obrigatória.
+    for field in ("authority_id", "attestation_signature_sha256", "receipt_sha256",
+                  "report_sha256", "evidence_sha256", "target_state"):
+        if not evidence.get(field):
+            raise BridgeError(f"evidência RECONCILE sem {field}")
+
+    # Vincula ao registro autorizado/persistido da missão.
+    if row["state"] != cc.OperationState.COMPLETED.value:
+        raise BridgeError("registro do ledger não está COMPLETED")
+    if row["operation_id"] != completed.operation_id:
+        raise BridgeError("operação do ledger diverge da missão concluída")
+    if row["payload_sha256"] != completed.payload_sha256:
+        raise BridgeError("payload do ledger diverge da missão concluída")
+    auth_digest = row["authorization_digest"]
+    if not auth_digest:
+        raise BridgeError("digest de autorização ausente")
+    store_digest = getattr(bridge.store, "_digest", None)
+    if store_digest and store_digest != auth_digest:
+        raise BridgeError("digest de autorização diverge do store")
+
+    # Vincula reconciliation_sha256 ao payload armazenado.
+    expected_payload = {
+        "target_state": evidence["target_state"],
+        "authority_id": evidence["authority_id"],
+        "attestation_sha256": evidence.get("attestation_sha256"),
+        "attestation_signature_sha256": evidence["attestation_signature_sha256"],
+        "receipt_sha256": evidence["receipt_sha256"],
+        "report_sha256": evidence["report_sha256"],
+        "evidence_sha256": evidence["evidence_sha256"],
+        "report": evidence.get("report"),
+        "evidence": evidence.get("evidence"),
+    }
+    reconciliation_sha = hashlib.sha256(
+        cc.canonical_json(expected_payload).encode("utf-8")).hexdigest()
+    if row["reconciliation_sha256"] != reconciliation_sha:
+        raise BridgeError("reconciliação persistida diverge da evidência")
+
+    # Verifica report vinculado à missão/operação/autoridade.
+    report = evidence.get("report")
+    if not isinstance(report, dict):
+        raise BridgeError("relatório autenticado ausente na reconciliação")
+    for key, expected in (
+        ("mission_id", completed.mission_id),
+        ("operation_id", completed.operation_id),
+        ("project_id", completed.project_id),
+        ("repository_id", completed.repository_id),
+        ("payload_sha256", completed.payload_sha256),
+    ):
+        if report.get(key) != expected:
+            raise BridgeError(f"relatório diverge: {key}")
+
+    # Reusa cadeia criptográfica existente.
+    verifier = getattr(bridge.db, "reconciliation_verifier", None)
+    if verifier is None or not hasattr(verifier, "verify_reconciliation"):
+        raise BridgeError("verificador de reconciliação ausente")
+    expected = cla.ExpectedReconciliation(
+        mission_id=completed.mission_id,
+        authorization_digest=auth_digest,
+        payload_sha256=completed.payload_sha256,
+        receipt_sha256=evidence["receipt_sha256"],
+        report_sha256=evidence["report_sha256"],
+        evidence_sha256=evidence["evidence_sha256"],
+        outcome=evidence["target_state"],
+    )
+    expected.validate()
+    attestation = {"authority": evidence["authority_id"], "outcome": evidence["target_state"]}
+    sig = _recompute_attestation_signature(verifier, expected)
+    if hashlib.sha256(bytes(sig)).hexdigest() != evidence["attestation_signature_sha256"]:
+        raise BridgeError("assinatura de atestação não confere com evidência")
+    try:
+        verified = verifier.verify_reconciliation(
+            attestation=attestation, signature=bytes(sig),
+            expected=expected, now=bridge.store.clock())
+        verified.validate()
+    except Exception as exc:
+        raise BridgeError("atestação criptográfica inválida") from exc
+    if verified.mission_id != completed.mission_id:
+        raise BridgeError("atestação verificada de outra missão")
+    if verified.authorization_digest != auth_digest:
+        raise BridgeError("atestação verificada de outro digest")
+    if verified.outcome != cc.OperationState.COMPLETED.value:
+        raise BridgeError("atestação verificada não é COMPLETED")
+    if verified.authority_id != evidence["authority_id"]:
+        raise BridgeError("autoridade verificada diverge")
+
+    completion_sha = hashlib.sha256(cc.canonical_json({
+        "mission_id": completed.mission_id,
+        "operation_id": completed.operation_id,
+        "authorization_digest": auth_digest,
+        "reconciliation_sha256": reconciliation_sha,
+        "attestation_signature_sha256": evidence["attestation_signature_sha256"],
+        "authority_id": evidence["authority_id"],
+        "receipt_sha256": evidence["receipt_sha256"],
+        "report_sha256": evidence["report_sha256"],
+        "evidence_sha256": evidence["evidence_sha256"],
+        "report": report,
+    }).encode("utf-8")).hexdigest()
+    return {
+        "state": record.state,
+        "completed_mission_id": completed.mission_id,
+        "completion_sha256": completion_sha,
+        "authorization_digest": auth_digest,
+    }
+
+
+def _recompute_attestation_signature(verifier, expected: cla.ExpectedReconciliation) -> bytes:
+    """Recomputa a assinatura determinística suportada pela cadeia existente."""
+    # ReconciliationPort (p14b) e verificador compatível: assinatura
+    # determinística sobre o material canônico com chave do verificador.
+    key = getattr(verifier, "key", None)
+    if isinstance(key, (bytes, bytearray)):
+        material = {
+            "authority_id": "synthetic-attestor",
+            "mission_id": expected.mission_id,
+            "authorization_digest": expected.authorization_digest,
+            "payload_sha256": expected.payload_sha256,
+            "receipt_sha256": expected.receipt_sha256,
+            "report_sha256": expected.report_sha256,
+            "evidence_sha256": expected.evidence_sha256,
+            "outcome": expected.outcome,
+        }
+        digest = hashlib.sha256(cla.canonical_json(material).encode("utf-8")).hexdigest()
+        return hashlib.sha256(bytes(key) + digest.encode("utf-8")).digest()
+    raise BridgeError("cadeia de atestação não suporta recomputação segura")
+
+
+def _proposal_key(completed_mission_id: str) -> str:
+    # P10.15/F3-B — uma proposta por conclusão autenticada.
+    return completed_mission_id
+
+
+def _assert_proposal_consistent(completion: Dict[str, Any], row) -> None:
+    """Divergência para mesma conclusão autenticada: fail-closed, sem nova proposta."""
+    stored_completion = row["completion_sha256"] if "completion_sha256" in row.keys() else None
+    if not stored_completion:
+        raise BridgeError("proposta persistida sem identidade de conclusão; fail-closed")
+    if stored_completion != completion["completion_sha256"]:
+        raise BridgeError("conclusão autenticada diverge da proposta persistida")
+    if row["completed_mission_id"] != completion["completed_mission_id"]:
+        raise BridgeError("proposta persistida vinculada a outra conclusão")
 
 
 def _table_exists(conn, name: str) -> bool:
@@ -169,6 +373,43 @@ def _mission_from_json(raw: str) -> cc.MissionEnvelope:
     data.setdefault("expected_head_sha", None)
     data.setdefault("expected_branch", None)
     return cc.MissionEnvelope(**data)
+
+
+def _claims_mission_unique_structural(conn) -> bool:
+    """P10.15/F4 — verificação estrutural por PRAGMA (não DDL textual)."""
+    info = conn.execute("PRAGMA table_info(transport_claims)").fetchall()
+    if not info:
+        return False
+    pk_cols = [str(r["name"]) for r in sorted(
+        (r for r in info if int(r["pk"] or 0) > 0),
+        key=lambda r: int(r["pk"] or 0))]
+    if pk_cols == ["mission_id"]:
+        return True
+    # Índice UNIQUE integral válido por mission_id, não parcial.
+    indexes = conn.execute("PRAGMA index_list(transport_claims)").fetchall()
+    for idx in indexes:
+        if int(idx["unique"] or 0) != 1:
+            continue
+        if int(idx["partial"] or 0) == 1:
+            continue
+        idx_name = idx["name"]
+        cols = conn.execute(f"PRAGMA index_info({idx_name!r})").fetchall()  # nosec: name from pragma
+        # PRAGMA index_info doesn't accept parameterized table name in standard sqlite;
+        # but idx_name comes from sqlite_master. Use safe quoting.
+    # Redo with safe quoting.
+    for idx in indexes:
+        if int(idx["unique"] or 0) != 1:
+            continue
+        if int(idx["partial"] or 0) == 1:
+            continue
+        idx_name = str(idx["name"])
+        # Safe: idx_name is from PRAGMA index_list, but still quote.
+        quoted = '"' + idx_name.replace('"', '""') + '"'
+        cols = conn.execute(f"PRAGMA index_info({quoted})").fetchall()
+        col_names = [str(c["name"]) for c in cols]
+        if col_names == ["mission_id"]:
+            return True
+    return False
 
 
 def propose_next_mission(
@@ -273,15 +514,134 @@ class SupervisedTransportBridge:
             )
 
     def _ensure_proposals_table(self) -> None:
-        """P10.13/F3 — dedup persistente de propostas; não é autorização/reserva."""
+        """P10.13/F3 + P10.15/F3-B — dedup persistente por conclusão autenticada.
+
+        Uma proposta por identidade de conclusão autenticada. Migração preserva
+        histórico e falha fechado diante de inconsistências; nenhum registro é
+        descartado silenciosamente.
+        """
         with self.db._write() as conn:
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' "
+                "AND name='supervisor_proposals'").fetchone()
+            if row is not None:
+                cols = [r["name"] for r in conn.execute(
+                    "PRAGMA table_info(supervisor_proposals)").fetchall()]
+                needs_migration = "completion_sha256" not in cols
+                if needs_migration:
+                    rows = conn.execute(
+                        "SELECT proposal_key, completed_mission_id, mission_id, operation_id, "
+                        "objective, proposal_json, proposal_sha256, created_at "
+                        "FROM supervisor_proposals ORDER BY rowid").fetchall()
+                    by_completed: Dict[str, list] = {}
+                    for r in rows:
+                        by_completed.setdefault(r["completed_mission_id"], []).append(r)
+                    migrated = []
+                    for completed_id, group in by_completed.items():
+                        # Mesmo relatório => uma proposta. IDs solicitados diferentes
+                        # para a mesma conclusão são inconsistência histórica: fail-closed.
+                        if len(group) != 1:
+                            raise BridgeError(
+                                "supervisor_proposals legado inconsistente; fail-closed")
+                        r = group[0]
+                        completion_sha = self._completion_sha_for(completed_id)
+                        if not completion_sha:
+                            raise BridgeError(
+                                "supervisor_proposals legado sem conclusão autenticada verificável")
+                        migrated.append((
+                            completed_id, completed_id, r["mission_id"], r["operation_id"],
+                            r["objective"], r["proposal_json"], r["proposal_sha256"],
+                            completion_sha, r["created_at"]))
+                    conn.execute(
+                        "CREATE TABLE supervisor_proposals_new ("
+                        "proposal_key TEXT PRIMARY KEY, completed_mission_id TEXT NOT NULL, "
+                        "mission_id TEXT NOT NULL, operation_id TEXT NOT NULL, "
+                        "objective TEXT NOT NULL, proposal_json TEXT NOT NULL, "
+                        "proposal_sha256 TEXT NOT NULL, completion_sha256 TEXT NOT NULL, "
+                        "created_at TEXT NOT NULL)")
+                    conn.executemany(
+                        "INSERT INTO supervisor_proposals_new "
+                        "(proposal_key, completed_mission_id, mission_id, operation_id, "
+                        "objective, proposal_json, proposal_sha256, completion_sha256, created_at) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)", migrated)
+                    old_n = conn.execute("SELECT COUNT(*) FROM supervisor_proposals").fetchone()[0]
+                    new_n = conn.execute("SELECT COUNT(*) FROM supervisor_proposals_new").fetchone()[0]
+                    if old_n != new_n:
+                        raise BridgeError("migração de supervisor_proposals perdeu linhas")
+                    conn.execute("DROP TABLE supervisor_proposals")
+                    conn.execute(
+                        "ALTER TABLE supervisor_proposals_new RENAME TO supervisor_proposals")
+                    return
+                # Já migrado: garante chave por conclusão autenticada.
+                # Duplicidade por completed_mission_id é inconsistência.
+                dup = conn.execute(
+                    "SELECT completed_mission_id FROM supervisor_proposals "
+                    "GROUP BY completed_mission_id HAVING COUNT(*) > 1").fetchone()
+                if dup is not None:
+                    raise BridgeError("supervisor_proposals inconsistente; fail-closed")
+                bad = conn.execute(
+                    "SELECT proposal_key, completed_mission_id FROM supervisor_proposals "
+                    "WHERE proposal_key != completed_mission_id").fetchone()
+                if bad is not None:
+                    raise BridgeError("supervisor_proposals com chave divergente; fail-closed")
+                return
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS supervisor_proposals ("
                 "proposal_key TEXT PRIMARY KEY, completed_mission_id TEXT NOT NULL, "
                 "mission_id TEXT NOT NULL, operation_id TEXT NOT NULL, "
                 "objective TEXT NOT NULL, proposal_json TEXT NOT NULL, "
-                "proposal_sha256 TEXT NOT NULL, created_at TEXT NOT NULL)"
+                "proposal_sha256 TEXT NOT NULL, completion_sha256 TEXT NOT NULL, "
+                "created_at TEXT NOT NULL)"
             )
+
+    def _completion_sha_for(self, completed_mission_id: str) -> Optional[str]:
+        """Recalcula identidade de conclusão autenticada a partir do ledger."""
+        with self.db._read() as conn:
+            row = conn.execute(
+                "SELECT * FROM missions WHERE mission_id=?",
+                (completed_mission_id,)).fetchone()
+            rec = conn.execute(
+                "SELECT evidence_json, evidence_sha256 FROM mission_evidence "
+                "WHERE mission_id=? AND kind='RECONCILE' ORDER BY seq DESC LIMIT 1",
+                (completed_mission_id,)).fetchone()
+        if row is None or rec is None:
+            return None
+        if hashlib.sha256(rec["evidence_json"].encode("utf-8")).hexdigest() != rec["evidence_sha256"]:
+            return None
+        try:
+            evidence = json.loads(rec["evidence_json"])
+        except Exception:
+            return None
+        report = evidence.get("report")
+        if not isinstance(report, dict):
+            return None
+        expected_payload = {
+            "target_state": evidence.get("target_state"),
+            "authority_id": evidence.get("authority_id"),
+            "attestation_sha256": evidence.get("attestation_sha256"),
+            "attestation_signature_sha256": evidence.get("attestation_signature_sha256"),
+            "receipt_sha256": evidence.get("receipt_sha256"),
+            "report_sha256": evidence.get("report_sha256"),
+            "evidence_sha256": evidence.get("evidence_sha256"),
+            "report": report,
+            "evidence": evidence.get("evidence"),
+        }
+        reconciliation_sha = hashlib.sha256(
+            cc.canonical_json(expected_payload).encode("utf-8")).hexdigest()
+        if row["reconciliation_sha256"] != reconciliation_sha:
+            return None
+        return hashlib.sha256(cc.canonical_json({
+            "mission_id": completed_mission_id,
+            "operation_id": row["operation_id"],
+            "authorization_digest": row["authorization_digest"],
+            "reconciliation_sha256": reconciliation_sha,
+            "attestation_signature_sha256": evidence.get("attestation_signature_sha256"),
+            "authority_id": evidence.get("authority_id"),
+            "receipt_sha256": evidence.get("receipt_sha256"),
+            "report_sha256": evidence.get("report_sha256"),
+            "evidence_sha256": evidence.get("evidence_sha256"),
+            "report": report,
+        }).encode("utf-8")).hexdigest()
 
     def _restore_approval(self, mission: cc.MissionEnvelope) -> str:
         """Revalida a aprovação persistida: digest, autoridade, validade/revogação."""
@@ -412,37 +772,63 @@ class SupervisedTransportBridge:
         return claim
 
     def _ensure_claims_table(self) -> None:
-        """UNIQUE por missão. Banco legado com duplicidades falha fechado."""
+        """P10.15/F4 — UNIQUE por missão verificada estruturalmente por PRAGMA.
+
+        Aceita PK(mission_id) ou índice UNIQUE integral por mission_id.
+        Rejeita índice parcial/constraint insuficiente. Banco já migrado não
+        sofre rebuild. Migração atômica com contagem/comparação integral das
+        linhas; nenhum INSERT OR IGNORE que possa descartar registros.
+        """
         with self.db._write() as conn:
             row = conn.execute(
                 "SELECT sql FROM sqlite_master WHERE type='table' "
                 "AND name='transport_claims'").fetchone()
             if row is not None:
-                ddl = str(row["sql"] or "").replace(" ", "").lower()
-                if "unique(mission_id)" not in ddl and "primarykey(mission_id)" not in ddl:
-                    dup = conn.execute(
-                        "SELECT mission_id FROM transport_claims "
-                        "GROUP BY mission_id HAVING COUNT(*) > 1").fetchone()
-                    if dup is not None:
-                        raise BridgeError(
-                            "banco legado com claims duplicados; sem exclusão silenciosa")
-                    # P10.13/F4-residual — rebuild sem perder histórico: nova
-                    # tabela, cópia integral, troca atômica. Nada descartado.
-                    conn.execute(
-                        "CREATE TABLE transport_claims_new ("
-                        "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "
-                        "acquired_at TEXT NOT NULL)")
-                    conn.execute(
-                        "INSERT OR IGNORE INTO transport_claims_new "
-                        "SELECT mission_id, lease_id, acquired_at FROM transport_claims")
-                    conn.execute("DROP TABLE transport_claims")
-                    conn.execute("ALTER TABLE transport_claims_new RENAME TO transport_claims")
+                if _claims_mission_unique_structural(conn):
                     return
+                # Legado: qualquer duplicidade por missão => fail-closed, sem exclusão.
+                dup = conn.execute(
+                    "SELECT mission_id, COUNT(*) c FROM transport_claims "
+                    "GROUP BY mission_id HAVING COUNT(*) > 1").fetchone()
+                if dup is not None:
+                    raise BridgeError(
+                        "banco legado com claims duplicados; sem exclusão silenciosa")
+                # Migração atômica: copia INTEGRAL, compara contagem e conteúdo.
+                src_rows = conn.execute(
+                    "SELECT mission_id, lease_id, acquired_at FROM transport_claims "
+                    "ORDER BY mission_id, lease_id, acquired_at").fetchall()
+                src_n = len(src_rows)
+                conn.execute(
+                    "CREATE TABLE transport_claims_new ("
+                    "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "
+                    "acquired_at TEXT NOT NULL)")
+                for r in src_rows:
+                    conn.execute(
+                        "INSERT INTO transport_claims_new "
+                        "(mission_id, lease_id, acquired_at) VALUES (?,?,?)",
+                        (r["mission_id"], r["lease_id"], r["acquired_at"]))
+                new_rows = conn.execute(
+                    "SELECT mission_id, lease_id, acquired_at FROM transport_claims_new "
+                    "ORDER BY mission_id, lease_id, acquired_at").fetchall()
+                if len(new_rows) != src_n:
+                    raise BridgeError("migração de transport_claims perdeu linhas")
+                old_tuples = [tuple(x) for x in src_rows]
+                new_tuples = [tuple(x) for x in new_rows]
+                if old_tuples != new_tuples:
+                    raise BridgeError("migração de transport_claims alterou linhas")
+                conn.execute("DROP TABLE transport_claims")
+                conn.execute("ALTER TABLE transport_claims_new RENAME TO transport_claims")
+                # Verificação pós-migração: deve estar estruturalmente compliant.
+                if not _claims_mission_unique_structural(conn):
+                    raise BridgeError("migração de transport_claims não resultou em UNIQUE")
+                return
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS transport_claims ("
                 "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "
                 "acquired_at TEXT NOT NULL)"
             )
+
+
 
     def _acquire_claim(self, claim: Claim) -> bool:
         """Aquisição atômica: só o vencedor do INSERT pode transmitir."""

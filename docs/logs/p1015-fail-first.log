@@ -1,0 +1,76 @@
+======================================================================
+FAIL: test_f3a_envelope_chamador_divergente_rejeitado (p1015ff.P1015Tests.test_f3a_envelope_chamador_divergente_rejeitado)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p1015ff.py", line 106, in test_f3a_envelope_chamador_divergente_rejeitado
+    with self.assertRaises(BridgeError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: BridgeError not raised
+
+======================================================================
+FAIL: test_f3a_evidencia_forgada_campos_arbitrarios_falha_fechado (p1015ff.P1015Tests.test_f3a_evidencia_forgada_campos_arbitrarios_falha_fechado)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p1015ff.py", line 95, in test_f3a_evidencia_forgada_campos_arbitrarios_falha_fechado
+    with self.assertRaises(BridgeError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: BridgeError not raised
+
+======================================================================
+FAIL: test_f3b_concorrencia_ids_diferentes_restart_real (p1015ff.P1015Tests.test_f3b_concorrencia_ids_diferentes_restart_real)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p1015ff.py", line 144, in test_f3b_concorrencia_ids_diferentes_restart_real
+    self.assertEqual(1, self._scalar("SELECT COUNT(*) FROM supervisor_proposals"))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_f3b_mesmo_relatorio_ids_diferentes_uma_proposta (p1015ff.P1015Tests.test_f3b_mesmo_relatorio_ids_diferentes_uma_proposta)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p1015ff.py", line 119, in test_f3b_mesmo_relatorio_ids_diferentes_uma_proposta
+    self.assertEqual(r1["mission_id"], r2["mission_id"])
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 'MISS-A' != 'MISS-B'
+- MISS-A
+?      ^
++ MISS-B
+?      ^
+
+
+======================================================================
+FAIL: test_f3b_migracao_legada_inconsistente_falha_fechado (p1015ff.P1015Tests.test_f3b_migracao_legada_inconsistente_falha_fechado)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p1015ff.py", line 196, in test_f3b_migracao_legada_inconsistente_falha_fechado
+    with self.assertRaises(BridgeError):
+         ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^
+AssertionError: BridgeError not raised
+
+======================================================================
+FAIL: test_f4_indice_unique_integral_valido (p1015ff.P1015Tests.test_f4_indice_unique_integral_valido)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p1015ff.py", line 223, in test_f4_indice_unique_integral_valido
+    self.assertIsNotNone(idx)
+    ~~~~~~~~~~~~~~~~~~~~^^^^^
+AssertionError: unexpectedly None
+
+======================================================================
+FAIL: test_f4_pk_mission_id_valido_sem_rebuild (p1015ff.P1015Tests.test_f4_pk_mission_id_valido_sem_rebuild)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p1015ff.py", line 211, in test_f4_pk_mission_id_valido_sem_rebuild
+    self.assertEqual(before, after)
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^
+AssertionError: 'CREATE TABLE transport_claims (mission_id TEXT PRIMARY[52 chars]ULL)' != 'CREATE TABLE "transport_claims" (mission_id TEXT PRIMA[54 chars]ULL)'
+- CREATE TABLE transport_claims (mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, acquired_at TEXT NOT NULL)
++ CREATE TABLE "transport_claims" (mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, acquired_at TEXT NOT NULL)
+?              +                +
+
+
+----------------------------------------------------------------------
+Ran 10 tests in 1.134s
+
+FAILED (failures=7)

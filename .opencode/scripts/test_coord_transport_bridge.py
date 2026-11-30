@@ -161,6 +161,7 @@ class TransportBridgeTests(unittest.TestCase):
             tampered.restore(self.mission)
 
     def test_leases_distintos_nao_permitem_duas_transmissoes(self):
+        """P10.15/F6.3 — leases distintos: nenhuma transmissão indevida/duplicada."""
         bridge2 = SupervisedTransportBridge(self._store(), self.transport)
         bridge2.approve(self.mission, envelope=self.store._envelope,
                         signature=self.store._signature)
@@ -169,24 +170,34 @@ class TransportBridgeTests(unittest.TestCase):
         claim2 = replace(claim1, lease_id="lease-diferente",
                          request=replace(claim1.request, request_id="req-diferente"))
         bridge2._claims[self.mission.mission_id] = claim2
-        # A propriedade testada é a titularidade atômica do claim: exatamente
-        # um dos dois bridges pode adquirir. A subsequente transmissão é feita
-        # somente pelo vencedor, em determinismo (sem disputa de inbox).
         with ThreadPoolExecutor(max_workers=2) as pool:
             winners = list(pool.map(
                 lambda b: self._try_acquire(b, claim1 if b is self.bridge else claim2),
                 (self.bridge, bridge2)))
         self.assertEqual(1, sum(winners))
         winner = self.bridge if winners[0] else bridge2
-        # O titular do claim adquirido (lease coerente com a reserva persistida)
-        # transmite; um lease divergente (bridge2) é bloqueado pelo ledger
-        # (fail-closed). Nunca duas transmissões, independentemente de quem
-        # vencer a disputa atômica de claim.
-        try:
+        if winner is self.bridge:
+            # Lease válido e titular: transmite exatamente uma vez.
             winner.transmit(self.mission.mission_id)
-        except BridgeError:
-            pass
+            self.assertEqual(1, len(self.transport.transmit_calls))
+        else:
+            # Lease distinto do persistido: zero transmissão, erro específico.
+            with self.assertRaisesRegex(BridgeError, "reserva/lease divergente|sem reenvio"):
+                winner.transmit(self.mission.mission_id)
+            self.assertEqual(0, len(self.transport.transmit_calls))
+        # Em qualquer caso, nunca transmissão indevida/duplicada.
         self.assertLessEqual(len(self.transport.transmit_calls), 1)
+
+    def test_lease_invalido_zero_transmissoes_erro_especifico(self):
+        """P10.15/F6.2 — lease inválido: 0 transmissões e erro específico."""
+        self.bridge.claim(self.mission, target_observation=self._observation())
+        claim = self.bridge._claims[self.mission.mission_id]
+        bad = replace(claim, lease_id="lease-invalido",
+                      request=replace(claim.request, request_id="req-invalida"))
+        self.bridge._claims[self.mission.mission_id] = bad
+        with self.assertRaisesRegex(BridgeError, "reserva/lease divergente|sem reenvio"):
+            self.bridge.transmit(self.mission.mission_id)
+        self.assertEqual(0, len(self.transport.transmit_calls))
 
     def _try_acquire(self, bridge, claim):
         try:
