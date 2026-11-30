@@ -8,6 +8,7 @@ dependências e suficiente para reserva atômica e histórico auditável.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -1945,6 +1946,12 @@ class Ledger:
                 "attestation_sha256": attestation_sha,
                 "attestation_signature_sha256": hashlib.sha256(
                     bytes(attestation_signature)).hexdigest(),
+                # P10.17/F3-A: assinatura original persistida para verificação
+                # assimétrica sem segredo do assinante. Evidência legada sem
+                # este campo falha fechado.
+                "attestation_signature_b64": base64.b64encode(
+                    bytes(attestation_signature)).decode("ascii"),
+                "attestation": dict(attestation),
                 "receipt_sha256": receipt_sha,
                 "report_sha256": report_sha,
                 "evidence_sha256": evidence_sha,

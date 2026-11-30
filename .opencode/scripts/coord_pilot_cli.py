@@ -36,7 +36,7 @@ SESSION_ID = "ses_defc05853ffeej4fPXrp7frx4x"
 SESSION_REGISTRY_FILE = "experimental-session.json"
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)  # permitido exclusivamente em fixtures
 COMMANDS = ("preflight", "prepare", "execute", "reconcile", "closeout", "dry-run",
-            "session-register", "rebind-check", "permission-probe-plan")
+            "session-register", "rebind-check", "permission-probe-plan", "propose-next")
 
 # Matriz fechada da futura avaliação de permissões (Agente E). Nenhum recurso é executado.
 PROBE_TEMP_RESOURCE = "/tmp/opencode/permission-probe-readonly"
@@ -971,7 +971,9 @@ def _parse(argv: list[str]) -> tuple[str, dict[str, Any]]:
                                "policy_evidence": None, "permission_policy": None,
                                "instance_id": None, "agent_id": None,
                                "authorization_reference": None,
-                               "target": None, "reason": None}
+                               "target": None, "reason": None,
+                               "next_mission_id": None, "next_operation_id": None,
+                               "objective": None, "mission_id": None}
     command = None
     index = 0
     while index < len(argv):
@@ -979,7 +981,9 @@ def _parse(argv: list[str]) -> tuple[str, dict[str, Any]]:
         if arg in {"--store-dir", "--endpoint", "--approval", "--session", "--auth-env",
                    "--instance-id", "--agent-id", "--authorization-reference", "--evidence",
                    "--catalog", "--consumer-evidence", "--policy-evidence",
-                   "--permission-policy", "--target", "--reason"}:
+                   "--permission-policy", "--target", "--reason",
+                   "--next-mission-id", "--next-operation-id", "--objective",
+                   "--mission-id"}:
             index += 1
             if index >= len(argv):
                 raise ValueError(f"{arg} sem valor")
@@ -1125,6 +1129,39 @@ def _prepare_real(observed: dict[str, Any], *, session: Optional[dict[str, Any]]
     return result
 
 
+def propose_next(store, mission, *, mission_id: str, operation_id: str,
+                 objective: str, now=None) -> dict[str, Any]:
+    """P10.13/F3 — ponto de entrada real do supervisor (executável).
+
+    Conecta efetivamente ao `supervisor_propose_next()`; o estado COMPLETED e
+    a autenticação vêm do ledger persistido, nunca de argumento. Transporte
+    real permanece desabilitado (`DisabledRealTransport`); nenhuma autorização,
+    reserva ou transmissão implícita. Deduplicação persistente interna.
+    """
+    from coord_transport_bridge import SupervisedTransportBridge, supervisor_propose_next
+    bridge = SupervisedTransportBridge(store, cc.DisabledRealTransport())
+    proposal = supervisor_propose_next(
+        bridge, mission, mission_id=mission_id, operation_id=operation_id,
+        objective=objective, now=now)
+    return {
+        "command": "propose-next",
+        "mode": "fixture",
+        "source": "ledger",
+        "real_transport": False,
+        "proposed": True,
+        "authorization_granted": False,
+        "implicit_authorization": False,
+        "reservation_created": False,
+        "transmission": False,
+        "real_post": False,
+        "completed_mission_id": mission.mission_id,
+        "mission_id": proposal.mission_id,
+        "operation_id": proposal.operation_id,
+        "authorization_reference": proposal.authorization_reference,
+        "state": cc.OperationState.PROPOSED.value,
+    }
+
+
 def run(argv: list[str]) -> dict[str, Any]:
     """Executa uma operação de controle; nunca faz POST real."""
     command, options = _parse(argv)
@@ -1141,6 +1178,17 @@ def run(argv: list[str]) -> dict[str, Any]:
                 "service_contacted": False, "recipient_authorized": False,
                 "status_kind": "registry_invalid", "blocked": True,
                 "blockers": [f"cadastro inválido: {e}"], "real_calls": 0}
+
+    if command == "propose-next":
+        # P10.13/F3 — fluxo executável do supervisor -> supervisor_propose_next().
+        ctx = _fixture_context(store_dir=options["store_dir"])
+        completed = ctx["mission"]
+        next_mission_id = options.get("next_mission_id") or (completed.mission_id + "-NEXT")
+        next_operation_id = options.get("next_operation_id") or (completed.operation_id + "-NEXT")
+        objective = options.get("objective") or "missão subsequente PROPOSED"
+        return propose_next(
+            ctx["store"], completed, mission_id=next_mission_id,
+            operation_id=next_operation_id, objective=objective)
 
     if command == "session-register":
         try:
