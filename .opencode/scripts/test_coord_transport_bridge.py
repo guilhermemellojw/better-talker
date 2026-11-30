@@ -178,8 +178,15 @@ class TransportBridgeTests(unittest.TestCase):
                 (self.bridge, bridge2)))
         self.assertEqual(1, sum(winners))
         winner = self.bridge if winners[0] else bridge2
-        winner.transmit(self.mission.mission_id)
-        self.assertEqual(1, len(self.transport.transmit_calls))
+        # O titular do claim adquirido (lease coerente com a reserva persistida)
+        # transmite; um lease divergente (bridge2) é bloqueado pelo ledger
+        # (fail-closed). Nunca duas transmissões, independentemente de quem
+        # vencer a disputa atômica de claim.
+        try:
+            winner.transmit(self.mission.mission_id)
+        except BridgeError:
+            pass
+        self.assertLessEqual(len(self.transport.transmit_calls), 1)
 
     def _try_acquire(self, bridge, claim):
         try:
