@@ -7,6 +7,8 @@ do #77; a identidade do destinatário é uma observação fornecida pelo chamado
 """
 from __future__ import annotations
 
+import hashlib
+import re
 from dataclasses import dataclass
 from typing import Any, Mapping
 
@@ -17,6 +19,9 @@ import coord_communication as cc
 
 class ApprovalError(cc.ContractError):
     """Aprovação ausente, divergente ou não verificável."""
+
+
+_DIGEST = re.compile(r"^[0-9a-f]{64}$")
 
 
 @dataclass(frozen=True)
@@ -54,30 +59,67 @@ class IndependentReceipt:
                 self.payload_sha256 == receipt.evidence.get("payload_sha256"))
 
 
+REPORT_SIGNATURE_DOMAIN = b"BT-COORD-TRANSPORT-REPORT-V1\n"
+
+
+def report_signing_material(
+    report: cc.MissionReport, *, receipt_sha256: str, lease_id: str,
+) -> bytes:
+    """Material canônico assinado; vincula relatório, receipt e lease."""
+    return REPORT_SIGNATURE_DOMAIN + cc.canonical_json({
+        "schema": report.schema_version,
+        "project_id": report.project_id,
+        "mission_id": report.mission_id,
+        "operation_id": report.operation_id,
+        "agent_id": report.agent_id,
+        "session_id": report.session_id,
+        "message_id": report.message_id,
+        "status": report.status,
+        "receipt_sha256": receipt_sha256,
+        "lease_id": lease_id,
+        "report_sha256": hashlib.sha256(
+            cc.canonical_json(report.to_dict()).encode("utf-8")).hexdigest(),
+    }).encode("utf-8")
+
+
 @dataclass(frozen=True)
 class AuthenticatedReport:
-    """Relatório autenticado por assinatura e vinculado ao receipt/lease."""
+    """Relatório com assinatura verificável e vínculo a receipt/lease."""
 
     report: cc.MissionReport
     signature: bytes
     receipt_sha256: str
     lease_id: str
 
-    def validate(self, *, operation_id: str, mission_id: str,
-                 agent_id: str, session_id: str) -> None:
+    def validate(
+        self, *, operation_id: str, mission_id: str, agent_id: str, session_id: str,
+        allowlist: cas.ApproverAllowlist, approver_id: str,
+        approver_key_fingerprint: str, now,
+    ) -> None:
         if self.report.operation_id != operation_id:
             raise ApprovalError("relatório de outra operação")
         if self.report.mission_id != mission_id:
             raise ApprovalError("relatório de outra missão")
         if self.report.agent_id != agent_id or self.report.session_id != session_id:
             raise ApprovalError("relatório de outro destinatário")
-        # `message_id` do relatório identifica a mensagem do próprio relatório;
-        # a ligação ao envio é feita por missão/operação/destinatário e pelo
-        # ledger (receipt/lease), não por um campo inexistente no contrato v1.
         if not self.report.message_id:
             raise ApprovalError("relatório sem identificador")
-        if not self.signature:
-            raise ApprovalError("relatório sem autenticação")
+        if not _DIGEST.fullmatch(self.receipt_sha256):
+            raise ApprovalError("receipt_sha256 inválido")
+        if not self.lease_id:
+            raise ApprovalError("lease_id ausente")
+        approver = allowlist.find(approver_id, approver_key_fingerprint)
+        if approver is None or not approver.active_at(now):
+            raise ApprovalError("aprovador do relatório ausente/inativo")
+        ok, reason = cas.verify_openssh_signature(
+            data=report_signing_material(
+                self.report, receipt_sha256=self.receipt_sha256,
+                lease_id=self.lease_id),
+            signature=self.signature, approver=approver,
+            namespace="bt-coord-transport-report-v1",
+        )
+        if not ok:
+            raise ApprovalError(f"assinatura do relatório inválida: {reason}")
 
 
 def cas_target(target: cc.TargetIdentity) -> ca.Recipient:
