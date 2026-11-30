@@ -44,6 +44,10 @@ object Routes {
     fun onboarding(replay: Boolean = false) = "onboarding?replay=$replay"
     fun library(linkNote: String? = null) =
         "library?linkNote=${linkNote.orEmpty()}"
+
+    /** P17/P16-D2: conversa da nota vinculada ou assistente global. */
+    fun libraryChatDestination(linkNote: String?): String =
+        linkNote?.takeIf { it.isNotBlank() }?.let { chat(it) } ?: ASSISTANT
 }
 
 /** Aba da barra global. Puro/testável. */

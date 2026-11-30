@@ -1206,6 +1206,15 @@ private fun AppNav(
                 onBack = { nav.popBackStack() },
                 linkNoteId = linkNote,
                 onOpenModel = { nav.navigate(Routes.MODEL) },
+                onOpenChat = {
+                    val destination = Routes.libraryChatDestination(linkNote)
+                    if (destination == Routes.ASSISTANT) {
+                        assistantChatRequest++
+                        goAssistant()
+                    } else {
+                        nav.navigate(destination) { launchSingleTop = true }
+                    }
+                },
                 showBack = linkNote != null,
             )
         }
