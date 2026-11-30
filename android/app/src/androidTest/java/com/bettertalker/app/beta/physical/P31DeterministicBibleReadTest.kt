@@ -3,6 +3,7 @@ package com.bettertalker.app.beta.physical
 import android.content.Context
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.bettertalker.app.data.bible.canonicalBibleRefs
 import com.bettertalker.app.data.db.AttachmentEntity
 import com.bettertalker.app.data.db.PassageEntity
 import com.bettertalker.app.data.llm.LlmProvider
@@ -60,6 +61,8 @@ class P31DeterministicBibleReadTest {
         CopilotViewModel(ctx, fixture.db, PhysicalRoomFixture.NOTE_ID, null, fake)
 
     private suspend fun seedTnm() {
+        // O índice TNM é endereçado pela chave canônica do catálogo NWT.
+        assertTrue(canonicalBibleRefs("Leia João 17:17").contains("Jo 17:17"))
         fixture.db.attachmentDao().upsert(
             AttachmentEntity(
                 id = "p31-nwt", noteId = null, fileName = "nwt.epub", kind = "epub",
@@ -74,7 +77,7 @@ class P31DeterministicBibleReadTest {
                     id = "p31-jo1717", attachmentId = "p31-nwt",
                     text = PhysicalRoomFixture.JO17,
                     normalized = "joao 17 17 santifica os por meio da verdade",
-                    ref = "João 17:17", ord = 1,
+                    ref = "Jo 17:17", ord = 1,
                 ),
             ),
         )

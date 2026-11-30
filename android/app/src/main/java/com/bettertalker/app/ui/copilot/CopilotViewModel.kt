@@ -5775,6 +5775,10 @@ class CopilotViewModel(
             // fechada. Explicações/aplicações não casam com isDirectBibleRead
             // e seguem o roteamento pedagógico/LLM homologado.
             if (isDirectBibleRead(text)) {
+                android.util.Log.i(
+                    "BibleReadLocal",
+                    "route=DETERMINISTIC direct=1 guideSections=${_guideSections.value.size}",
+                )
                 answerAsk(text, finalResponse = true)
                 return@launch
             }
@@ -9276,6 +9280,10 @@ class CopilotViewModel(
         val bibleLines = retrieveBibleForAsk(topic, textsByReference)
         val bibleBlock = retrievedBibleBlock(bibleLines)
         val readSatisfied = directRead && bibleBlock.isNotBlank()
+        android.util.Log.i(
+            "BibleReadLocal",
+            "resolve refs=${bibleLines.size} direct=$directRead satisfied=$readSatisfied",
+        )
         val hits = repo.askScoped(topic, noteId, 6,
             extraIds = scope.keys.toList(), extraLabels = scope)
         val plan = if (hits.isEmpty()) {
