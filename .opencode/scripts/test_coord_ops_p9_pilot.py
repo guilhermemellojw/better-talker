@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -576,6 +577,66 @@ class P9PilotTest(unittest.TestCase):
         self.assertEqual("mount_group", failure_evidence["stage"])
         self.assertNotIn("/tmp/private-run",
                          failure_evidence["stderr_sanitized"])
+
+    def test_probe_path_arguments_cover_productive_parser_and_roles(self):
+        with tempfile.TemporaryDirectory() as root:
+            readable = os.path.join(root, "readable.txt")
+            spaced = os.path.join(root, "space name.txt")
+            missing = os.path.join(root, "missing file.txt")
+            for path in (readable, spaced):
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write("ok")
+            cases = [
+                [],
+                [readable],
+                [readable, spaced, missing],
+            ]
+            wrapper_path = os.path.join(HERE, "coord_ops_p9_wrapper.py")
+            for role, (uid, gid) in p9w.ROLES.items():
+                for case_paths in cases:
+                    for identity_files in (
+                            None,
+                            (os.path.join(root, "passwd"),
+                             os.path.join(root, "group"))):
+                        probe = p9w.Probe(
+                            uid, gid, case_paths,
+                            wrapper_path=wrapper_path,
+                            run_id="p926", runtime_dir=HERE,
+                            identity_files=identity_files)
+                        if identity_files is None:
+                            command = probe.command
+                        else:
+                            inner = probe.command[-1]
+                            self.assertIn("unshare", probe.command[0])
+                            command = shlex.split(inner.rsplit("\nexec ", 1)[1])
+                        idx = command.index(wrapper_path)
+                        probe_args = command[idx + 1:]
+                        parsed = p9w._parser().parse_args(probe_args)
+                        self.assertEqual("identity-probe", parsed.role)
+                        self.assertEqual(case_paths, parsed.path)
+                        expected_pairs = []
+                        for case_path in case_paths:
+                            expected_pairs.extend(["--path", case_path])
+                        self.assertEqual(
+                            expected_pairs,
+                            probe_args[probe_args.index("--path"):]
+                            if case_paths else [])
+                        result = subprocess.run(
+                            [sys.executable, wrapper_path, *probe_args],
+                            capture_output=True, text=True, check=True)
+                        observed = json.loads(result.stdout)
+                        for case_path in case_paths:
+                            expected = ("readable"
+                                        if os.path.exists(case_path)
+                                        else "FileNotFoundError")
+                            self.assertEqual(expected,
+                                             observed["paths"][case_path])
+
+        with self.assertRaises(SystemExit):
+            p9w._parser().parse_args([
+                "--role", "identity-probe",
+                "--path", "/tmp/a", "/tmp/b with space",
+            ])
 
     def test_runtime_bundle_includes_new_p9_modules(self):
         import coord_trust_crossuid_harness as harness_module

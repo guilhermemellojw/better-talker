@@ -294,10 +294,13 @@ class Probe:
         self.gid = gid
         self.runtime_dir = runtime_dir or ""
         self.last_stderr = ""
+        path_args: list[str] = []
+        for path in paths:
+            path_args.extend(["--path", path])
         command = _setpriv_prefix(uid, gid) + [
             sys.executable, os.path.abspath(wrapper_path or __file__),
             "--role", "identity-probe",
-            "--path", *paths,
+            *path_args,
         ]
         # UIDs/GIDs efêmeros não têm entrada no NSS do runner. A probes
         # precisam do mesmo /etc/passwd e /etc/group sintéticos usados pelo
@@ -312,7 +315,7 @@ class Probe:
                 "p9-identity-probe",
                 sys.executable, os.path.abspath(wrapper_path or __file__),
                 "--role", "identity-probe",
-                "--path", *paths,
+                *path_args,
             ]
             inner = "\n".join((
                 "set -eu",
