@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Optional
 
 import coord_communication as cc
+import coord_ledger as ledger
 import coord_p14_adapter as p14a
 import coord_p14b as p14b
 import coord_pilot as pilot
@@ -295,10 +296,13 @@ class SupervisedTransportBridge:
             )
         if record is None or record.state != cc.OperationState.DISPATCHING.value:
             raise BridgeError("estado não despachável; sem reenvio")
-        self.db.assert_dispatchable(
-            mission_id, authorization_digest=claim.authorization_digest,
-            lease_id=claim.lease_id, actor=self.actor,
-        )
+        try:
+            self.db.assert_dispatchable(
+                mission_id, authorization_digest=claim.authorization_digest,
+                lease_id=claim.lease_id, actor=self.actor,
+            )
+        except ledger.DispatchBlocked as exc:
+            raise BridgeError(f"reserva/lease divergente; sem reenvio: {exc}") from exc
         self._transmitted.add(mission_id)
         try:
             receipt = self.transport.transmit(claim.request)
