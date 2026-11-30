@@ -16,6 +16,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
+from unittest.mock import patch
 
 import coord_authority_signed as cas
 import coord_communication as cc
@@ -462,6 +463,16 @@ class P9PilotTest(unittest.TestCase):
             "network": {"observed": True, "status": "OBSERVED"},
             "traffic": {"audit_available": True, "http_events": 0,
                         "imports": []},
+            "probes": {
+                "executor": {
+                    "status": "OBSERVED", "identity_status": "OBSERVED",
+                    "uid_effective": p9w.EXECUTOR_UID,
+                },
+                "signer": {
+                    "status": "OBSERVED", "identity_status": "OBSERVED",
+                    "uid_effective": p9w.SIGNER_UID,
+                },
+            },
             "signer_uid": 65528, "executor_uid": 65534,
         })
         for name in ("real_transport", "http_posts", "signer_separate",
@@ -473,6 +484,98 @@ class P9PilotTest(unittest.TestCase):
         self.assertEqual("FAIL", unavailable["real_transport"]["status"])
         self.assertEqual("UNAVAILABLE",
                          unavailable["network_blocked"]["status"])
+        self.assertEqual("UNAVAILABLE",
+                         unavailable["signer_separate"]["status"])
+        mismatch = p9w.P9Wrapper._properties({
+            "probes": {
+                "executor": {
+                    "status": "OBSERVED", "identity_status": "FAIL",
+                    "uid_effective": 0,
+                },
+                "signer": {
+                    "status": "OBSERVED", "identity_status": "OBSERVED",
+                    "uid_effective": p9w.SIGNER_UID,
+                },
+            },
+        })
+        self.assertEqual("FAIL", mismatch["signer_separate"]["status"])
+        self.assertEqual("FAIL", mismatch["private_key_accessed"]["status"])
+        self.assertEqual(
+            "mount_passwd",
+            p9w._probe_stage(
+                "P9_PROBE_STAGE=mount_passwd\nmount: denied\n",
+                default="unshare_mount_namespace"))
+        self.assertEqual(
+            "unshare_mount_namespace",
+            p9w._probe_stage(
+                "unshare: Operation not permitted\n",
+                default="unshare_mount_namespace"))
+        sanitized = p9w._sanitize_probe_stderr(
+            "mount: /tmp/private-run/etc: permission denied\n"
+            "-----BEGIN OPENSSH PRIVATE KEY-----secret"
+            "-----END OPENSSH PRIVATE KEY-----\n",
+            ("/tmp/private-run",))
+        self.assertNotIn("/tmp/private-run", sanitized)
+        self.assertNotIn("secret", sanitized)
+        self.assertIn("<redacted-private-key>", sanitized)
+        probe = p9w.Probe(
+            p9w.EXECUTOR_UID, p9w.SERVICE_GID,
+            ["/tmp/p9-state"], wrapper_path="/tmp/p9-wrapper.py",
+            runtime_dir="/tmp/p9-runtime",
+            identity_files=("/tmp/p9-passwd", "/tmp/p9-group"))
+        probe_inner = probe.command[-1]
+        for stage in (
+                "P9_PROBE_STAGE=mount_passwd",
+                "P9_PROBE_STAGE=mount_group",
+                "P9_PROBE_STAGE=uid_transition",
+                "P9_PROBE_STAGE=identity_probe_execution"):
+            self.assertIn(stage, probe_inner)
+        self.assertLess(probe_inner.index("mount_passwd"),
+                        probe_inner.index("mount_group"))
+        self.assertLess(probe_inner.index("mount_group"),
+                        probe_inner.index("uid_transition"))
+        self.assertLess(probe_inner.index("uid_transition"),
+                        probe_inner.index("identity_probe_execution"))
+        probe_shell = subprocess.run(
+            ["/bin/sh", "-n", "-c", probe_inner],
+            capture_output=True, text=True, check=False)
+        self.assertEqual(0, probe_shell.returncode, probe_shell.stderr)
+        probe_result = subprocess.CompletedProcess(
+            probe.command, 0,
+            json.dumps({
+                "uid": p9w.EXECUTOR_UID,
+                "uid_effective": p9w.EXECUTOR_UID,
+                "gid": p9w.SERVICE_GID,
+                "gid_effective": p9w.SERVICE_GID,
+                "no_new_privs": "1",
+                "cap_eff": "0000000000000000",
+            }),
+            ("P9_PROBE_STAGE=mount_passwd\n"
+             "P9_PROBE_STAGE=mount_group\n"
+             "P9_PROBE_STAGE=uid_transition\n"
+             "P9_PROBE_STAGE=identity_probe_execution\n"))
+        with patch.object(p9w.subprocess, "run", return_value=probe_result):
+            observed_probe = probe.run()
+        self.assertEqual("OBSERVED", observed_probe["status"])
+        self.assertEqual("OBSERVED", observed_probe["identity_status"])
+        self.assertEqual(p9w.EXECUTOR_UID,
+                         observed_probe["uid_effective"])
+        self.assertEqual(0, observed_probe["returncode"])
+        self.assertEqual("completed", observed_probe["stage"])
+        self.assertIn("P9_PROBE_STAGE=uid_transition",
+                      observed_probe["stderr_sanitized"])
+        probe_failure = p9w.ProbeFailure(
+            reason="probe_process_failed", stage="mount_group",
+            returncode=1,
+            stderr=("P9_PROBE_STAGE=mount_group\n"
+                    "mount: /tmp/private-run/group: permission denied\n"),
+            redactions=("/tmp/private-run",))
+        failure_evidence = probe_failure.evidence()
+        self.assertEqual("UNAVAILABLE", failure_evidence["status"])
+        self.assertEqual(1, failure_evidence["returncode"])
+        self.assertEqual("mount_group", failure_evidence["stage"])
+        self.assertNotIn("/tmp/private-run",
+                         failure_evidence["stderr_sanitized"])
 
     def test_runtime_bundle_includes_new_p9_modules(self):
         import coord_trust_crossuid_harness as harness_module

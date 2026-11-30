@@ -3,6 +3,11 @@
 **Estado:** correção focal de F1–F4 do parecer B/P9.10
 (`issuecomment-7262912232`). **Nenhum dispatch, merge, reescrita de branch
 compartilhada, sudo no notebook, POST real, deploy, credencial real ou LLM pago.**
+**Atualização P9.23 (2026-11-30):** a enumeração global de `/proc` descrita
+abaixo é histórica e foi substituída no delta P9.23 pela fronteira cgroup v2
+dedicada e pelo preflight das probes. A autorização P9.21 foi consumida; este
+branch não tem autorização para `workflow_dispatch`. Não usar o exemplo de
+dispatch da §2 sem novo parecer/autorizações vinculadas a um novo SHA.
 PR #88 permanece em `3dd5151a6c729521110a3866338d89a6ca290ba8`; código P9.6
 `aead250c…` inalterado. 754 testes e certificação 106/106 não repetidos.
 
@@ -14,7 +19,7 @@ sequência de integração decidida por C e **não bloqueia** a execução
 `4f3f1931694b8c2bd8833c2dee31f5c40aac0ddd` para registro do workflow na main;
 #105 permanece como candidato executável. Nenhum dos dois foi alterado.
 
-## 1. F1 — evidências confiáveis (tri-state, sem falso zero)
+## 1. F1 — evidências confiáveis (tri-state, sem falso zero; versão histórica)
 
 A pós-verificação roda dentro do job, `if: always()`, depois da limpeza, sob
 `sudo -n python3`. A leitura de paths agora usa **`os.lstat`**:
@@ -117,12 +122,21 @@ require(v.get("work_root_matches_run_id") is True, "work_root_matches_run_id")
 require(v.get("h13") == "BLOCKED", "h13")
 # P9.19: identidade persistente precisa ser observada e válida no runner.
 require(v.get("identity_observed") is True, "identity_observed")
+boundary = v.get("boundary")
+require(isinstance(boundary, dict)
+        and boundary.get("backend") == "cgroup-v2"
+        and boundary.get("status") == "OBSERVED",
+        "dedicated_cgroup_boundary")
 
 surv = v.get("survivor_pids")
 require(isinstance(surv, list) and all(type(p) is int for p in surv)
         and not surv, "survivor_pids")
 scan = v.get("process_scan")
-require(isinstance(scan, dict) and scan.get("status") == "OBSERVED",
+require(isinstance(scan, dict)
+        and scan.get("backend") == "cgroup-v2"
+        and scan.get("status") == "OBSERVED"
+        and scan.get("finding") == "ABSENCE_PROVEN"
+        and scan.get("insufficient_evidence") == [],
         "process_scan")
 
 # F2: os três paths_removed devem ser True; false/null/ausente => FAIL.
@@ -145,7 +159,9 @@ PY
 ```
 
 Regras: **PASS** exige `result=PASS`, `overall=PASS`, `exit=0`, estrutura
-válida, `process_scan=OBSERVED`, `survivor_pids=[]`, os três `paths_removed=true`,
+válida, `boundary.backend=cgroup-v2/status=OBSERVED`,
+`process_scan=OBSERVED/finding=ABSENCE_PROVEN`,
+`insufficient_evidence=[]`, `survivor_pids=[]`, os três `paths_removed=true`,
 `work_root_matches_run_id=true`, `run_id` igual ao esperado e as duas aprovações
 com o SHA exato. **BLOCKED** é o esperado na 1ª janela (`result=overall=BLOCKED`,
 `exit=2`, H13 `BLOCKED`). **FAIL** se qualquer campo estiver ausente, `null`,

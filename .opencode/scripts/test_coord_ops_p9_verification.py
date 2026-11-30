@@ -1,241 +1,332 @@
 #!/usr/bin/env python3
-"""COORD-OPS/P9.19 — teste da sequência operacional completa de F4.
+"""Offline tests for the dedicated P9 runner cgroup boundary.
 
-Não é certificação de runner real: reproduz, com /proc e arquivos falsos, a
-ordem exata do job (sanitizar → publicar → limpar $OUT → pós-verificar →
-classificar), executando o código real extraído do workflow e do handoff.
+These tests exercise the observation/classification code with a fake cgroup
+filesystem. They do not provision a real cgroup or certify a GitHub runner.
 """
 from __future__ import annotations
 
-import builtins
-import contextlib
-import io
 import json
 import os
 import re
-import shutil
+import subprocess
 import sys
 import tempfile
-import types
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-REPO = os.path.dirname(os.path.dirname(HERE))
-WORKFLOW = os.path.join(REPO, ".github", "workflows", "coord-ops-p9.yml")
-HANDOFF = os.path.join(REPO, "docs", "operations",
-                       "coord-ops-p9-p99-final-preflight.md")
+import coord_ops_p9_runner_boundary as runner_boundary
+from coord_ops_p9_runner_boundary import (
+    BoundaryError,
+    IDENTITY_SCHEMA,
+    RunnerBoundary,
+    boundary_name,
+    classify_membership,
+    has_cgroup2_mount,
+)
+
 RUN_ID = "777-1"
-MARK = b"COORD_P9_RUN_ID=777-1\x00"
-VERIFIER = 9000
-SUDO_PARENT = 8999
-STEP_SHELL = 8998
 
 
-def _sources() -> tuple[str, str]:
-    with open(WORKFLOW, encoding="utf-8") as handle:
-        workflow = yaml.safe_load(handle)
-    step = next(s for s in workflow["jobs"]["p9-disposable"]["steps"]
-                if "Pós-verificação" in s.get("name", ""))
-    verify = re.search(r"<<'PY'\n(.*?)\nPY", step["run"], re.S).group(1)
-    with open(HANDOFF, encoding="utf-8") as handle:
-        handoff = handle.read()
-    classify = next(s for s in re.findall(r"<<'PY'\n(.*?)\nPY", handoff, re.S)
-                    if "paths_removed" in s)
-    return verify, classify
-
-
-def stat(pid: int, ppid: int = 0, pgrp: int = 0, session: int = 0,
-         comm: bytes = b"x") -> bytes:
-    return f"{pid} ({comm.decode()}) S {ppid} {pgrp} {session}".encode()
-
-
-class SequenceTest(unittest.TestCase):
+class BoundaryTest(unittest.TestCase):
     def setUp(self) -> None:
-        self.verify_src, self.classify_src = _sources()
-        self.tmp = tempfile.TemporaryDirectory(prefix="p9-seq-")
-        self.root = self.tmp.name
-        self.out = os.path.join(self.root, "out")
-        self.runner_temp = os.path.join(self.root, "runner-temp")
-        self.work_root = "/tmp/coord-trust-p9-" + RUN_ID
-        for path in (self.out, self.runner_temp, self.work_root):
-            os.makedirs(path, exist_ok=True)
-        self.identity_path = os.path.join(
-            self.runner_temp, f"coord-ops-p9-identity-{RUN_ID}.json")
-        self.table: dict[int, dict[str, object]] = {}
-        self.identity: object = {
-            "schema": "BT-COORD-P9-PROCESS-IDENTITY-V1",
-            "run_id": RUN_ID, "pid": 700, "pgid": 900, "sid": 900,
-        }
-        self.cleanup_done = False
+        self.tmp = tempfile.TemporaryDirectory(prefix="p9-cgroup-")
+        self.root = Path(self.tmp.name)
+        self.name = boundary_name(RUN_ID)
+        self.group = self.root / self.name
+        self.group.mkdir(mode=0o700)
+        for name, value in (
+            ("cgroup.procs", ""),
+            ("cgroup.events", "populated 0\nfrozen 0\n"),
+            ("cgroup.kill", ""),
+        ):
+            (self.group / name).write_text(value, encoding="ascii")
+        self.identity_path = self.root / "identity.json"
+        self.identity_path.write_text(json.dumps({
+            "schema": IDENTITY_SCHEMA,
+            "run_id": RUN_ID,
+            "pid": 700,
+            "pgid": 900,
+            "sid": 900,
+        }), encoding="utf-8")
+        self.boundary = RunnerBoundary(
+            RUN_ID, cgroup_root=str(self.root),
+            require_root=False, verify_mount=False)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def add(self, pid: int, *, environ: object = b"", cmdline: object = b"",
-            st: object = None) -> None:
-        self.table[pid] = {
-            "environ": environ,
-            "cmdline": cmdline,
-            "stat": st if st is not None else stat(pid),
-        }
+    def inspect(self) -> dict:
+        return self.boundary.inspect(str(self.identity_path))
 
-    def _proc(self, pid: int, kind: str) -> bytes:
-        value = self.table.get(pid, {}).get(kind, b"")
-        if isinstance(value, Exception):
-            raise value
-        return value
+    def test_01_empty_cgroup_is_proven_absence(self):
+        evidence = self.inspect()
+        self.assertTrue(evidence["identity_observed"], evidence)
+        self.assertEqual("OBSERVED", evidence["boundary"]["status"])
+        self.assertEqual("OBSERVED", evidence["process_scan"]["status"])
+        self.assertEqual("ABSENCE_PROVEN",
+                         evidence["process_scan"]["finding"])
+        self.assertEqual([], evidence["survivor_pids"])
+        self.assertEqual([], evidence["process_scan"]["insufficient_evidence"])
 
-    def _run_verify(self) -> dict:
-        fake_os = types.ModuleType("os")
-        fake_os.getpid = lambda: VERIFIER
-        fake_os.getppid = lambda: SUDO_PARENT
-        fake_os.listdir = lambda p: (
-            [str(p) for p in sorted(self.table)] if p == "/proc" else [])
-        fake_os.lstat = lambda p: (_ for _ in ()).throw(FileNotFoundError(p))
-        fake_os.path = types.SimpleNamespace(join=os.path.join,
-                                             isfile=os.path.isfile)
-        fake_os.chmod = lambda p, mode: None
-        real_open = builtins.open
-        self.add(SUDO_PARENT, st=stat(SUDO_PARENT, ppid=STEP_SHELL))
+    def test_02_any_member_is_reported_as_survivor(self):
+        (self.group / "cgroup.procs").write_text("1234\n1235\n",
+                                                  encoding="ascii")
+        (self.group / "cgroup.events").write_text("populated 1\nfrozen 0\n",
+                                                   encoding="ascii")
+        evidence = self.inspect()
+        self.assertEqual("OBSERVED", evidence["process_scan"]["status"])
+        self.assertEqual("PROCESS_SURVIVOR",
+                         evidence["process_scan"]["finding"])
+        self.assertEqual([1234, 1235], evidence["survivor_pids"])
 
-        def fake_open(path, mode="r", *args, **kwargs):
-            match = re.match(r"/proc/(\d+)/(environ|cmdline|stat)$", str(path))
-            if match:
-                return io.BytesIO(self._proc(int(match.group(1)),
-                                             match.group(2)))
-            return real_open(path, mode, *args, **kwargs)
+    def test_03_missing_boundary_is_unavailable(self):
+        self.group.rename(self.root / "removed")
+        evidence = self.inspect()
+        self.assertEqual("UNAVAILABLE", evidence["boundary"]["status"])
+        self.assertEqual("UNAVAILABLE", evidence["process_scan"]["status"])
+        self.assertEqual("BOUNDARY_UNAVAILABLE",
+                         evidence["process_scan"]["finding"])
+        self.assertIsNone(evidence["survivor_pids"])
 
-        old_os, old_open, old_argv = (sys.modules.get("os"), builtins.open,
-                                      sys.argv)
-        sys.modules["os"], builtins.open = fake_os, fake_open
-        sys.argv = ["python3", RUN_ID, self.work_root, self.out,
-                    self.runner_temp]
-        try:
-            with contextlib.redirect_stdout(io.StringIO()) as stream:
-                exec(compile(self.verify_src, "<verify>", "exec"),
-                     {"__name__": "__main__"})
-            self.assertIn("P9-EXTERNAL-SURVIVORS=", stream.getvalue())
-        finally:
-            sys.argv, sys.modules["os"], builtins.open = (
-                old_argv, old_os, old_open)
-        with real_open(os.path.join(
-                self.out, "p9-external-verify.json.sanitized"),
-                encoding="utf-8") as handle:
-            return json.load(handle)
+    def test_04_malformed_cgroup_event_is_insufficient(self):
+        (self.group / "cgroup.events").write_text("frozen 0\n",
+                                                   encoding="ascii")
+        evidence = self.inspect()
+        self.assertEqual("UNAVAILABLE", evidence["process_scan"]["status"])
+        self.assertEqual("INVALID_POPULATED_EVENT",
+                         evidence["process_scan"]["insufficient_evidence"][0])
 
-    def _run_classify(self) -> tuple[str, str]:
-        artifacts = {
-            "p9-result.json.sanitized": {"result": "BLOCKED", "exit_code": 2},
+    def test_05_missing_identity_is_not_absence(self):
+        self.identity_path.unlink()
+        evidence = self.inspect()
+        self.assertFalse(evidence["identity_observed"])
+        self.assertEqual("MISSING", evidence["identity_error"])
+        self.assertEqual("UNAVAILABLE", evidence["process_scan"]["status"])
+        self.assertEqual("IDENTITY_UNAVAILABLE",
+                         evidence["process_scan"]["finding"])
+
+    def test_06_divergent_identity_is_not_absence(self):
+        identity = json.loads(self.identity_path.read_text(encoding="utf-8"))
+        identity["run_id"] = "999-1"
+        self.identity_path.write_text(json.dumps(identity), encoding="utf-8")
+        evidence = self.inspect()
+        self.assertFalse(evidence["identity_observed"])
+        self.assertEqual("RUN_ID_DIVERGENT", evidence["identity_error"])
+        self.assertEqual("UNAVAILABLE", evidence["process_scan"]["status"])
+
+    def test_07_population_pid_divergence_fails_closed(self):
+        (self.group / "cgroup.events").write_text("populated 1\n",
+                                                   encoding="ascii")
+        evidence = self.inspect()
+        self.assertEqual("UNAVAILABLE", evidence["process_scan"]["status"])
+        self.assertEqual("CGROUP_MEMBERSHIP_DIVERGENT",
+                         evidence["process_scan"]["finding"])
+        self.assertEqual([], evidence["survivor_pids"])
+
+    def test_08_cgroup_mount_detection_is_exact(self):
+        mountinfo = (
+            "31 20 0:27 / /sys/fs/cgroup rw,nosuid,nodev - "
+            "cgroup2 cgroup rw\n"
+            "32 20 0:28 / /sys/fs/cgroup2 rw - cgroup cgroup rw\n")
+        self.assertTrue(has_cgroup2_mount(mountinfo))
+        self.assertFalse(has_cgroup2_mount(
+            mountinfo, mountpoint="/sys/fs/cgroup2"))
+        self.assertFalse(has_cgroup2_mount("not mountinfo"))
+
+    def test_09_run_id_is_a_path_component_not_path_input(self):
+        self.assertEqual("coord-ops-p9-777-1", boundary_name(RUN_ID))
+        for invalid in ("../777-1", "777/1", "777-0", ""):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(BoundaryError):
+                    boundary_name(invalid)
+
+    def test_10_workflow_uses_dedicated_boundary_without_global_scan(self):
+        workflow_path = (Path(__file__).resolve().parents[2] /
+                         ".github/workflows/coord-ops-p9.yml")
+        workflow = yaml.safe_load(workflow_path.read_text(encoding="utf-8"))
+        steps = workflow["jobs"]["p9-disposable"]["steps"]
+        names = [step.get("name", "") for step in steps]
+        prepare = names.index("Preflight cgroup v2 dedicada (runner somente)")
+        probe_preflight = names.index(
+            "Preflight unshare, mount e UID efetivo (sem piloto)")
+        execute = names.index(
+            "Executar wrapper na árvore isolada (opt-in)")
+        cleanup = names.index("Limpeza independente da árvore")
+        verify = names.index("Pós-verificação externa no runner (H13 BLOCKED)")
+        upload = names.index("Publicar pós-verificação externa")
+        result = names.index("Resultado final (PASS/BLOCKED/FAIL)")
+        self.assertLess(prepare, execute)
+        self.assertLess(prepare, probe_preflight)
+        self.assertLess(probe_preflight, execute)
+        self.assertLess(execute, cleanup)
+        self.assertLess(cleanup, verify)
+        self.assertLess(verify, upload)
+        self.assertLess(upload, result)
+        run_text = "\n".join(step.get("run", "") for step in steps)
+        self.assertIn("coord_ops_p9_runner_boundary.py", run_text)
+        self.assertIn("attach --", run_text)
+        self.assertIn("probe-preflight", run_text)
+        self.assertNotIn('os.listdir("/proc")', run_text)
+        self.assertNotIn('open(f"/proc/{entry}/environ"', run_text)
+        handoff_path = (Path(__file__).resolve().parents[2] /
+                        "docs/operations/coord-ops-p9-p99-final-preflight.md")
+        handoff = handoff_path.read_text(encoding="utf-8")
+        self.assertIn('scan.get("finding") == "ABSENCE_PROVEN"', handoff)
+        self.assertIn('boundary.get("backend") == "cgroup-v2"', handoff)
+        with tempfile.TemporaryDirectory(prefix="p9-probe-preflight-") as td:
+            fake_run = unittest.mock.Mock(return_value=unittest.mock.Mock(
+                returncode=32, stdout="",
+                stderr=("P9_PROBE_STAGE=mount_passwd\n"
+                        "mount: " + td + "/passwd: permission denied\n")))
+            with patch.object(runner_boundary.subprocess, "run", fake_run):
+                preflight = runner_boundary.probe_preflight(
+                    td, RUN_ID, require_root=False)
+            self.assertEqual("UNAVAILABLE", preflight["status"])
+            self.assertEqual(32, preflight["returncode"])
+            self.assertEqual("mount_passwd", preflight["stage"])
+            self.assertNotIn(td, preflight["stderr_sanitized"])
+            command = fake_run.call_args.args[0]
+            inner_script = command[command.index("-c") + 1]
+            self.assertLess(inner_script.index("mount_passwd"),
+                            inner_script.index("mount_group"))
+            self.assertLess(inner_script.index("mount_group"),
+                            inner_script.index("uid_transition"))
+            self.assertLess(inner_script.index("uid_transition"),
+                            inner_script.index("identity_probe_execution"))
+            shell_check = subprocess.run(
+                ["/bin/sh", "-n", "-c", inner_script],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(0, shell_check.returncode, shell_check.stderr)
+            denied = unittest.mock.Mock(return_value=unittest.mock.Mock(
+                returncode=1, stdout="",
+                stderr="unshare: unshare failed: Operation not permitted\n"))
+            with patch.object(runner_boundary.subprocess, "run", denied):
+                unavailable = runner_boundary.probe_preflight(
+                    td, RUN_ID, require_root=False)
+            self.assertEqual("UNAVAILABLE", unavailable["status"])
+            self.assertEqual("unshare_mount_namespace",
+                             unavailable["stage"])
+            self.assertEqual(1, unavailable["returncode"])
+            self.assertIn("Operation not permitted",
+                          unavailable["stderr_sanitized"])
+
+    def test_11_membership_does_not_depend_on_markers_or_sid_pgid(self):
+        evidence = classify_membership(
+            pids=[55, 91], populated=1, identity_error=None)
+        self.assertEqual("PROCESS_SURVIVOR", evidence["finding"])
+        self.assertEqual([55, 91], evidence["survivor_pids"])
+        self.assertEqual([], evidence["insufficient_evidence"])
+
+    def test_12_prepare_creates_only_private_cgroup_without_controllers(self):
+        boundary = RunnerBoundary(
+            "888-1", cgroup_root=str(self.root),
+            require_root=False, verify_mount=False)
+
+        def virtual_files():
+            paths = (
+                boundary.path / "cgroup.procs",
+                boundary.path / "cgroup.events",
+                boundary.path / "cgroup.kill",
+            )
+            for path, value in (
+                (paths[0], ""), (paths[1], "populated 0\nfrozen 0\n"),
+                (paths[2], ""),
+            ):
+                path.write_text(value, encoding="ascii")
+            return paths
+
+        with patch.object(boundary, "_files", side_effect=virtual_files), \
+                patch.object(boundary, "_preflight_attach") as attach:
+            result = boundary.prepare()
+        self.assertEqual("OBSERVED", result["status"])
+        self.assertEqual("EMPTY_PRIVATE_CGROUP_READY", result["finding"])
+        self.assertEqual("0o700", result["mode"])
+        self.assertFalse(result["controllers_enabled"])
+        self.assertFalse(result["role_privileges_changed"])
+        attach.assert_called_once()
+
+    def test_13_launcher_attaches_before_exec_without_running_command(self):
+        class ExecSentinel(Exception):
+            pass
+
+        with patch.object(runner_boundary.os, "execvpe",
+                          side_effect=ExecSentinel) as execvpe:
+            with self.assertRaises(ExecSentinel):
+                self.boundary.attach_and_exec(["/usr/bin/true"])
+        self.assertEqual(
+            str(os.getpid()),
+            (self.group / "cgroup.procs").read_text(encoding="ascii"))
+        execvpe.assert_called_once()
+        self.assertEqual("/usr/bin/true", execvpe.call_args.args[0])
+
+    def test_14_termination_reports_survivor_and_refuses_removal(self):
+        (self.group / "cgroup.procs").write_text("99\n", encoding="ascii")
+        (self.group / "cgroup.events").write_text("populated 1\n",
+                                                   encoding="ascii")
+        result = self.boundary.terminate(timeout=0)
+        self.assertEqual("PROCESS_SURVIVOR", result["finding"])
+        self.assertEqual([99], result["survivor_pids"])
+        removal = self.boundary.remove()
+        self.assertEqual("UNAVAILABLE", removal["status"])
+        self.assertEqual("BOUNDARY_NOT_REMOVED", removal["finding"])
+        self.assertTrue(self.group.is_dir())
+
+    def test_15_handoff_classifier_requires_observed_cgroup_absence(self):
+        handoff_path = (Path(__file__).resolve().parents[2] /
+                        "docs/operations/coord-ops-p9-p99-final-preflight.md")
+        handoff = handoff_path.read_text(encoding="utf-8")
+        sources = re.findall(r"<<'PY'\n(.*?)\nPY", handoff, re.DOTALL)
+        classifier = next(
+            source for source in sources
+            if "dedicated_cgroup_boundary" in source)
+        evidence_dir = self.root / "classifier"
+        evidence_dir.mkdir()
+        common = {
+            "p9-result.json.sanitized": {
+                "result": "BLOCKED", "exit_code": 2,
+            },
             "p9-wrapper-summary.json.sanitized": {"overall": "BLOCKED"},
         }
-        for name, value in artifacts.items():
-            with open(os.path.join(self.out, name), "w", encoding="utf-8") as fh:
-                json.dump(value, fh)
-        old_argv = sys.argv
-        sys.argv = ["classify", self.out, RUN_ID]
-        stream = io.StringIO()
-        outcome = ("OK", "")
-        try:
-            with contextlib.redirect_stdout(stream):
-                exec(compile(self.classify_src, "<classify>", "exec"),
-                     {"__name__": "__main__"})
-        except SystemExit as exc:
-            outcome = ("EXIT", str(exc))
-        finally:
-            sys.argv = old_argv
-        return outcome[0], (stream.getvalue().strip() or outcome[1])
+        for filename, value in common.items():
+            (evidence_dir / filename).write_text(
+                json.dumps(value), encoding="utf-8")
+        verify = {
+            "run_id": RUN_ID,
+            "work_root_matches_run_id": True,
+            "h13": "BLOCKED",
+            "identity_observed": True,
+            "boundary": {"backend": "cgroup-v2", "status": "OBSERVED"},
+            "survivor_pids": [],
+            "process_scan": {
+                "backend": "cgroup-v2", "status": "OBSERVED",
+                "finding": "ABSENCE_PROVEN",
+                "insufficient_evidence": [],
+            },
+            "paths_removed": {
+                "work_root": True, "home": True, "tmp": True,
+            },
+        }
+        verify_path = evidence_dir / "p9-external-verify.json.sanitized"
+        verify_path.write_text(json.dumps(verify), encoding="utf-8")
 
-    def sequence(self) -> tuple[dict, str, str]:
-        # 1) preparação + 2) identidade (fora de $OUT)
-        if self.identity is not None:
-            with open(self.identity_path, "w", encoding="utf-8") as handle:
-                json.dump(self.identity, handle)
-        # 3) execução: tabela de processos já preparada pelo caso de teste
-        # 4) sanitização: artefatos de resultado/wrapper
-        # 5) limpeza: $OUT é apagado; identidade sobrevive em runner_temp
-        shutil.rmtree(self.out)
-        os.makedirs(self.out)
-        self.cleanup_done = True
-        # 6) pós-verificação e 7) classificação
-        evidence = self._run_verify()
-        state, text = self._run_classify()
-        return evidence, state, text
+        def classify() -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, "-c", classifier, str(evidence_dir), RUN_ID],
+                capture_output=True, text=True, check=False)
 
-    def test_01_identity_survives_cleanup(self):
-        self.add(10)
-        evidence, state, text = self.sequence()
-        self.assertTrue(evidence["process_scan"]["identity_observed"], evidence)
-        self.assertEqual(state, "OK", text)
-        self.assertIn("CLASS=BLOCKED", text)
-
-    def test_02_reparented_descendant(self):
-        self.add(200, environ=MARK, st=stat(200, pgrp=900, session=900))
-        self.add(201, cmdline=b"python3 child-without-marker",
-                 st=stat(201, ppid=1, pgrp=900, session=900))
-        evidence, _, _ = self.sequence()
-        self.assertIn(201, evidence["survivor_pids"], evidence)
-
-    def test_03_process_changing_session(self):
-        self.add(300, environ=MARK, st=stat(300, pgrp=111, session=111))
-        self.add(301, cmdline=b"python3 coord_ops_p9_wrapper.py",
-                 st=stat(301, pgrp=222, session=222))
-        evidence, _, _ = self.sequence()
-        self.assertIn(300, evidence["survivor_pids"])
-        self.assertIn(301, evidence["survivor_pids"])
-
-    def test_04_insufficient_evidence(self):
-        self.add(400, environ=PermissionError(), cmdline=PermissionError(),
-                 st=PermissionError())
-        evidence, state, text = self.sequence()
-        self.assertIn(400, evidence["process_scan"]["insufficient_evidence_pids"])
-        self.assertEqual(evidence["process_scan"]["status"], "UNAVAILABLE")
-        self.assertEqual(state, "EXIT", text)
-
-    def test_05_verifier_excluded(self):
-        self.add(10)
-        evidence, state, text = self.sequence()
-        for pid in (VERIFIER, SUDO_PARENT, STEP_SHELL):
-            self.assertNotIn(pid, evidence["survivor_pids"])
-        self.assertEqual(evidence["survivor_pids"], [], evidence)
-        self.assertEqual(evidence["process_scan"]["status"], "OBSERVED")
-        self.assertEqual(state, "OK", text)
-
-    def test_06_real_survivor_detected(self):
-        self.add(500, environ=MARK, st=stat(500, pgrp=10, session=10))
-        evidence, state, text = self.sequence()
-        self.assertIn(500, evidence["survivor_pids"])
-        self.assertIn("INVALIDO survivor_pids", text)
-        self.assertEqual(state, "EXIT")
-
-    def test_07_legitimate_absence(self):
-        self.add(10, cmdline=b"python3 /usr/bin/systemd",
-                 st=stat(10, pgrp=10, session=10))
-        self.add(2, cmdline=b"", st=stat(2, pgrp=0, session=0))
-        evidence, state, text = self.sequence()
-        self.assertEqual(evidence["survivor_pids"], [], evidence)
-        self.assertEqual(evidence["process_scan"]["status"], "OBSERVED")
-        self.assertEqual(state, "OK", text)
-
-    def test_08_identity_missing(self):
-        self.identity = None
-        self.add(10)
-        evidence, state, text = self.sequence()
-        self.assertFalse(evidence["process_scan"]["identity_observed"])
-        self.assertEqual(evidence["process_scan"]["identity_error"], "MISSING")
-        self.assertEqual(evidence["process_scan"]["status"], "UNAVAILABLE")
-        self.assertEqual(state, "EXIT", text)
-
-    def test_09_identity_adulterated(self):
-        self.identity = dict(self.identity, run_id="999-1")
-        self.add(10)
-        evidence, state, text = self.sequence()
-        self.assertFalse(evidence["process_scan"]["identity_observed"])
-        self.assertEqual(evidence["process_scan"]["identity_error"],
-                         "RUN_ID_DIVERGENT")
-        self.assertEqual(evidence["process_scan"]["status"], "UNAVAILABLE")
-        self.assertEqual(state, "EXIT", text)
+        accepted = classify()
+        self.assertEqual(0, accepted.returncode, accepted.stderr)
+        self.assertIn("CLASS=BLOCKED", accepted.stdout)
+        verify["boundary"]["status"] = "UNAVAILABLE"
+        verify_path.write_text(json.dumps(verify), encoding="utf-8")
+        rejected = classify()
+        self.assertNotEqual(0, rejected.returncode)
+        self.assertIn("INVALIDO dedicated_cgroup_boundary",
+                      rejected.stderr)
 
 
 if __name__ == "__main__":

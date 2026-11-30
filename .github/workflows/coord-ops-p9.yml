@@ -74,6 +74,7 @@ jobs:
           command -v mount
           command -v ssh-keygen
           command -v python3
+          test -f "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py"
           [ "$(id -u)" != "0" ] || { echo "RUNNER-MUST-NOT-BE-ROOT"; exit 1; }
           [ "${GITHUB_RUN_ATTEMPT:-}" = "1" ] || { echo "RUN-ATTEMPT-BLOCKED"; exit 1; }
           python3 -c 'import sys; assert sys.version_info >= (3, 12), sys.version_info'
@@ -86,6 +87,21 @@ jobs:
           echo "RUNNER-STANDARD-UBUNTU-PUBLIC-COST-ZERO-CONDITIONAL"
           OUT="$RUNNER_TEMP/coord-ops-p9-out"
           mkdir -p "$OUT" "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
+
+      - name: Preflight cgroup v2 dedicada (runner somente)
+        run: |
+          set -euo pipefail
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" prepare
+
+      - name: Preflight unshare, mount e UID efetivo (sem piloto)
+        run: |
+          set -euo pipefail
+          OUT="$RUNNER_TEMP/coord-ops-p9-out"
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" probe-preflight \
+            --runner-temp "$RUNNER_TEMP" \
+            --output "$OUT/p9-probe-preflight.json.sanitized"
 
       - name: Plano do wrapper (sem serviço)
         run: |
@@ -107,8 +123,10 @@ jobs:
           TMP_DIR="$RUNNER_TEMP/coord-ops-p9-tmp"
           EXIT_FILE="$RUNNER_TEMP/p9-exit"
           set +e
-          sudo -n timeout --signal=TERM --kill-after=30 600 \
-            setsid --wait unshare -n -- /usr/bin/env -i \
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" attach -- \
+            /usr/bin/timeout --signal=TERM --kill-after=30 600 \
+            /usr/bin/setsid --wait /usr/bin/unshare -n -- /usr/bin/env -i \
             HOME="$HOME_DIR" TMPDIR="$TMP_DIR" \
             PATH="$pythonLocation/bin:/usr/local/bin:/usr/bin:/bin" \
             LANG=C LC_ALL=C \
@@ -184,42 +202,12 @@ jobs:
         run: |
           set -euo pipefail
           OUT="$RUNNER_TEMP/coord-ops-p9-out"
-          sudo -n python3 - "$RUN_ID" <<'PY'
-          import os, signal, sys, time
-          markers = (
-              ("COORD_P9_RUN_ID=" + sys.argv[1]).encode("ascii", "strict"),
-              ("COORD_TRUST_RUN_ID=" + sys.argv[1]).encode("ascii", "strict"),
-          )
-          groups = set()
-          for entry in os.listdir("/proc"):
-              if not entry.isdigit():
-                  continue
-              try:
-                  with open(f"/proc/{entry}/environ", "rb") as handle:
-                      environ = handle.read()
-                  with open(f"/proc/{entry}/stat", encoding="utf-8") as handle:
-                      fields = handle.read().split()
-                  if any(marker in environ for marker in markers):
-                      groups.add(int(fields[4]))
-              except (OSError, ValueError, IndexError):
-                  continue
-          for pgid in sorted(groups):
-              if pgid <= 1:
-                  continue
-              try:
-                  os.killpg(pgid, signal.SIGTERM)
-              except OSError:
-                  pass
-          time.sleep(0.3)
-          for pgid in sorted(groups):
-              if pgid <= 1:
-                  continue
-              try:
-                  os.killpg(pgid, signal.SIGKILL)
-              except OSError:
-                  pass
-          print(f"P9-CLEANUP-PGRPS={len(groups)}")
-          PY
+          set +e
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" terminate --timeout 5
+          terminate_rc=$?
+          set -e
+          echo "P9-CGROUP-TERMINATE-RC=$terminate_rc"
           sudo -n rm -rf -- "$WORK_ROOT" "$OUT" \
             "$RUNNER_TEMP/coord-ops-p9-home" "$RUNNER_TEMP/coord-ops-p9-tmp"
           echo "P9-CLEANUP-OK"
@@ -233,194 +221,11 @@ jobs:
           set -euo pipefail
           OUT="$RUNNER_TEMP/coord-ops-p9-out"
           mkdir -p "$OUT"
-          sudo -n python3 - "$RUN_ID" "$WORK_ROOT" "$OUT" "$RUNNER_TEMP" <<'PY'
-          import json, os, sys
-          run_id, work_root, out, runner_temp = sys.argv[1:5]
-          markers = (
-              ("COORD_P9_RUN_ID=" + run_id).encode("ascii", "strict"),
-              ("COORD_TRUST_RUN_ID=" + run_id).encode("ascii", "strict"),
-          )
-          # Escopo explícito e estreito: verificador, sudo pai e shell do step.
-          # Nenhuma exclusão genérica: só a própria infraestrutura do
-          # verificador, identificada por ancestralidade direta.
-          excluded = {os.getpid(), os.getppid()}
-          try:
-              with open(f"/proc/{os.getppid()}/stat", "rb") as handle:
-                  fields = handle.read().rsplit(b")", 1)[1].split()
-              grandparent = int(fields[1])
-              if grandparent > 1:
-                  excluded.add(grandparent)
-          except (OSError, ValueError, IndexError):
-              pass
-          def read_bytes(path):
-              try:
-                  with open(path, "rb") as handle:
-                      return handle.read()
-              except OSError:
-                  return None
-
-          observed = []
-          marked = []
-          unreadable = []
-          stat_unreadable = []
-          cmdlines = {}
-          infos = {}
-          proc_error = None
-          try:
-              entries = os.listdir("/proc")
-          except OSError as exc:
-              entries = []
-              proc_error = type(exc).__name__
-          for entry in entries:
-              if not entry.isdigit():
-                  continue
-              pid = int(entry)
-              if pid in excluded:
-                  continue
-              observed.append(pid)
-              # cmdline é examinada para TODOS os PIDs, mesmo com environ
-              # legível: ausência de marcador não basta para irrelevância.
-              environ = read_bytes(f"/proc/{entry}/environ")
-              cmdlines[pid] = read_bytes(f"/proc/{entry}/cmdline")
-              stat = read_bytes(f"/proc/{entry}/stat")
-              if environ is None:
-                  unreadable.append(pid)
-              elif any(marker in environ for marker in markers):
-                  marked.append(pid)
-              infos[pid] = None
-              if stat is None:
-                  # stat ilegível: não há como provar irrelevância ou
-                  # descendência; vira insuficiência, nunca ausência.
-                  stat_unreadable.append(pid)
-              else:
-                  try:
-                      fields = stat.rsplit(b")", 1)[1].split()
-                      infos[pid] = (int(fields[1]), int(fields[2]),
-                                    int(fields[3]))
-                  except (IndexError, ValueError):
-                      stat_unreadable.append(pid)
-
-          # Identidade persistente gravada pelo wrapper FORA de $OUT: a
-          # limpeza do job apaga $OUT antes desta pós-verificação.
-          identity = {}
-          identity_observed = False
-          identity_error = None
-          identity_path = os.path.join(
-              runner_temp, "coord-ops-p9-identity-" + run_id + ".json")
-          if not os.path.isfile(identity_path):
-              identity_error = "MISSING"
-          else:
-              try:
-                  with open(identity_path, encoding="utf-8") as handle:
-                      value = json.load(handle)
-                  if not isinstance(value, dict):
-                      identity_error = "INVALID_STRUCTURE"
-                  elif value.get("run_id") != run_id:
-                      identity_error = "RUN_ID_DIVERGENT"
-                  elif not isinstance(value.get("sid"), int) \
-                          or value["sid"] <= 0:
-                      identity_error = "INVALID_SID"
-                  elif not isinstance(value.get("pgid"), int) \
-                          or value["pgid"] <= 1:
-                      identity_error = "INVALID_PGID"
-                  else:
-                      identity = value
-                      identity_observed = True
-              except (OSError, ValueError) as exc:
-                  identity_error = type(exc).__name__
-
-          run_bytes = run_id.encode("ascii", "strict")
-          relevant = set(marked) | set(stat_unreadable)
-          for pid, cmdline in cmdlines.items():
-              if cmdline and (b"coord_ops_p9" in cmdline
-                              or run_bytes in cmdline):
-                  relevant.add(pid)
-
-          seed_sessions = {
-              infos[p][2] for p in marked
-              if infos.get(p) is not None and infos[p][2] > 0}
-          seed_pgrps = {
-              infos[p][1] for p in marked
-              if infos.get(p) is not None and infos[p][1] > 1}
-          for key, index, floor in (("sid", 2, 0), ("pgid", 1, 1)):
-              value = identity.get(key)
-              if isinstance(value, int) and value > floor:
-                  (seed_sessions if key == "sid" else seed_pgrps).add(value)
-          for pid, info in infos.items():
-              if info is None:
-                  continue
-              if ((info[2] in seed_sessions and info[2] > 0)
-                      or (info[1] in seed_pgrps and info[1] > 1)):
-                  relevant.add(pid)
-
-          # Descendência enquanto o pai ainda existe.
-          changed = True
-          while changed:
-              changed = False
-              for pid, info in infos.items():
-                  if info is not None and info[0] in relevant \
-                          and pid not in relevant:
-                      relevant.add(pid)
-                      changed = True
-
-          # Todo relevante é sobrevivente em potencial; nunca é ausência.
-          survivors = sorted(relevant)
-          # Insuficiência é avaliada sobre TODOS os PIDs observados: ausência
-          # de sinal de relevância não prova irrelevância se a leitura falhou.
-          insufficient = sorted(
-              pid for pid in observed
-              if pid in unreadable or cmdlines.get(pid) is None
-              or infos.get(pid) is None)
-
-          def removed(path):
-              # lstat: FileNotFoundError = ausência comprovada; qualquer
-              # outro OSError (permissão/ENOTDIR/ELOOP) = UNAVAILABLE (None).
-              try:
-                  os.lstat(path)
-              except FileNotFoundError:
-                  return True
-              except OSError:
-                  return None
-              return False
-
-          # Somente inteiros/booleanos/nomes de erro: nenhum path ou
-          # credencial no conteúdo do artifact.
-          evidence = {
-              "run_id": run_id,
-              "work_root_matches_run_id": (
-                  work_root == "/tmp/coord-trust-p9-" + run_id),
-              "identity_observed": identity_observed,
-              "identity_error": identity_error,
-              "survivor_pids": survivors,
-              "process_scan": {
-                  "status": ("UNAVAILABLE" if insufficient or proc_error
-                             or not identity_observed else "OBSERVED"),
-                  "enumerated": sum(1 for e in entries if e.isdigit()),
-                  "unreadable_pids": sorted(unreadable),
-                  "stat_unreadable_pids": sorted(stat_unreadable),
-                  "insufficient_evidence_pids": insufficient,
-                  "survivor_pids": survivors,
-                  "identity_observed": identity_observed,
-                  "identity_error": identity_error,
-                  "excluded_pids": sorted(excluded),
-                  "listdir_error": proc_error,
-              },
-              "paths_removed": {
-                  "work_root": removed(work_root),
-                  "home": removed(os.path.join(runner_temp, "coord-ops-p9-home")),
-                  "tmp": removed(os.path.join(runner_temp, "coord-ops-p9-tmp")),
-              },
-              "h13": "BLOCKED",
-              "note": "tri-state; evidencia externa nao converte H13 em PASS",
-          }
-          target = os.path.join(out, "p9-external-verify.json.sanitized")
-          with open(target, "w", encoding="utf-8") as handle:
-              json.dump(evidence, handle, sort_keys=True)
-              handle.write("\n")
-          os.chmod(target, 0o644)
-          print(f"P9-EXTERNAL-SURVIVORS={len(survivors)} "
-                f"SCAN={evidence['process_scan']['status']}")
-          PY
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" verify \
+            --identity-path "$RUNNER_TEMP/coord-ops-p9-identity-$RUN_ID.json" \
+            --work-root "$WORK_ROOT" --runner-temp "$RUNNER_TEMP" \
+            --output "$OUT/p9-external-verify.json.sanitized"
 
       - name: Publicar pós-verificação externa
         if: always()
@@ -435,8 +240,18 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          set +e
+          sudo -n python3 "$GITHUB_WORKSPACE/.opencode/scripts/coord_ops_p9_runner_boundary.py" \
+            --run-id "$RUN_ID" remove
+          boundary_remove_rc=$?
+          set -e
+          echo "P9-CGROUP-REMOVE-RC=$boundary_remove_rc"
           rm -f -- "$RUNNER_TEMP/coord-ops-p9-identity-$RUN_ID.json"
           rc="$(cat "$RUNNER_TEMP/p9-exit" 2>/dev/null || echo 1)"
+          if [ "$boundary_remove_rc" -ne 0 ]; then
+            echo "P9-BOUNDARY-REMOVE-FAILED"
+            exit 1
+          fi
           case "$rc" in
             0) echo "P9_FINAL=PASS"; exit 0 ;;
             2) echo "P9_FINAL=BLOCKED"; exit 2 ;;
