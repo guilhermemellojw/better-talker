@@ -100,6 +100,10 @@ class SessionSpeechRecognizer internal constructor(
     /** P40-C.2: identidade do motor escolhida para esta sessão (F40-1). */
     private enum class SessionEngineChoice { UNSET, LOCAL, SYSTEM }
     private var sessionEngineChoice: SessionEngineChoice = SessionEngineChoice.UNSET
+    /** P40-C.3 (F40-C.2-1): geração da captura local vigente; callbacks obsoletos são ignorados. */
+    private var localCaptureGeneration: Long = 0L
+
+    private fun invalidateLocalCapture() { localCaptureGeneration++ }
     private var active = false
     private var paused = false
     private var stopRequested = false
@@ -263,29 +267,36 @@ class SessionSpeechRecognizer internal constructor(
 
     /** Liga callbacks e inicia motor local. Não limpa transcrição do recognizer. */
     private fun startLocalEngine(engine: SttEngine) {
+        val gen = ++localCaptureGeneration
         activeEngine = engine
         _localEngineActive.value = true
         engine.start(
             onReady = {
+                if (gen != localCaptureGeneration) return@start
                 if (active && !paused && !stopRequested) {
                     _state.value = SessionSpeechState.Listening
                     startCaptureWatchdog()
                 }
             },
             onPartial = { text ->
+                if (gen != localCaptureGeneration) return@start
                 _partial.value = text
                 if (text.any(Char::isLetterOrDigit)) {
                     _speechStarted.value = true
                 }
             },
             onFinal = { text ->
+                if (gen != localCaptureGeneration) return@start
                 if (text.isNotBlank()) {
                     accumulator.addFinal(text)
                     _transcript.value = accumulator.transcript()
                     _speechStarted.value = true
                 }
             },
-            onError = { msg -> interruptWith(msg) },
+            onError = { msg ->
+                if (gen != localCaptureGeneration) return@start
+                interruptWith(msg)
+            },
         )
     }
 
@@ -293,10 +304,11 @@ class SessionSpeechRecognizer internal constructor(
     fun stopSession() {
         val engine = activeEngine
         if (engine != null) {
+            val gen = localCaptureGeneration
             stopRequested = true
             removeCaptureWatchdog()
             _state.value = SessionSpeechState.Processing
-            engine.stop { finalizeStopped() }
+            engine.stop { if (gen == localCaptureGeneration) finalizeStopped() }
             return
         }
         if (paused || _state.value is SessionSpeechState.Interrupted) {
@@ -320,6 +332,7 @@ class SessionSpeechRecognizer internal constructor(
 
     /** Cancela sem aproveitar o texto (fechar/descartar resultado). */
     fun cancelSession() {
+        invalidateLocalCapture()
         activeEngine?.cancel()
         activeEngine?.release()
         activeEngine = null
@@ -494,6 +507,7 @@ class SessionSpeechRecognizer internal constructor(
         removeRestart()
         finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
+        invalidateLocalCapture()
         runCatching { activeEngine?.cancel() }
         runCatching { activeEngine?.release() }
         activeEngine = null
@@ -556,6 +570,7 @@ class SessionSpeechRecognizer internal constructor(
     }
 
     private fun finalizeStopped() {
+        invalidateLocalCapture()
         activeEngine?.release()
         activeEngine = null
         _localEngineActive.value = false
