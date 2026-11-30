@@ -118,6 +118,7 @@ jobs:
               --execute --repo "$GITHUB_WORKSPACE" --output "$OUT" \
               --work-root "$WORK_ROOT" --run-id "$RUN_ID" \
               --certified-sha "$CERTIFIED_SHA" --source-head "$CERTIFIED_SHA" \
+              --identity-path "$RUNNER_TEMP/coord-ops-p9-identity-$RUN_ID.json" \
               > "$OUT/p9-execute.log" 2>&1
           rc=$?
           set -e
@@ -239,6 +240,18 @@ jobs:
               ("COORD_P9_RUN_ID=" + run_id).encode("ascii", "strict"),
               ("COORD_TRUST_RUN_ID=" + run_id).encode("ascii", "strict"),
           )
+          # Escopo explícito e estreito: verificador, sudo pai e shell do step.
+          # Nenhuma exclusão genérica: só a própria infraestrutura do
+          # verificador, identificada por ancestralidade direta.
+          excluded = {os.getpid(), os.getppid()}
+          try:
+              with open(f"/proc/{os.getppid()}/stat", "rb") as handle:
+                  fields = handle.read().rsplit(b")", 1)[1].split()
+              grandparent = int(fields[1])
+              if grandparent > 1:
+                  excluded.add(grandparent)
+          except (OSError, ValueError, IndexError):
+              pass
           def read_bytes(path):
               try:
                   with open(path, "rb") as handle:
@@ -246,8 +259,10 @@ jobs:
               except OSError:
                   return None
 
+          observed = []
           marked = []
           unreadable = []
+          stat_unreadable = []
           cmdlines = {}
           infos = {}
           proc_error = None
@@ -260,6 +275,9 @@ jobs:
               if not entry.isdigit():
                   continue
               pid = int(entry)
+              if pid in excluded:
+                  continue
+              observed.append(pid)
               # cmdline é examinada para TODOS os PIDs, mesmo com environ
               # legível: ausência de marcador não basta para irrelevância.
               environ = read_bytes(f"/proc/{entry}/environ")
@@ -270,29 +288,49 @@ jobs:
               elif any(marker in environ for marker in markers):
                   marked.append(pid)
               infos[pid] = None
-              if stat is not None:
+              if stat is None:
+                  # stat ilegível: não há como provar irrelevância ou
+                  # descendência; vira insuficiência, nunca ausência.
+                  stat_unreadable.append(pid)
+              else:
                   try:
                       fields = stat.rsplit(b")", 1)[1].split()
                       infos[pid] = (int(fields[1]), int(fields[2]),
                                     int(fields[3]))
                   except (IndexError, ValueError):
-                      pass
+                      stat_unreadable.append(pid)
 
-          # Identidade persistente gravada pelo wrapper antes da execução:
-          # session/PGID sobrevivem ao reparentamento e ao fim do pai.
+          # Identidade persistente gravada pelo wrapper FORA de $OUT: a
+          # limpeza do job apaga $OUT antes desta pós-verificação.
           identity = {}
-          identity_path = os.path.join(out, "p9-process-identity.json")
-          if os.path.isfile(identity_path):
+          identity_observed = False
+          identity_error = None
+          identity_path = os.path.join(
+              runner_temp, "coord-ops-p9-identity-" + run_id + ".json")
+          if not os.path.isfile(identity_path):
+              identity_error = "MISSING"
+          else:
               try:
                   with open(identity_path, encoding="utf-8") as handle:
                       value = json.load(handle)
-                  if isinstance(value, dict):
+                  if not isinstance(value, dict):
+                      identity_error = "INVALID_STRUCTURE"
+                  elif value.get("run_id") != run_id:
+                      identity_error = "RUN_ID_DIVERGENT"
+                  elif not isinstance(value.get("sid"), int) \
+                          or value["sid"] <= 0:
+                      identity_error = "INVALID_SID"
+                  elif not isinstance(value.get("pgid"), int) \
+                          or value["pgid"] <= 1:
+                      identity_error = "INVALID_PGID"
+                  else:
                       identity = value
-              except (OSError, ValueError):
-                  pass
+                      identity_observed = True
+              except (OSError, ValueError) as exc:
+                  identity_error = type(exc).__name__
 
           run_bytes = run_id.encode("ascii", "strict")
-          relevant = set(marked)
+          relevant = set(marked) | set(stat_unreadable)
           for pid, cmdline in cmdlines.items():
               if cmdline and (b"coord_ops_p9" in cmdline
                               or run_bytes in cmdline):
@@ -327,9 +365,10 @@ jobs:
 
           # Todo relevante é sobrevivente em potencial; nunca é ausência.
           survivors = sorted(relevant)
-          # Evidência insuficiente não pode virar falso zero.
+          # Insuficiência é avaliada sobre TODOS os PIDs observados: ausência
+          # de sinal de relevância não prova irrelevância se a leitura falhou.
           insufficient = sorted(
-              pid for pid in relevant
+              pid for pid in observed
               if pid in unreadable or cmdlines.get(pid) is None
               or infos.get(pid) is None)
 
@@ -350,15 +389,20 @@ jobs:
               "run_id": run_id,
               "work_root_matches_run_id": (
                   work_root == "/tmp/coord-trust-p9-" + run_id),
+              "identity_observed": identity_observed,
+              "identity_error": identity_error,
               "survivor_pids": survivors,
               "process_scan": {
                   "status": ("UNAVAILABLE" if insufficient or proc_error
-                             else "OBSERVED"),
+                             or not identity_observed else "OBSERVED"),
                   "enumerated": sum(1 for e in entries if e.isdigit()),
                   "unreadable_pids": sorted(unreadable),
+                  "stat_unreadable_pids": sorted(stat_unreadable),
                   "insufficient_evidence_pids": insufficient,
                   "survivor_pids": survivors,
-                  "identity_observed": bool(identity),
+                  "identity_observed": identity_observed,
+                  "identity_error": identity_error,
+                  "excluded_pids": sorted(excluded),
                   "listdir_error": proc_error,
               },
               "paths_removed": {
@@ -391,6 +435,7 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
+          rm -f -- "$RUNNER_TEMP/coord-ops-p9-identity-$RUN_ID.json"
           rc="$(cat "$RUNNER_TEMP/p9-exit" 2>/dev/null || echo 1)"
           case "$rc" in
             0) echo "P9_FINAL=PASS"; exit 0 ;;

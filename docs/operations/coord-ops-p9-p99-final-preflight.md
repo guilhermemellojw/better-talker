@@ -115,6 +115,8 @@ require(overall in ("PASS", "BLOCKED", "FAIL"), "overall")
 require(v.get("run_id") == expected_run_id, "run_id")
 require(v.get("work_root_matches_run_id") is True, "work_root_matches_run_id")
 require(v.get("h13") == "BLOCKED", "h13")
+# P9.19: identidade persistente precisa ser observada e válida no runner.
+require(v.get("identity_observed") is True, "identity_observed")
 
 surv = v.get("survivor_pids")
 require(isinstance(surv, list) and all(type(p) is int for p in surv)

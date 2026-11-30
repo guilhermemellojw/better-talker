@@ -339,6 +339,9 @@ class P9Wrapper:
         self.signer_group = os.path.join(self.signer_dir, "group")
         self.role_passwd = os.path.join(self.work_root, "role-passwd")
         self.role_group = os.path.join(self.work_root, "role-group")
+        # Fora de $OUT: a limpeza do job remove $OUT antes da pós-verificação.
+        self.identity_path = os.path.join(
+            self.output, "p9-process-identity.json")
         self.p9_runtime: Optional[str] = None
         self.p9_runtime_manifest: dict[str, str] = {}
         os.makedirs(self.output, mode=0o755, exist_ok=True)
@@ -610,7 +613,7 @@ class P9Wrapper:
         # Identidade persistente do grupo de processos do piloto: sobrevive
         # ao reparentamento/encerramento do pai para a pós-verificação (F4).
         common.write_json(
-            os.path.join(self.output, "p9-process-identity.json"),
+            self.identity_path,
             {"schema": "BT-COORD-P9-PROCESS-IDENTITY-V1",
              "run_id": self.run_id, "pid": os.getpid(),
              "pgid": os.getpgrp(), "sid": os.getsid(0)},
@@ -822,6 +825,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-id")
     parser.add_argument("--certified-sha")
     parser.add_argument("--source-head", default="UNKNOWN")
+    parser.add_argument("--identity-path")
     parser.add_argument("--plan", action="store_true")
     parser.add_argument("--execute", action="store_true")
     parser.add_argument("--role", choices=("service-client", "identity-probe"))
@@ -852,6 +856,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         repo=args.repo, output=args.output, work_root=args.work_root,
         run_id=args.run_id, certified_sha=args.certified_sha,
         source_head=args.source_head)
+    if args.identity_path:
+        wrapper.identity_path = args.identity_path
     if args.plan:
         print(common.canonical_json(wrapper.plan().mapping()), flush=True)
         return 0
