@@ -35,15 +35,45 @@ class BridgeError(cc.ContractError):
     """Falha controlada da ponte; nunca vira traceback operacional."""
 
 
+def supervisor_propose_next(
+    bridge: "SupervisedTransportBridge", completed: cc.MissionEnvelope, *,
+    mission_id: str, operation_id: str, objective: str, now=None,
+) -> cc.MissionEnvelope:
+    """P10.11/F3 — caminho executável do supervisor.
+
+    O estado COMPLETED e a autenticação são LIDOS DO LEDGER (evidência
+    persistida e assinada), nunca recebidos como argumento do chamador.
+    """
+    record = bridge.db.get(completed.mission_id)
+    if record is None or record.state != cc.OperationState.COMPLETED.value:
+        raise BridgeError("missão anterior não está COMPLETED no ledger")
+    with bridge.db._read() as conn:
+        row = conn.execute(
+            "SELECT evidence_json FROM mission_evidence WHERE mission_id=? "
+            "AND kind='RECONCILE' ORDER BY seq DESC LIMIT 1",
+            (completed.mission_id,)).fetchone()
+    if row is None:
+        raise BridgeError("sem evidência de reconciliação autenticada no ledger")
+    import json as _json
+    evidence = _json.loads(row["evidence_json"])
+    # A autenticidade é a atestação assinada verificada pelo ledger #80/#77,
+    # persistida como `attestation_signature_sha256` + `authority_id`.
+    verified = bool(evidence.get("attestation_signature_sha256")) and bool(
+        evidence.get("authority_id"))
+    if not verified:
+        raise BridgeError("conclusão persistida sem autenticação verificável")
+    return propose_next_mission(
+        completed, mission_id=mission_id, operation_id=operation_id,
+        objective=objective, now=now,
+        previous_state=record.state, authenticated=True,
+    )
+
+
 def propose_next_mission(
     completed: cc.MissionEnvelope, *, mission_id: str, operation_id: str,
     objective: str, now=None, previous_state: str = "", authenticated: bool = False,
 ) -> cc.MissionEnvelope:
-    """P10.9/F3 — proposta do supervisor após conclusão autenticada.
-
-    `previous_state` e `authenticated` são lidos do LEDGER pelo chamador; sem
-    ambos não há proposta (guarda de estado real, não convenção textual).
-    """
+    """Guarda de estado; o chamador executável é `supervisor_propose_next`."""
     if previous_state != cc.OperationState.COMPLETED.value or not authenticated:
         raise BridgeError("missão anterior não está COMPLETED com evidência autenticada")
     payload = {"prompt": objective}
@@ -104,6 +134,9 @@ class SupervisedTransportBridge:
         )
         if digest != self.store._digest:
             raise ApprovalError("aprovação não vincula o digest da operação")
+        consumed = self.db.get(mission.mission_id)
+        if consumed is not None and consumed.state != cc.OperationState.PROPOSED.value:
+            raise ApprovalError("aprovação já consumida; sem reutilização")
         material = {
             "approval": "verified-human-authority",
             "mission_id": mission.mission_id,
@@ -160,13 +193,19 @@ class SupervisedTransportBridge:
         expires = material.get("expires_at", "")
         if expires and datetime.fromisoformat(expires).astimezone(timezone.utc) <= self.store.clock():
             raise ApprovalError("aprovação expirada")
-        # Revogação efetiva no ledger, se houver.
+        # Semântica temporal da revogação: `revoked_at` é o instante em que a
+        # autoridade retirou a aprovação. Uma revogação com efeito futuro não
+        # invalida uma missão já autorizada; a partir de `revoked_at`, qualquer
+        # uso (inclusive restauração) falha fechado. Sem timestamp válido, a
+        # linha é tratada como revogação imediata — nunca como autorização.
         with self.db._read() as conn:
             revoke = conn.execute(
                 "SELECT revoked_at FROM authorization_revocations WHERE authorization_digest=?",
                 (self.store._digest,)).fetchone()
         if revoke is not None:
-            raise ApprovalError("aprovação revogada")
+            revoked_at = ledger.parse_iso(revoke["revoked_at"])
+            if revoked_at.astimezone(timezone.utc) <= self.store.clock():
+                raise ApprovalError("aprovação revogada")
         self._approved_digests[mission.mission_id] = self.store._digest
         return self.store._digest
 
@@ -245,12 +284,36 @@ class SupervisedTransportBridge:
         return claim
 
     def _ensure_claims_table(self) -> None:
-        """Tabela própria da ponte; não altera o schema do ledger certificado."""
+        """UNIQUE por missão. Banco legado com duplicidades falha fechado."""
         with self.db._write() as conn:
+            row = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' "
+                "AND name='transport_claims'").fetchone()
+            if row is not None:
+                ddl = str(row["sql"] or "").replace(" ", "").lower()
+                if "unique(mission_id)" not in ddl and "primarykey(mission_id)" not in ddl:
+                    dup = conn.execute(
+                        "SELECT mission_id FROM transport_claims "
+                        "GROUP BY mission_id HAVING COUNT(*) > 1").fetchone()
+                    if dup is not None:
+                        raise BridgeError(
+                            "banco legado com claims duplicados; sem exclusão silenciosa")
+                    # Rebuild sem perder histórico: nova tabela, cópia integral,
+                    # troca atômica. Nenhum registro é descartado.
+                    conn.execute(
+                        "CREATE TABLE transport_claims_new ("
+                        "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "
+                        "acquired_at TEXT NOT NULL)")
+                    conn.execute(
+                        "INSERT OR IGNORE INTO transport_claims_new "
+                        "SELECT mission_id, lease_id, acquired_at FROM transport_claims")
+                    conn.execute("DROP TABLE transport_claims")
+                    conn.execute("ALTER TABLE transport_claims_new RENAME TO transport_claims")
+                    return
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS transport_claims ("
-                "mission_id TEXT NOT NULL, lease_id TEXT NOT NULL, "
-                "acquired_at TEXT NOT NULL, PRIMARY KEY (mission_id, lease_id))"
+                "mission_id TEXT PRIMARY KEY, lease_id TEXT NOT NULL, "
+                "acquired_at TEXT NOT NULL)"
             )
 
     def _acquire_claim(self, claim: Claim) -> bool:
@@ -264,12 +327,12 @@ class SupervisedTransportBridge:
                 (claim.mission_id, claim.lease_id, cc.iso(self.store.clock())),
             )
             won = conn.total_changes > before
-            # Titularidade é por missão, não por lease: um segundo lease para
-            # a mesma missão nunca adquire o envio.
-            owners = conn.execute(
+            # UNIQUE(mission_id) no banco: um segundo lease para a mesma missão
+            # nunca insere; a titularidade também é checada explicitamente.
+            owner = conn.execute(
                 "SELECT lease_id FROM transport_claims WHERE mission_id=?",
-                (claim.mission_id,)).fetchall()
-            if len(owners) > 1 or (owners and owners[0]["lease_id"] != claim.lease_id):
+                (claim.mission_id,)).fetchone()
+            if owner is not None and owner["lease_id"] != claim.lease_id:
                 return False
             if won:
                 self._owned.add(claim.mission_id)

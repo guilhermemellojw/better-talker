@@ -2,12 +2,15 @@
 """COORD-TRANSPORT/P10.9 — fail-first de aprovação, receipt, supervisor e unicidade."""
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import timedelta
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -25,6 +28,7 @@ from coord_transport_bridge import (
     BridgeError,
     SupervisedTransportBridge,
     propose_next_mission,
+    supervisor_propose_next,
 )
 from test_communication import report as sample_report
 
@@ -157,10 +161,10 @@ class TransportBridgeTests(unittest.TestCase):
             tampered.restore(self.mission)
 
     def test_leases_distintos_nao_permitem_duas_transmissoes(self):
-        self.bridge.claim(self.mission, target_observation=self._observation())
         bridge2 = SupervisedTransportBridge(self._store(), self.transport)
         bridge2.approve(self.mission, envelope=self.store._envelope,
                         signature=self.store._signature)
+        self.bridge.claim(self.mission, target_observation=self._observation())
         claim1 = self.bridge._claims[self.mission.mission_id]
         claim2 = replace(claim1, lease_id="lease-diferente",
                          request=replace(claim1.request, request_id="req-diferente"))
@@ -196,6 +200,189 @@ class TransportBridgeTests(unittest.TestCase):
         self.assertEqual("PROPOSED-" + nxt.mission_id, nxt.authorization_reference)
         self.assertIsNone(self.store.db.get(nxt.mission_id))
         self.assertEqual(0, len(self.transport.transmit_calls))
+
+
+    # --- P10.11 -------------------------------------------------------
+    def _reconcile(self):
+        self.bridge.claim(self.mission, target_observation=self._observation())
+        self.bridge.transmit(self.mission.mission_id)
+        self.bridge.confirm_delivery(self.mission.mission_id)
+        self.transport.simulate_deliver(self.mission.operation_id)
+        auth = self._authenticated()
+        self.transport.simulate_report(self.mission.operation_id, auth.report)
+        self.bridge.observe(self.mission.mission_id, report=auth, **self._approver())
+        return auth
+
+    def test_aprovacao_expirada_falha_fechado(self):
+        with self.store.db._write() as conn:
+            row = conn.execute(
+                "SELECT approval_json FROM transport_approvals WHERE mission_id=?",
+                (self.mission.mission_id,)).fetchone()
+            material = json.loads(row["approval_json"])
+            material["expires_at"] = cc.iso(cli.NOW - timedelta(seconds=1))
+            raw = cc.canonical_json(material)
+            conn.execute(
+                "UPDATE transport_approvals SET approval_json=?, approval_sha256=? "
+                "WHERE mission_id=?",
+                (raw, __import__("hashlib").sha256(raw.encode()).hexdigest(),
+                 self.mission.mission_id))
+        self.bridge.claim(self.mission)
+        with self.assertRaises(ApprovalError):
+            SupervisedTransportBridge(self._store(), self.transport).restore(self.mission)
+
+    def test_aprovacao_revogada_efetiva_falha_fechado(self):
+        digest = self.store._digest
+        self.bridge.claim(self.mission)
+        with self.store.db._write() as conn:
+            conn.execute(
+                "INSERT INTO authorization_revocations (authorization_digest, approver_id, "
+                "approver_key_fingerprint, trust_policy_sha256, revoked_at, recorded_at, "
+                "reason, nonce, signature, signature_sha256) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (digest, self.store._signer.approver_id, self.store._signer.fingerprint,
+                 self.store._allowlist.digest(), cc.iso(cli.NOW), cc.iso(cli.NOW),
+                 "revogacao", "nonce-rev", "sig", "sha"))
+        with self.assertRaises(ApprovalError):
+            SupervisedTransportBridge(self._store(), self.transport).restore(self.mission)
+
+    def test_revogacao_futura_nao_invalida_aprovacao(self):
+        digest = self.store._digest
+        self.bridge.claim(self.mission)
+        with self.store.db._write() as conn:
+            conn.execute(
+                "INSERT INTO authorization_revocations (authorization_digest, approver_id, "
+                "approver_key_fingerprint, trust_policy_sha256, revoked_at, recorded_at, "
+                "reason, nonce, signature, signature_sha256) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                (digest, self.store._signer.approver_id, self.store._signer.fingerprint,
+                 self.store._allowlist.digest(),
+                 cc.iso(cli.NOW + timedelta(hours=1)), cc.iso(cli.NOW),
+                 "revogacao futura", "nonce-future", "sig", "sha"))
+        claim = SupervisedTransportBridge(self._store(), self.transport).restore(self.mission)
+        self.assertEqual(self.mission.mission_id, claim.mission_id)
+
+    def test_recuperacao_valida_e_reuso_de_aprovacao_consumida(self):
+        self.bridge.claim(self.mission)
+        claim = SupervisedTransportBridge(self._store(), self.transport).restore(self.mission)
+        self.assertEqual(self.mission.mission_id, claim.mission_id)
+        self.bridge.transmit(self.mission.mission_id)
+        self.bridge.confirm_delivery(self.mission.mission_id)
+        self.transport.simulate_deliver(self.mission.operation_id)
+        auth = self._authenticated()
+        self.transport.simulate_report(self.mission.operation_id, auth.report)
+        self.bridge.observe(self.mission.mission_id, report=auth, **self._approver())
+        with self.assertRaises(ApprovalError):
+            self.bridge.approve(self.mission, envelope=self.store._envelope,
+                                signature=self.store._signature)
+
+    def test_supervisor_integrado_apos_conclusao_autenticada(self):
+        with self.assertRaises(BridgeError):
+            supervisor_propose_next(
+                self.bridge, self.mission, mission_id="MISS-NEXT-I",
+                operation_id="OP-NEXT-I", objective="próximo ponto")
+        self._reconcile()
+        nxt = supervisor_propose_next(
+            self.bridge, self.mission, mission_id="MISS-NEXT-I",
+            operation_id="OP-NEXT-I", objective="próximo ponto")
+        self.assertIsNone(self.store.db.get(nxt.mission_id))
+        self.assertEqual(1, len(self.transport.transmit_calls))
+
+    def test_unicidade_banco_e_legado_duplicado(self):
+        self.bridge.claim(self.mission)
+        self.bridge._ensure_claims_table()
+        with self.store.db._read() as conn:
+            ddl = conn.execute(
+                "SELECT sql FROM sqlite_master WHERE name='transport_claims'").fetchone()["sql"]
+        self.assertIn("mission_id TEXT PRIMARY KEY", ddl.replace("\n", " "))
+        with self.store.db._write() as conn:
+            conn.execute("DROP TABLE transport_claims")
+            conn.execute(
+                "CREATE TABLE transport_claims (mission_id TEXT, lease_id TEXT, "
+                "acquired_at TEXT, PRIMARY KEY (mission_id, lease_id))")
+            conn.execute("INSERT INTO transport_claims VALUES (?,?,?)",
+                         (self.mission.mission_id, "a", cc.iso(cli.NOW)))
+            conn.execute("INSERT INTO transport_claims VALUES (?,?,?)",
+                         (self.mission.mission_id, "b", cc.iso(cli.NOW)))
+        with self.assertRaises(BridgeError):
+            self.bridge._ensure_claims_table()
+
+    def test_transmit_concorrente_com_barreira_deterministica(self):
+        barrier = threading.Barrier(2)
+        attempts = []
+
+        class BarrierBridge(SupervisedTransportBridge):
+            def transmit(self, mission_id):
+                barrier.wait(timeout=5)
+                claim = self._claims[mission_id]
+                with self.db._read() as conn:
+                    owner = conn.execute(
+                        "SELECT lease_id FROM transport_claims WHERE mission_id=?",
+                        (mission_id,)).fetchone()
+                if owner is None or owner["lease_id"] != claim.lease_id:
+                    raise BridgeError("claim não titular; sem reenvio")
+                attempts.append(mission_id)
+                return cc.TransportReceipt(
+                    self._claims[mission_id].operation_id, "accepted", "msg-barrier",
+                    {"source": "synthetic-barrier",
+                     "payload_sha256": self._claims[mission_id].request.envelope.payload_sha256,
+                     "operation_id": self._claims[mission_id].operation_id,
+                     "message_id": "msg-barrier"},
+                    self.store.clock())
+
+        b1 = BarrierBridge(self.store, self.transport)
+        b2 = BarrierBridge(self._store(), self.transport)
+        b1.approve(self.mission, envelope=self.store._envelope,
+                   signature=self.store._signature)
+        b2.approve(self.mission, envelope=self.store._envelope,
+                   signature=self.store._signature)
+        c = b1.claim(self.mission)
+        b1._claims[self.mission.mission_id] = c
+        self.assertTrue(b1._acquire_claim(c))
+        c2 = replace(c, lease_id="lease-outro",
+                     request=replace(c.request, request_id="req-outro"))
+        b2._claims[self.mission.mission_id] = c2
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(
+                lambda b: self._try(b, self.mission.mission_id), (b1, b2)))
+        self.assertEqual(1, sum(results))
+        self.assertEqual(1, len(attempts))
+
+    def _try(self, bridge, mission_id):
+        try:
+            bridge.transmit(mission_id)
+            return 1
+        except BridgeError:
+            return 0
+
+    def test_forja_de_hash_e_lease_separados(self):
+        self.bridge.claim(self.mission)
+        self.bridge.transmit(self.mission.mission_id)
+        stored_receipt = self.store.db.get(self.mission.mission_id).receipt_sha256 or "0" * 64
+        stored_lease = self.store._lease_id or ""
+        rep = sample_report(self.mission)
+
+        def validate(receipt_sha, lease_id):
+            sig = self.store._signer.sign(
+                report_signing_material(rep, receipt_sha256=receipt_sha, lease_id=lease_id),
+                namespace="bt-coord-transport-report-v1", directory=self.store_dir)
+            return AuthenticatedReport(rep, sig, receipt_sha, lease_id)
+
+        bad_hash = validate("1" * 64, stored_lease)
+        bad_lease = validate(stored_receipt, "lease-forjado")
+        with self.assertRaises(ApprovalError):
+            bad_hash.validate(
+                operation_id=self.mission.operation_id, mission_id=self.mission.mission_id,
+                agent_id=self.mission.target_agent,
+                session_id=self.mission.target_session_id,
+                allowlist=self.store._allowlist, now=cli.NOW,
+                expected_receipt_sha256=stored_receipt,
+                expected_lease_id=stored_lease, **self._approver())
+        with self.assertRaises(ApprovalError):
+            bad_lease.validate(
+                operation_id=self.mission.operation_id, mission_id=self.mission.mission_id,
+                agent_id=self.mission.target_agent,
+                session_id=self.mission.target_session_id,
+                allowlist=self.store._allowlist, now=cli.NOW,
+                expected_receipt_sha256=stored_receipt,
+                expected_lease_id=stored_lease, **self._approver())
 
 
 if __name__ == "__main__":
