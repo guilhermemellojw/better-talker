@@ -142,6 +142,7 @@ def verify_human_approval(
     mission: cc.MissionEnvelope,
     snapshot,
     now,
+    revocations: tuple = (),
 ) -> str:
     """Valida assinatura e vinculação integral a missão/conteúdo/destinatário."""
     expected = cas.ExpectedOperation(
@@ -162,7 +163,8 @@ def verify_human_approval(
         free_only=snapshot.free_only,
     )
     result = cas.verify_signed_envelope(
-        envelope, signature, allowlist, now=now, expected=expected)
+        envelope, signature, allowlist, now=now, expected=expected,
+        revocations=revocations)
     if not result.accepted:
         raise ApprovalError(f"aprovação não verificável: {result.code}: {result.detail}")
     if (envelope.mission_id != mission.mission_id or

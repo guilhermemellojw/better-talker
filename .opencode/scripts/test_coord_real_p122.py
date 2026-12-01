@@ -135,7 +135,7 @@ class P122Tests(unittest.TestCase):
         os.makedirs(sign_dir, exist_ok=True)
         envlp, sig = p14b.build_envelope(snap, signer=self.signer, allowlist=self.allowlist, now=NOW,
                                          directory=sign_dir, approval_reference=mission.authorization_reference)
-        sdir = os.path.join(self.base, "store", mission.mission_id)
+        sdir = os.path.join(self.base, "store", mission.mission_id + "-" + os.urandom(2).hex())
         store = p14b.SignedOperationStore(
             mission=mission, store_dir=sdir, model=model, now=NOW, target=target,
             authorization_reference=mission.authorization_reference,
@@ -554,33 +554,279 @@ class P122Tests(unittest.TestCase):
             run.transmit(mission)
         self.assertEqual(1, self.state["post_count"])  # sem reenvio
 
+    def _signed_artifact(self, mission=None, *, tamper=None):
+        import base64
+        sid = "ses-p122"; loc = "/home/guilherme/Documentos/better-talker-coord-supervisor-shadow"
+        endpoint = "http://127.0.0.1:4096"
+        info = {"version":"1","pid":1,"hostname":"h","urls":[endpoint]}
+        iid = hashlib.sha256(cc.canonical_json(info).encode()).hexdigest()
+        payload = {"prompt": pilot.PILOT_PROMPT}
+        mission = mission or cc.MissionEnvelope(
+            schema_version=cc.MISSION_SCHEMA_VERSION, project_id="better-talker",
+            repository_id="guilhermemellojw/better-talker", mission_id="MISS-P122",
+            operation_id="OP-P122", coordinator_id="coord",
+            target_agent="A", target_session_id=sid, target_instance_id=iid, target_location=loc,
+            objective="piloto real somente leitura", payload=payload,
+            payload_sha256=cc.payload_sha256(payload), scope="piloto real somente leitura",
+            expected_deliverables=("r",), acceptance_criteria=("identidade da missão devolvida","status explícito","marcador v1"),
+            ownership_constraints=("somente sessão experimental",),
+            authorization_reference="AUTH-P122", created_at=NOW,
+            expires_at=NOW+timedelta(minutes=30), timeout=60)
+        target = cc.TargetIdentity(mission.project_id, mission.repository_id, mission.target_agent,
+                                   mission.target_session_id, mission.target_instance_id, mission.target_location)
+        model = cli.selected_model_for_dispatch(cli.fixture_model_recommendation())
+        snap = p14b.build_snapshot(mission, model=model, now=NOW)
+        snap = p14b.cla.MissionSnapshot(**{**snap.__dict__, "environment": "APPROVED"})
+        sign_dir = os.path.join(self.base, "art-sign"); os.makedirs(sign_dir, exist_ok=True)
+        envlp, sig = p14b.build_envelope(snap, signer=self.signer, allowlist=self.allowlist, now=NOW,
+                                         directory=sign_dir, approval_reference=mission.authorization_reference)
+        mission_dict = {k: getattr(mission, k) for k in mission.__dataclass_fields__}
+        mission_dict["created_at"] = cc.iso(mission.created_at)
+        mission_dict["expires_at"] = cc.iso(mission.expires_at)
+        for k in ("expected_deliverables", "acceptance_criteria", "ownership_constraints"):
+            mission_dict[k] = list(mission_dict[k])
+        art = {
+            "format": "bt-real-approval/v1",
+            "envelope": envlp.canonical_material(),
+            "signature_b64": base64.b64encode(sig).decode("ascii"),
+            "allowlist": self.allowlist.canonical_material(),
+            "snapshot": {k: (list(v) if isinstance(v, tuple) else dict(v) if isinstance(v, dict) else v)
+                         for k, v in snap.__dict__.items()},
+            "mission": mission_dict,
+        }
+        if tamper:
+            tamper(art)
+        return art, mission
+
     def test_entrypoint_protected(self):
         with self.assertRaises(RealPilotBlocked):
             guarded_real_entrypoint(["--allow-real"])
         with self.assertRaises(RealPilotBlocked):
             guarded_real_entrypoint(["--real-approval-ref", REAL_APPROVAL_REF, "--allow-real", "--environment", "APPROVED"])
-        # F2: approval-file verificável com vínculos obrigatórios
-        art = {
-            "approval_reference": "P9-REAL-APPROVAL",
-            "reviewed_head_sha": "a"*40,
-            "mission_id": "MISS-P122",
-            "operation_id": "OP-P122",
-            "target": ["better-talker","guilhermemellojw/better-talker","A","ses-p122","i","/home/guilherme/Documentos/better-talker-coord-supervisor-shadow"],
-            "model": "opencode/hy4-flash-free",
-            "policy": "piloto real somente leitura",
-            "window_start": NOW.isoformat(),
-            "window_end": (NOW+timedelta(hours=1)).isoformat(),
-            "cost_ceiling_usd": "0",
-            "environment": "APPROVED",
-            "authorization_digest": "b"*64,
-            "approver_id": "maintainer",
-            "approver_key_fingerprint": "fp",
-        }
-        pth = os.path.join(self.base, "approval.json")
-        with open(pth, "w", encoding="utf-8") as f:
-            json.dump(art, f)
-        rc = guarded_real_entrypoint(["--allow-real", "--environment", "APPROVED", "--approval-file", pth])
+        # P12.7/F1: JSON não assinado é rejeitado
+        art, _ = self._signed_artifact()
+        unsigned = {k: v for k, v in art.items() if k not in ("envelope", "signature_b64")}
+        pth = os.path.join(self.base, "unsigned.json")
+        with open(pth, "w", encoding="utf-8") as f: json.dump(unsigned, f)
+        with self.assertRaises(RealPilotBlocked):
+            guarded_real_entrypoint(["--allow-real", "--environment", "APPROVED", "--approval-file", pth])
+        # Artefato assinado válido: verificação criptográfica efetiva + ciclo simulado
+        pth2 = os.path.join(self.base, "approval.json")
+        with open(pth2, "w", encoding="utf-8") as f: json.dump(art, f)
+        rc = guarded_real_entrypoint(["--allow-real", "--environment", "APPROVED", "--approval-file", pth2,
+                                      "--executed-head-sha", art["snapshot"]["reviewed_head_sha"],
+                                      "--now", NOW.isoformat(),
+                                      "--simulate"])
         self.assertEqual(0, rc)
+
+    # ---- P12.7 ----
+
+    def test_p127_f2_fabricated_verified_approval_rejected(self):
+        # VerifiedRealApproval fabricado/construído diretamente não é prova na fronteira.
+        endpoint, port = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
+            location="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow")
+        sid="ses-p122"; loc="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow"
+        info={"version":"1","pid":1,"hostname":"h","urls":[endpoint]}
+        iid=hashlib.sha256(cc.canonical_json(info).encode()).hexdigest()
+        payload={"prompt": pilot.PILOT_PROMPT}
+        mission=cc.MissionEnvelope(
+            schema_version=cc.MISSION_SCHEMA_VERSION, project_id="better-talker",
+            repository_id="guilhermemellojw/better-talker", mission_id="MISS-P122",
+            operation_id="OP-P122", coordinator_id="coord",
+            target_agent="A", target_session_id=sid, target_instance_id=iid, target_location=loc,
+            objective="piloto real somente leitura", payload=payload,
+            payload_sha256=cc.payload_sha256(payload), scope="piloto real somente leitura",
+            expected_deliverables=("r",), acceptance_criteria=("identidade da missão devolvida","status explícito","marcador v1"),
+            ownership_constraints=("somente sessão experimental",),
+            authorization_reference="AUTH-P122", created_at=NOW, expires_at=NOW+timedelta(minutes=30), timeout=60)
+        target=cc.TargetIdentity(mission.project_id, mission.repository_id, mission.target_agent,
+                                 mission.target_session_id, mission.target_instance_id, mission.target_location)
+        model=cli.selected_model_for_dispatch(cli.fixture_model_recommendation())
+        snap=p14b.build_snapshot(mission, model=model, now=NOW)
+        snap=p14b.cla.MissionSnapshot(**{**snap.__dict__, "environment": "APPROVED"})
+        sign_dir=os.path.join(self.base, "sign-fab"); os.makedirs(sign_dir, exist_ok=True)
+        envlp,sig=p14b.build_envelope(snap, signer=self.signer, allowlist=self.allowlist, now=NOW,
+                                      directory=sign_dir, approval_reference=mission.authorization_reference)
+        sdir=os.path.join(self.base, "store-fab")
+        store=p14b.SignedOperationStore(
+            mission=mission, store_dir=sdir, model=model, now=NOW, target=target,
+            authorization_reference=mission.authorization_reference,
+            authorization_canonical=mission.authorization_reference,
+            clock=lambda: NOW, cache_dir=sdir,
+            signer=self.signer, allowlist=self.allowlist, envelope=envlp, signature=sig, snapshot=snap,
+            authority_verifier=p14b.AuthorityPort(allowlist=self.allowlist),
+            reconciliation_verifier=p14b.ReconciliationPort(approver=self.signer.approver_key(NOW)),
+            allow_real_transport=True, environment="APPROVED")
+        counter=HttpAttemptCounter(os.path.join(sdir, "http_attempts.json"))
+        inner=InProcessHttpClient(self.state)
+        client=CountingHttpClient(inner, counter)
+        pa=pilot.PilotAuthorization(
+            authorization_id=envlp.authorization_id, maintainer_id="m", approval_reference="P9-REAL-APPROVAL",
+            project_id=mission.project_id, repository_id=mission.repository_id, instance_id=iid,
+            target=target, mission_id=mission.mission_id, mission_identity=cc.canonical_mission_identity(mission),
+            operation_id=mission.operation_id, prompt_sha256=pilot.sha256_text(pilot.PILOT_PROMPT),
+            scope=mission.scope, issued_at=NOW, expires_at=NOW+timedelta(hours=1), approved=True,
+            environment="APPROVED", max_transmissions=1, expected_model=model, endpoint=endpoint)
+        transport=pilot.OpenCodeTransport(client, expected_instance_id=iid, registered_targets=(target,),
+                                          pilot_authorization=pa, allow_write=True, clock=lambda: NOW, mode="real")
+        perm_sha=hashlib.sha256(b"perm").hexdigest()
+        consumer_evidence={"consumer_id":"test-consumer","authorization_reference":"P9-REAL-APPROVAL","session_id":sid,"endpoint":endpoint,"acquired_at":cc.iso(NOW),"expires_at":cc.iso(NOW+timedelta(hours=1)),"lock_scope":"test","verified":True}
+        ce_sha=pilot.consumer_evidence_sha256(consumer_evidence)
+        manifest=pilot.build_runtime_manifest(mission, pa, pilot.sha256_text(pilot.PILOT_PROMPT), endpoint,
+            permission_policy_sha256=perm_sha, admission_basis="new_experimental_session", inbox_evidence="empty:0",
+            repository_source="git-local", admission_authorized=True, exclusive_consumer=True,
+            exclusive_consumer_evidence_sha256=ce_sha, session_cost=0.0)
+        digest=manifest.canonical()
+        approval=pilot.PilotApproval("APP", pa.maintainer_id, "human", "APPROVED", manifest,
+            approval_binding={"manifest_sha256":digest,"bound_material_sha256":digest,"approver_type":"human","approver_id":pa.maintainer_id,"approval_reference":pa.approval_reference})
+        executor=pilot.PilotExecutor(transport, store, approval, endpoint=endpoint, allow_real=True, clock=lambda: NOW,
+                                     observer=lambda: self._good_observation(endpoint))
+        fake = VerifiedRealApproval(
+            approval_reference="P9-REAL-APPROVAL", reviewed_head_sha="a"*40,
+            mission_id=mission.mission_id, operation_id=mission.operation_id,
+            target=target, model="opencode/hy4-flash-free", policy="piloto real somente leitura",
+            window_start=NOW.isoformat(), window_end=(NOW+timedelta(hours=1)).isoformat(),
+            cost_ceiling_usd="0", environment="APPROVED", authorization_digest="0"*64,
+            approver_id="x", approver_key_fingerprint="y")
+        # Construção direta não basta: fronteira deve rejeitar sem evidência assinada válida.
+        # Aqui sabotamos a evidência do store para provar que o objeto não é aceito como prova.
+        store._signature = b"bad"
+        with self.assertRaises(Exception):
+            build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor,
+                                      counter=counter, allow_real=True, environment="APPROVED",
+                                      verified_approval=fake)
+
+    def test_p127_f2_tamper_divergent_authority_expiry_revocation_sha(self):
+        endpoint, port = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
+            location="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow")
+        run, store, mission, counter = self._make(endpoint=endpoint, port=port)
+        envlp, sig, allowlist, snap = store._envelope, store._signature, store._allowlist, store._snapshot
+        # adulteração
+        tampered = envlp.__class__(**{**envlp.__dict__, "approval_reference": "TAMPERED"})
+        with self.assertRaises(Exception):
+            verify_real_execution_approval(envelope=tampered, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW)
+        # autoridade divergente
+        other_signer = DisposableSigner(os.path.join(self.base, "other-keys"))
+        other_allow = p14b.cas.ApproverAllowlist((other_signer.approver_key(NOW),))
+        with self.assertRaises(Exception):
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=other_allow, snapshot=snap, mission=mission, now=NOW)
+        # expiração
+        with self.assertRaises(Exception):
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW+timedelta(days=2))
+        # SHA divergente / efetivamente executado
+        bad_snap = p14b.cla.MissionSnapshot(**{**snap.__dict__, "reviewed_head_sha": "b"*40})
+        with self.assertRaises(Exception):
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=bad_snap, mission=mission, now=NOW)
+        with self.assertRaises(Exception):
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha="c"*40)
+        # revogação
+        import coord_authority_signed as cas
+        revoke_stmt = cas.SignedRevocation(
+            schema=cas.REVOCATION_SCHEMA_VERSION,
+            authorization_digest=cas.authorization_digest(envlp),
+            approver_id=self.signer.approver_id, approver_key_fingerprint=self.signer.fingerprint,
+            trust_policy_sha256=allowlist.digest(), revoked_at=NOW, reason="revoked", nonce="nonce-rev-1")
+        rev_dir = os.path.join(self.base, "rev"); os.makedirs(rev_dir, exist_ok=True)
+        revoke_sig = self.signer.sign(cas.canonical_revocation_bytes(revoke_stmt),
+                                      namespace=cas.REVOCATION_NAMESPACE, directory=rev_dir)
+        with self.assertRaises(Exception):
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW,
+                                           revocations=((revoke_stmt, revoke_sig),))
+
+    def test_p127_f3_alternate_paths_zero_post(self):
+        # Chamadas diretas à bridge/transporte não alcançam POST sem aprovação válida e guards.
+        from coord_transport_bridge import SupervisedTransportBridge
+        from coord_real_pilot import bind_executor_guard
+        # Caso 1: bridge direta sem validador e transporte sem validador => zero POST
+        endpoint, _ = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
+            location="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow")
+        run, store, mission, counter = self._make(endpoint=endpoint, port=4096)
+        run.transport.transmit_validator = None
+        run.bridge.transmit_validator = None
+        raw_bridge = SupervisedTransportBridge(store, run.transport)
+        # sem aprovação no raw_bridge, claim falha fechado; mesmo se aprovado, transmit bloqueia
+        try:
+            raw_bridge.approve(mission, envelope=store._envelope, signature=store._signature)
+        except Exception:
+            pass
+        try:
+            claim = raw_bridge.claim(mission)
+            # remove qualquer guard com validador
+            if run.transport._guard is not None:
+                run.transport._guard.transmit_validator = None
+            run.transport.transmit_validator = None
+            raw_bridge.transmit(mission.mission_id)
+        except Exception:
+            pass
+        self.assertEqual(0, self.state["post_count"])
+        self.assertEqual(0, counter.posts)
+
+        # Caso 2: transporte direto com guard mas sem validador => zero POST
+        endpoint2, _ = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
+            location="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow")
+        run2, store2, mission2, counter2 = self._make(endpoint=endpoint2, port=4096)
+        claim2 = run2.claim(mission2)
+        run2.transport.transmit_validator = None
+        if run2.transport._guard is not None:
+            run2.transport._guard.transmit_validator = None
+        guard = bind_executor_guard(transport=run2.transport, store=store2, claim=claim2, endpoint=endpoint2)
+        guard.transmit_validator = None
+        run2.transport.bind_operation(guard)
+        with self.assertRaises(Exception):
+            run2.transport.transmit(claim2.request)
+        self.assertEqual(0, self.state["post_count"])
+        self.assertEqual(0, counter2.posts)
+
+    def test_p127_valid_approval_single_simulated_attempt(self):
+        endpoint, port = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
+            location="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow")
+        run, store, mission, counter = self._make(endpoint=endpoint, port=port)
+        run.claim(mission)
+        run.transmit(mission)
+        self.assertEqual(1, self.state["post_count"])
+        self.assertEqual(1, counter.posts)
+        # reenvio rejeitado
+        with self.assertRaises(Exception):
+            run.transmit(mission)
+        self.assertEqual(1, self.state["post_count"])
+
+    def test_p127_full_cycle_receipt_report_completed_dedup(self):
+        endpoint, port = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
+            location="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow")
+        run, store, mission, counter = self._make(endpoint=endpoint, port=port)
+        run.claim(mission); run.transmit(mission); run.confirm_delivery(mission.mission_id)
+        rec = store.db.get(mission.mission_id)
+        receipt_sha = rec.receipt_sha256 or "0"*64; lease_id = store._lease_id or ""
+        report = cc.MissionReport(
+            schema_version=cc.REPORT_SCHEMA_VERSION, project_id=mission.project_id, mission_id=mission.mission_id,
+            operation_id=mission.operation_id, agent_id=mission.target_agent, session_id=mission.target_session_id,
+            message_id="msg-assistant-1", status="COMPLETED", head_sha=None, branch=None, pull_request=None,
+            test_evidence=[], blockers=[], artifacts=[], completed_at=NOW,
+            acceptance_results={"identidade da missão devolvida":True,"status explícito":True,"marcador v1":True})
+        self.state["messages"].append({"id":"msg-assistant-1","type":"assistant","agent":mission.target_agent,
+            "sessionID":mission.target_session_id,"reply_to":f"msg-pilot-{mission.operation_id}",
+            "content":[{"type":"text","text":"<!-- BT-COORD-REPORT:v1 -->\ncontract: " + json.dumps(report.to_dict(), sort_keys=True, ensure_ascii=False)}]})
+        rep_dir = os.path.join(self.base, "rep-p127"); os.makedirs(rep_dir, exist_ok=True)
+        auth = emit_authenticated_report(report=report, signer=self.signer, directory=rep_dir,
+                                         receipt_sha256=receipt_sha, lease_id=lease_id)
+        run.observe(mission.mission_id, report=auth, approver_id=self.signer.approver_id,
+                    approver_key_fingerprint=self.signer.fingerprint)
+        self.assertEqual("COMPLETED", store.db.get(mission.mission_id).state)
+        nxt = run.propose_next(mission, mission_id="MISS-NEXT", operation_id="OP-NEXT", objective="seg", now=NOW)
+        nxt2 = run.propose_next(mission, mission_id="MISS-NEXT", operation_id="OP-NEXT", objective="seg", now=NOW)
+        self.assertEqual(nxt.mission_id, nxt2.mission_id)
+
+    def test_p127_unknown_no_resend(self):
+        endpoint, port = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
+            location="/home/guilherme/Documentos/better-talker-coord-supervisor-shadow", ambiguous=True)
+        run, store, mission, counter = self._make(endpoint=endpoint, port=port)
+        run.claim(mission)
+        with self.assertRaises(Exception):
+            run.transmit(mission)
+        self.assertEqual("UNKNOWN", store.db.get(mission.mission_id).state)
+        with self.assertRaises(Exception):
+            run.transmit(mission)
+        self.assertEqual(1, self.state["post_count"])
 
 
 if __name__ == "__main__":

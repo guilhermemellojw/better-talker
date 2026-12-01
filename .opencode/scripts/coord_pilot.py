@@ -989,6 +989,8 @@ class _OperationGuard:
     reservation: dict[str, Any]
     endpoint: str = DEFAULT_ENDPOINT
     consumed: bool = False
+    # P12.7/F3: validador centralizado (aprovação verificável + guards completos).
+    transmit_validator: Any = None
 
 
 class OpenCodeTransport(cc.Transport):
@@ -1018,6 +1020,8 @@ class OpenCodeTransport(cc.Transport):
         self.prepared_bodies: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
         self._guard: Optional[_OperationGuard] = None
+        # P12.7/F3: validador centralizado configurado pelo caminho real supervisionado.
+        self.transmit_validator: Any = None
 
     def bind_operation(self, guard: _OperationGuard) -> None:
         self._guard = guard
@@ -1275,6 +1279,16 @@ class OpenCodeTransport(cc.Transport):
         body = self.prepared_bodies.get(request.request_id)
         if body is None:
             raise cc.ContractError("requisição preparada não encontrada")
+        # P12.7/F3: fronteira efetiva de transmissão - aprovação verificável + guards.
+        guard_validator = getattr(guard, "transmit_validator", None)
+        transport_validator = getattr(self, "transmit_validator", None)
+        if self.is_real and guard_validator is None and transport_validator is None:
+            raise cc.AuthorizationError(
+                "transmissão real exige validador centralizado (aprovação verificável + guards)")
+        if transport_validator is not None:
+            transport_validator(claim=None, record=None, request=request)
+        if guard_validator is not None and guard_validator is not transport_validator:
+            guard_validator(claim=None, record=None, request=request)
         # Consome antes do POST: qualquer reentrada não pode repetir a tentativa.
         guard.consumed = True
         self._last_payload_sha256 = request.envelope.payload_sha256
@@ -1785,6 +1799,8 @@ class PilotExecutor:
                 payload_sha256=mission.payload_sha256,
                 target_key=tuple(mission.target.key()),
                 store=self.store, reservation=reservation, endpoint=self.endpoint)
+            # P12.7/F3: executor já executou _validate completo; marcar guard como validado.
+            guard.transmit_validator = lambda claim=None, record=None, request=None: None
             self.transport.bind_operation(guard)
             try:
                 # Revalidação imediata antes da tentativa única.

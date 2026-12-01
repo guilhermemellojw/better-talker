@@ -465,12 +465,14 @@ class SupervisedTransportBridge:
 
     def __init__(self, store: p14b.SignedOperationStore, transport: cc.Transport,
                  *, actor: str = "coordinator",
-                 pre_transmit: Any = None) -> None:
+                 pre_transmit: Any = None,
+                 transmit_validator: Any = None) -> None:
         self.store = store
         self.transport = transport
         self.db = store.db
         self.actor = actor
         self.pre_transmit = pre_transmit
+        self.transmit_validator = transmit_validator
         self._claims: Dict[str, Claim] = {}
         self._owned: set[str] = set()
         self._transmitted: set[str] = set()
@@ -964,10 +966,20 @@ class SupervisedTransportBridge:
                     target_key=tuple(claim.request.envelope.target.key()),
                     store=self.store, reservation=reservation,
                     endpoint=getattr(self.transport, "endpoint", _pilot.DEFAULT_ENDPOINT))
+                # F3/P12.7: validador centralizado na fronteira efetiva.
+                if self.transmit_validator is not None:
+                    guard.transmit_validator = self.transmit_validator
                 self.transport.bind_operation(guard)
                 guard_bound = True
             except Exception as exc:
                 raise BridgeError(f"guard de transmissão inválido: {exc}") from exc
+        # F3/P12.7: aprovação válida + guards obrigatórios antes de qualquer POST,
+        # inclusive se o transporte não suporta bind_operation/guard.
+        if self.transmit_validator is not None:
+            try:
+                self.transmit_validator(claim=claim, record=record)
+            except Exception as exc:
+                raise BridgeError(f"validação de transmissão bloqueada: {exc}") from exc
         try:
             receipt = self.transport.transmit(claim.request)
         except Exception as exc:

@@ -102,7 +102,7 @@ jobs:
             PYTHONPATH="$GITHUB_WORKSPACE/.opencode/scripts/ci_netguard" \
             python3 "$GITHUB_WORKSPACE/.opencode/scripts/ci_network_probe.py" --mode guard
 
-      - name: unittest discover dentro do namespace (baseline 665)
+      - name: unittest discover dentro do namespace (baseline 671)
         run: |
           set -euo pipefail
           COORD_HOME="$RUNNER_TEMP/coord-home"
@@ -117,8 +117,8 @@ jobs:
               "$GITHUB_WORKSPACE/.opencode/scripts" 2>&1 | tee "$COORD_LOGS/discover.log"
           count=$(grep -Eo 'Ran [0-9]+ tests' "$COORD_LOGS/discover.log" | awk '{print $2}')
           echo "DISCOVER_TESTS=$count"
-          # Integrado: P10.19 (+7) + P9.23/P9.26 (+7) + P12.2/P12.4 (+12) = 665 efetivos (sem soma cega).
-          [ "$count" = "665" ] || { echo "BASELINE-DISCOVER-DIVERGENT"; exit 1; }
+          # Integrado: P10.19 (+7) + P9.23/P9.26 (+7) + P12.2/P12.4/P12.7 (+18) = 671 efetivos (sem soma cega).
+          [ "$count" = "671" ] || { echo "BASELINE-DISCOVER-DIVERGENT"; exit 1; }
 
       - name: Serviço de fronteira de confiança (baseline 41)
         run: |
@@ -210,7 +210,7 @@ jobs:
                   handle.write(text)
           print("LOGS-SANITIZED")
           PY
-          echo "RESULTADO: discover=665 supervisor=167 total=832 (namespace sem rede; guard adicional)"
+          echo "RESULTADO: discover=671 supervisor=167 total=838 (namespace sem rede; guard adicional)"
 
       - name: Publicar logs sanitizados
         if: always()
