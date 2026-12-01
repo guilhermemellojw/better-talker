@@ -353,6 +353,7 @@ class _RealBoundaryValidator:
     wiring que alcancem POST sem passar pelos guards obrigatórios. Não alega
     isolamento contra código arbitrário no mesmo processo.
     """
+    is_p127_boundary = True
 
     def __init__(self, *, store: Any, executor: pilot.PilotExecutor,
                  mission: cc.MissionEnvelope, now_fn, revocations: tuple = (),
@@ -561,6 +562,98 @@ def _current_head_sha(cwd: str | None = None) -> str:
     return out
 
 
+def _load_trust_store(path: str):
+    import coord_authority_signed as cas
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, dict) and "entries" in data:
+        entries_raw = data["entries"]
+        source = data.get("source", "external-trust-store")
+    elif isinstance(data, list):
+        entries_raw = data
+        source = "external-trust-store"
+    else:
+        raise RealPilotBlocked("trust store inválido")
+    entries = []
+    for e in entries_raw:
+        try:
+            revoked_at = e.get("revoked_at")
+            entries.append(cas.ApproverKey(
+                approver_id=e["approver_id"], fingerprint=e["fingerprint"],
+                public_key=e["public_key"],
+                valid_from=datetime.fromisoformat(str(e["valid_from"]).replace("Z", "+00:00")),
+                valid_until=datetime.fromisoformat(str(e["valid_until"]).replace("Z", "+00:00")),
+                revoked_at=datetime.fromisoformat(str(revoked_at).replace("Z", "+00:00")) if revoked_at else None,
+            ))
+        except Exception as exc:
+            raise RealPilotBlocked(f"trust store inválido: {exc}") from exc
+    try:
+        return cas.ApproverAllowlist(tuple(entries), source=source)
+    except Exception as exc:
+        raise RealPilotBlocked(f"trust store inválido: {exc}") from exc
+
+
+def _load_trust_store_from_artifact(art: dict[str, Any]):
+    if not isinstance(art.get("allowlist"), dict):
+        raise RealPilotBlocked("trust store independente ausente e artefato sem allowlist")
+    al = art["allowlist"]
+    return _load_trust_store_data(al, source="simulation-isolated-artifact")
+
+
+def _load_trust_store_data(al: dict[str, Any], *, source: str):
+    import coord_authority_signed as cas
+    entries = []
+    for e in al.get("entries", []):
+        try:
+            revoked_at = e.get("revoked_at")
+            entries.append(cas.ApproverKey(
+                approver_id=e["approver_id"], fingerprint=e["fingerprint"],
+                public_key=e["public_key"],
+                valid_from=datetime.fromisoformat(str(e["valid_from"]).replace("Z", "+00:00")),
+                valid_until=datetime.fromisoformat(str(e["valid_until"]).replace("Z", "+00:00")),
+                revoked_at=datetime.fromisoformat(str(revoked_at).replace("Z", "+00:00")) if revoked_at else None,
+            ))
+        except Exception as exc:
+            raise RealPilotBlocked(f"allowlist inválida: {exc}") from exc
+    try:
+        return cas.ApproverAllowlist(tuple(entries), source=source)
+    except Exception as exc:
+        raise RealPilotBlocked(f"allowlist inválida: {exc}") from exc
+
+
+def _load_revocations(revocations_file: str, art: dict[str, Any], *, simulation_isolated: bool):
+    import coord_authority_signed as cas
+    revocations = []
+    source = "none"
+    if revocations_file:
+        with open(revocations_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        items = data if isinstance(data, list) else data.get("revocations", [])
+        source = "external-revocations-file"
+    else:
+        items = art.get("revocations") or []
+        if items:
+            source = "artifact-revocations"
+        elif simulation_isolated:
+            source = "simulation-isolated-none"
+        else:
+            raise RealPilotBlocked("fonte obrigatória de revogação indisponível; fail-closed")
+    for r in items:
+        st = r.get("statement") or {}
+        sig_r = _b64decode_field(r.get("signature_b64"), "revocation.signature_b64")
+        try:
+            statement = cas.SignedRevocation(
+                schema=st["schema"], authorization_digest=st["authorization_digest"],
+                approver_id=st["approver_id"], approver_key_fingerprint=st["approver_key_fingerprint"],
+                trust_policy_sha256=st["trust_policy_sha256"],
+                revoked_at=datetime.fromisoformat(str(st["revoked_at"]).replace("Z", "+00:00")),
+                reason=st.get("reason", "revoked"), nonce=st["nonce"])
+            revocations.append((statement, sig_r))
+        except Exception as exc:
+            raise RealPilotBlocked(f"revogação inválida: {exc}") from exc
+    return tuple(revocations), source
+
+
 def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
     """F1/P12.7: verificação criptográfica efetiva + ciclo operacional completo simulado.
 
@@ -574,7 +667,10 @@ def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
     p.add_argument("--approval-file", default="", help="Artefato de aprovação assinado")
     p.add_argument("--executed-head-sha", default="", help="SHA efetivamente executado (default: git HEAD)")
     p.add_argument("--simulate", action="store_true", help="Exercita ciclo operacional completo em ambiente simulado")
-    p.add_argument("--now", default="", help="Instante ISO para verificação (testes/simulação controlada)")
+    p.add_argument("--now", default="", help="Instante ISO para verificação (somente simulação isolada)")
+    p.add_argument("--trust-store", default="", help="Trust store independente (JSON allowlist); obrigatório em modo operacional")
+    p.add_argument("--simulation-isolated", action="store_true", help="Permite overrides/simulação isolada; não operacional")
+    p.add_argument("--revocations-file", default="", help="Fonte de revogações verificada (JSON)")
     args = p.parse_args(argv)
     if not args.allow_real:
         raise RealPilotBlocked("caminho real desabilitado por padrão; allow_real explícito requerido")
@@ -583,15 +679,46 @@ def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
     if not args.approval_file:
         raise RealPilotBlocked("aprovação verificável ausente; P9-REAL-APPROVAL textual não é suficiente")
 
+    simulation_isolated = bool(args.simulation_isolated or args.simulate or args.now or args.executed_head_sha)
+    if (args.now or args.executed_head_sha) and not simulation_isolated:
+        raise RealPilotBlocked("overrides de SHA/horário restritos à simulação isolada")
+
     art = _load_approval_artifact(args.approval_file)
     # Rejeita JSON não assinado/estrutural sem evidência criptográfica.
     if not isinstance(art.get("envelope"), dict) or not art.get("signature_b64"):
         raise RealPilotBlocked("JSON não assinado: rejeitado")
-    envelope, signature, allowlist, snapshot, mission, revocations = _reconstruct_approval_artifact(art)
+
+    # C: SHA efetivo obrigatório - fail closed se indisponível.
     executed_head = args.executed_head_sha or _current_head_sha()
-    now = datetime.fromisoformat(args.now.replace("Z", "+00:00")) if args.now else datetime.now(timezone.utc)
-    if now.tzinfo is None:
-        now = now.replace(tzinfo=timezone.utc)
+    if not executed_head or not cc.SHA_PATTERN.fullmatch(executed_head):
+        raise RealPilotBlocked("SHA efetivamente executado indisponível; fail-closed")
+
+    # B: relógio operacional confiável; --now somente simulação isolada.
+    if args.now:
+        now = datetime.fromisoformat(args.now.replace("Z", "+00:00"))
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+    else:
+        now = datetime.now(timezone.utc)
+
+    # A: trust store independente do artefato.
+    if args.trust_store:
+        trust_store = _load_trust_store(args.trust_store)
+        trust_anchor = "external-trust-store"
+    else:
+        if not simulation_isolated:
+            raise RealPilotBlocked("trust store independente obrigatório em modo operacional")
+        trust_store = _load_trust_store_from_artifact(art)
+        trust_anchor = "simulation-isolated-artifact"
+
+    # C: fonte de revogação obrigatória; fail closed se indisponível.
+    revocations, revocation_source = _load_revocations(args.revocations_file, art, simulation_isolated=simulation_isolated)
+
+    envelope, signature, artifact_allowlist, snapshot, mission, _ = _reconstruct_approval_artifact(art)
+    # A: não aceitar allowlist auto-estabelecida como autoridade operacional.
+    if trust_store.digest() != artifact_allowlist.digest():
+        raise RealPilotBlocked("autoridade do artefato diverge do trust store independente")
+    allowlist = trust_store
     # F1: verificação criptográfica efetiva antes de qualquer afirmação de verificação.
     verified = verify_real_execution_approval(
         envelope=envelope, signature=signature, allowlist=allowlist,
@@ -612,6 +739,10 @@ def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
         "cost_ceiling_usd": verified.cost_ceiling_usd,
         "dispatch_enabled": False,
         "real_post": False,
+        "trust_anchor": trust_anchor,
+        "revocation_source": revocation_source,
+        "simulation_isolated": simulation_isolated,
+        "executed_head_sha": executed_head,
     }
 
     if args.simulate:
@@ -619,7 +750,17 @@ def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
             art=art, envelope=envelope, signature=signature, allowlist=allowlist,
             snapshot=snapshot, mission=mission, revocations=revocations,
             executed_head_sha=executed_head or None)
-        result.update(sim)
+        result["simulation"] = {
+            "note": "Execução sintética re-assinada com autoridade/envelope/missão simulados; NÃO é execução do envelope original verificado.",
+            "original_verified_approval": {
+                "approval_reference": verified.approval_reference,
+                "mission_id": verified.mission_id,
+                "operation_id": verified.operation_id,
+                "reviewed_head_sha": verified.reviewed_head_sha,
+                "authorization_digest": verified.authorization_digest,
+            },
+            **sim,
+        }
         result["dispatch_enabled"] = False
         result["real_post"] = False
 
@@ -632,6 +773,7 @@ def _simulate_full_cycle(*, art: dict[str, Any], envelope: Any, signature: bytes
                          revocations: tuple, executed_head_sha: str | None) -> dict[str, Any]:
     """F1: exercita ciclo operacional completo em ambiente simulado, modo real desabilitado."""
     import tempfile, shutil
+    import coord_authority_signed as cas
     import coord_pilot_cli as cli
     base = tempfile.mkdtemp(prefix="p127-entrypoint-")
     try:
@@ -771,6 +913,12 @@ def _simulate_full_cycle(*, art: dict[str, Any], envelope: Any, signature: bytes
         # UNKNOWN sem reenvio: já demonstrado pelo ciclo (single attempt enforced); reportar estado.
         return {
             "simulated_cycle": "completed",
+            "original_envelope_executed": False,
+            "synthetic_authority": True,
+            "synthetic_envelope": True,
+            "simulated_mission_id": mission_sim.mission_id,
+            "simulated_operation_id": mission_sim.operation_id,
+            "simulated_authorization_digest": cas.authorization_digest(envlp_sim),
             "http_posts": counter.posts,
             "receipt_observed": True,
             "report_authenticated": True,

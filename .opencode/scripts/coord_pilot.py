@@ -1282,13 +1282,19 @@ class OpenCodeTransport(cc.Transport):
         # P12.7/F3: fronteira efetiva de transmissão - aprovação verificável + guards.
         guard_validator = getattr(guard, "transmit_validator", None)
         transport_validator = getattr(self, "transmit_validator", None)
-        if self.is_real and guard_validator is None and transport_validator is None:
+
+        def _is_real_validator(v):
+            return v is not None and bool(getattr(v, "is_p127_boundary", False) or getattr(v, "is_operational_boundary", False))
+
+        real_guard = guard_validator if _is_real_validator(guard_validator) else None
+        real_transport = transport_validator if _is_real_validator(transport_validator) else None
+        if self.is_real and real_guard is None and real_transport is None:
             raise cc.AuthorizationError(
                 "transmissão real exige validador centralizado (aprovação verificável + guards)")
-        if transport_validator is not None:
-            transport_validator(claim=None, record=None, request=request)
-        if guard_validator is not None and guard_validator is not transport_validator:
-            guard_validator(claim=None, record=None, request=request)
+        if real_transport is not None:
+            real_transport(claim=None, record=None, request=request)
+        if real_guard is not None and real_guard is not real_transport:
+            real_guard(claim=None, record=None, request=request)
         # Consome antes do POST: qualquer reentrada não pode repetir a tentativa.
         guard.consumed = True
         self._last_payload_sha256 = request.envelope.payload_sha256
@@ -1799,8 +1805,21 @@ class PilotExecutor:
                 payload_sha256=mission.payload_sha256,
                 target_key=tuple(mission.target.key()),
                 store=self.store, reservation=reservation, endpoint=self.endpoint)
-            # P12.7/F3: executor já executou _validate completo; marcar guard como validado.
-            guard.transmit_validator = lambda claim=None, record=None, request=None: None
+            # P12.7/F3+D: validador operacional/criptográfico na fronteira (sem lambda no-op).
+            _ex = self
+            def _guard_validator(claim=None, record=None, request=None):
+                _ex._validate(mission, authorization, prompt)
+                store = _ex.store
+                snap = getattr(store, "_snapshot", None)
+                env = getattr(snap, "environment", getattr(store, "_environment", None))
+                if env not in {"FIXTURE", "SYNTHETIC"} and all(hasattr(store, a) for a in ("_envelope", "_signature", "_allowlist", "_snapshot")):
+                    try:
+                        from coord_real_pilot import verify_real_approval_at_boundary
+                        verify_real_approval_at_boundary(store=store, mission=mission, now=_ex.clock())
+                    except Exception:
+                        raise
+            _guard_validator.is_operational_boundary = True
+            guard.transmit_validator = _guard_validator
             self.transport.bind_operation(guard)
             try:
                 # Revalidação imediata antes da tentativa única.
