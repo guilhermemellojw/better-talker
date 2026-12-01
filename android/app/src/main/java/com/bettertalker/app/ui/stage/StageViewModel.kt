@@ -241,6 +241,11 @@ class StageViewModel(
                         if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
                         else sessionTimer.beginSpeech()
                     }
+                    is AnalysisState.Paused -> {
+                        // P40-C.9: confirma durante pausa sem reiniciar; preserva intervalo pré-pausa.
+                        if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+                        else sessionTimer.beginSpeech()
+                    }
                     else -> {
                         if (detectedAt != null) sessionTimer.markSpeechStarted(detectedAt)
                         else sessionTimer.markSpeechStarted()

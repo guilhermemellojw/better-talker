@@ -49,24 +49,27 @@ class SpeechSessionTimer(
     fun beginSpeech(atMs: Long = clock()) {
         if (!started || speechStarted) return
         speechStarted = true
-        listeningStartMs = atMs
         val stop = speechStopAtMs
+        val release = analysisReleasedAtMs
+        val from = when {
+            stop != null && release == null -> stop // stop antes da liberação => duração 0
+            release != null && atMs < release -> release
+            else -> atMs
+        }
         if (stop != null) {
-            // P40-C.7/C.8: confirmação tardia após stop — clamp no limite inferior de liberação.
-            val release = analysisReleasedAtMs
-            val from = when {
-                release == null -> stop // stop antes da liberação => duração 0
-                atMs < release -> release
-                else -> atMs
-            }
             accumulatedMs = effectiveSpeechMs(from, stop)
+            listeningStartMs = from
+            running = false
+        } else if (explicitPaused) {
+            val pauseAt = if (pauseStartMs > 0L) pauseStartMs else clock()
+            accumulatedMs = effectiveSpeechMs(from, pauseAt)
+            listeningStartMs = from
             running = false
         } else {
-            val release = analysisReleasedAtMs
-            val effectiveStart = if (release != null && atMs < release) release else atMs
-            listeningStartMs = effectiveStart
-            running = !explicitPaused
-            if (explicitPaused && pauseStartMs == 0L) pauseStartMs = effectiveStart
+            val now = clock()
+            accumulatedMs = effectiveSpeechMs(from, now)
+            listeningStartMs = now
+            running = true
         }
     }
 
