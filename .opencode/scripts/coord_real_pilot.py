@@ -1165,18 +1165,71 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
     freshness = REVOCATION_FRESHNESS_SECONDS
     if abs((now_ref - checked_at).total_seconds()) > freshness:
         raise RealPilotBlocked("checked_at fora da janela de frescor; fail-closed")
-    # F4: monotonicidade anti-rollback/replay observada no boundary.
+    # F4: monotonicidade anti-rollback/replay com persistência durável no ledger (não volátil).
     if store is not None:
         prev_anchor = getattr(store, "_p127_last_anchor_epoch", None)
         prev_service = getattr(store, "_p127_last_service_epoch", None)
+        prev_checked = getattr(store, "_p127_last_revocation_checked_at", None)
+        # Carrega de compromisso durável do ledger (meta) - reaproveita Ledger existente.
+        try:
+            db = getattr(store, "db", None)
+            if db is not None and hasattr(db, "get_meta"):
+                raw = db.get_meta(f"revobs:{digest}")
+                if isinstance(raw, str) and raw:
+                    obs = json.loads(raw)
+                    if isinstance(obs, dict):
+                        pa = obs.get("anchor_epoch")
+                        ps = obs.get("service_epoch")
+                        pc = obs.get("checked_at")
+                        if isinstance(pa, int) and (not isinstance(prev_anchor, int) or pa > prev_anchor):
+                            prev_anchor = pa
+                        if isinstance(ps, int) and (not isinstance(prev_service, int) or ps > prev_service):
+                            prev_service = ps
+                        if isinstance(pc, str) and not isinstance(prev_checked, str):
+                            prev_checked = pc
+        except Exception:
+            pass
         if isinstance(prev_anchor, int) and res["anchor_epoch"] < prev_anchor:
             raise RealPilotBlocked("rollback de anchor_epoch detectado; fail-closed")
         if isinstance(prev_service, int) and res["service_epoch"] < prev_service:
             raise RealPilotBlocked("rollback de service_epoch detectado; fail-closed")
+        if isinstance(prev_checked, str):
+            try:
+                prev_dt = _parse_checked_at(prev_checked)
+                if checked_at < prev_dt:
+                    raise RealPilotBlocked("replay de checked_at detectado; fail-closed")
+            except RealPilotBlocked:
+                raise
+            except Exception:
+                pass
+        new_anchor = max(int(res["anchor_epoch"]), int(prev_anchor or 0))
+        new_service = max(int(res["service_epoch"]), int(prev_service or 0))
+        new_checked = checked_at.isoformat()
+        if isinstance(prev_checked, str):
+            try:
+                if _parse_checked_at(prev_checked) > checked_at:
+                    new_checked = prev_checked
+            except Exception:
+                pass
         try:
-            store._p127_last_anchor_epoch = max(int(res["anchor_epoch"]), int(prev_anchor or 0))
-            store._p127_last_service_epoch = max(int(res["service_epoch"]), int(prev_service or 0))
-            store._p127_last_revocation_checked_at = checked_at.isoformat()
+            store._p127_last_anchor_epoch = new_anchor
+            store._p127_last_service_epoch = new_service
+            store._p127_last_revocation_checked_at = new_checked
+        except Exception:
+            pass
+        try:
+            db = getattr(store, "db", None)
+            if db is not None and hasattr(db, "set_meta"):
+                payload = {
+                    "schema": "BT-COORD-REVOBS-V1",
+                    "authorization_digest": digest,
+                    "mission_id": getattr(mission, "mission_id", None),
+                    "operation_id": getattr(mission, "operation_id", None),
+                    "anchor_epoch": new_anchor,
+                    "service_epoch": new_service,
+                    "checked_at": new_checked,
+                }
+                db.set_meta(f"revobs:{digest}", json.dumps(payload, sort_keys=True, separators=(",", ":")))
         except Exception:
             pass
 
@@ -1198,6 +1251,7 @@ def _load_revocation_observation(store: Any) -> dict:
 
     A autoridade é a fonte de revogação/trust service. Esta observação apenas
     impede rollback silencioso de metadados da fonte entre reinicializações.
+    F4: preferir ledger meta (durável) sobre arquivo sidecar controlado pelo executor.
     """
     if store is None:
         return {}
@@ -1207,6 +1261,25 @@ def _load_revocation_observation(store: Any) -> dict:
         "generated_at": getattr(store, "_p127_revocation_source_generated_at", None),
     }
     if any(v is not None for v in st.values()):
+        return st
+    # F4: ledger meta é a persistência durável preferida.
+    try:
+        db = getattr(store, "db", None)
+        mission = getattr(store, "mission", None)
+        mid = getattr(mission, "mission_id", "") if mission is not None else ""
+        if db is not None and hasattr(db, "get_meta"):
+            raw = db.get_meta(f"revsrcobs:{mid}") if mid else None
+            if isinstance(raw, str) and raw:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    for k in ("digest", "version", "generated_at"):
+                        st[k] = data.get(k)
+    except Exception:
+        pass
+    if any(v is not None for v in st.values()):
+        for k in ("digest", "version", "generated_at"):
+            try: setattr(store, f"_p127_revocation_source_{k}", st[k])
+            except Exception: pass
         return st
     p = _revocation_observation_path(store)
     if p and os.path.exists(p):
@@ -1224,13 +1297,23 @@ def _load_revocation_observation(store: Any) -> dict:
 
 
 def _save_revocation_observation(store: Any, *, digest: str, version: Any, generated_at: Any) -> None:
-    """Persiste observação monotônica no store dir (não autoridade independente)."""
+    """Persiste observação monotônica. F4: ledger meta é persistência durável preferida."""
     if store is None:
         return
     try:
         store._p127_revocation_source_digest = digest
         if version is not None: store._p127_revocation_source_version = version
         if generated_at is not None: store._p127_revocation_source_generated_at = generated_at
+    except Exception:
+        pass
+    # F4: persistir no ledger meta (durável, reaproveita Ledger existente).
+    try:
+        db = getattr(store, "db", None)
+        mission = getattr(store, "mission", None)
+        mid = getattr(mission, "mission_id", "") if mission is not None else ""
+        if db is not None and hasattr(db, "set_meta") and mid:
+            payload = {"schema": "BT-COORD-REVOCATION-OBSERVATION-V1", "mission_id": mid, "digest": digest, "version": version, "generated_at": generated_at}
+            db.set_meta(f"revsrcobs:{mid}", json.dumps(payload, sort_keys=True, separators=(",", ":")))
     except Exception:
         pass
     p = _revocation_observation_path(store)
