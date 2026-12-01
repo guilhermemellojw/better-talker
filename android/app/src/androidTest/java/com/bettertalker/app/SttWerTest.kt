@@ -234,7 +234,7 @@ class SttWerTest {
         var i = 0
         while (i < samples.size) {
             val end = minOf(i + chunk, samples.size)
-            consume(vad.feed(samples.copyOfRange(i, end)))
+            for (seg in vad.feed(samples.copyOfRange(i, end))) consume(seg)
             i = end
         }
         consume(vad.flush())
