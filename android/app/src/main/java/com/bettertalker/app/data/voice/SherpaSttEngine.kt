@@ -53,7 +53,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
     /** Chamado quando o modelo termina de carregar (na main). */
     private var readyCb: (() -> Unit)? = null
 
-    private var onSpeechStartCb: () -> Unit = {}
+    private var onSpeechStartCb: (Long) -> Unit = {}
     private var onPartialCb: (String) -> Unit = {}
     private var onFinalCb: (String) -> Unit = {}
     private var onErrorCb: (String) -> Unit = {}
@@ -78,7 +78,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
 
     override fun start(
         onReady: () -> Unit,
-        onSpeechStart: () -> Unit,
+        onSpeechStart: (Long) -> Unit,
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onError: (String) -> Unit,
@@ -114,7 +114,9 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                         val segment = vad.feed(floats)
                         if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
                             if (speechStartNotified.compareAndSet(false, true)) {
-                                main.post { if (gen == generation.get()) onSpeechStartCb() }
+                                val detectedAtMs = System.nanoTime() / 1_000_000L
+
+                                main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                             }
                         }
                         if (segment != null) enqueueDecode(segment, gen)
@@ -226,7 +228,9 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                             val segment = vad.feed(floats)
                             if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
                                 if (speechStartNotified.compareAndSet(false, true)) {
-                                    main.post { if (gen == generation.get()) onSpeechStartCb() }
+                                    val detectedAtMs = System.nanoTime() / 1_000_000L
+
+                                    main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                                 }
                             }
                             if (segment != null) enqueueDecode(segment, gen)
@@ -246,7 +250,9 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                     val segment = vad.feed(floats)
                     if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
                         if (speechStartNotified.compareAndSet(false, true)) {
-                            main.post { if (gen == generation.get()) onSpeechStartCb() }
+                            val detectedAtMs = System.nanoTime() / 1_000_000L
+
+                            main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                         }
                     }
                     if (segment != null) enqueueDecode(segment, gen)

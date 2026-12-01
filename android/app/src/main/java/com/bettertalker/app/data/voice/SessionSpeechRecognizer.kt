@@ -309,9 +309,9 @@ class SessionSpeechRecognizer internal constructor(
                     startCaptureWatchdog()
                 }
             },
-            onSpeechStart = {
+            onSpeechStart = { detectedAtMs ->
                 if (gen != localCaptureGeneration) return@start
-                confirmSpeechDetected(clock())
+                confirmSpeechDetected(detectedAtMs)
             },
             onPartial = { text ->
                 if (gen != localCaptureGeneration) return@start

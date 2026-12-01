@@ -231,12 +231,20 @@ class StageViewModel(
             sessionStt.speechStarted.collect { started ->
                 if (!started) return@collect
                 val detectedAt = sessionStt.speechDetectedAtClockMs().takeIf { it > 0L }
-                if (_analysisState.value is AnalysisState.Listening) {
-                    if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
-                    else sessionTimer.beginSpeech()
-                } else {
-                    if (detectedAt != null) sessionTimer.markSpeechStarted(detectedAt)
-                    else sessionTimer.markSpeechStarted()
+                when (_analysisState.value) {
+                    is AnalysisState.Listening -> {
+                        if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+                        else sessionTimer.beginSpeech()
+                    }
+                    is AnalysisState.Processing -> {
+                        // P40-C.7: confirmação tardia — absorve só até limite válido de captura.
+                        if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+                        else sessionTimer.beginSpeech()
+                    }
+                    else -> {
+                        if (detectedAt != null) sessionTimer.markSpeechStarted(detectedAt)
+                        else sessionTimer.markSpeechStarted()
+                    }
                 }
             }
         }
@@ -608,9 +616,11 @@ class StageViewModel(
             current !is AnalysisState.Processing
         ) return
         val warning = (current as? AnalysisState.Interrupted)?.message
+        val speechStopAtMs = System.nanoTime() / 1_000_000L
         if (current is AnalysisState.Preparing || current is AnalysisState.Listening) {
             sessionTimer.pause()
         }
+        sessionTimer.setSpeechStopAt(speechStopAtMs)
         analysisUsedLocalEngine = analysisUsedLocalEngine || sessionStt.localEngineActive.value
         prepareFallbackJob?.cancel()
         prepareFallbackJob = null
@@ -695,6 +705,12 @@ class StageViewModel(
     private fun finishAnalysis(transcript: String, warning: String?) {
         analysisTimerJob?.cancel()
         analysisTimerJob = null
+        // P40-C.7: absorver confirmação tardia que chegou após setSpeechStopAt.
+        if (sessionStt.speechStarted.value) {
+            val detectedAt = sessionStt.speechDetectedAtClockMs().takeIf { it > 0L }
+            if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+            else sessionTimer.beginSpeech()
+        }
         val speechSec = sessionTimer.speechSeconds().toInt()
         val sessionSec = sessionTimer.sessionSeconds().toInt()
         val target = speechText.ifBlank { _content.value }

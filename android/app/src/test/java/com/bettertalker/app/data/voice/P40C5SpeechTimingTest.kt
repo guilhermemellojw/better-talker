@@ -19,12 +19,12 @@ class P40C5SpeechTimingTest {
         override val modelSizeBytes = 1L
         var starts = 0; var stops = 0; var cancels = 0; var releases = 0; var resumes = 0
         var readyCb: (() -> Unit)? = null
-        var speechStartCb: (() -> Unit)? = null
+        var speechStartCb: ((Long) -> Unit)? = null
         var partialCb: ((String) -> Unit)? = null
         var finalCb: ((String) -> Unit)? = null
         var errorCb: ((String) -> Unit)? = null
         var stopDone: (() -> Unit)? = null
-        override fun start(onReady: () -> Unit, onSpeechStart: () -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit) {
+        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit) {
             starts++; readyCb = onReady; speechStartCb = onSpeechStart; partialCb = onPartial; finalCb = onFinal; errorCb = onError; onReady()
         }
         override fun pause() {}
@@ -75,7 +75,7 @@ class P40C5SpeechTimingTest {
         r.startSession()
         val e = engines[0]
         now = 2_000L
-        e.speechStartCb?.invoke() // VAD detectou fala
+        e.speechStartCb?.invoke(now) // VAD detectou fala
         assertTrue(r.speechStarted.value)
         assertEquals(2_000L, r.speechDetectedAtClockMs())
         assertEquals("", r.transcript.value) // sem transcrição ainda
@@ -93,7 +93,7 @@ class P40C5SpeechTimingTest {
         r.startSession()
         val e = engines[0]
         now = 3_000L
-        e.speechStartCb?.invoke()
+        e.speechStartCb?.invoke(now)
         now = 28_000L
         e.finalCb?.invoke("segmento atrasado")
         assertEquals(3_000L, r.speechDetectedAtClockMs())
@@ -109,7 +109,7 @@ class P40C5SpeechTimingTest {
         val e = engines[0]
         // fala contínua: VAD detecta cedo, segmentos chegam depois
         now = 1_000L
-        e.speechStartCb?.invoke()
+        e.speechStartCb?.invoke(now)
         now = 10_000L
         e.finalCb?.invoke("primeira parte")
         now = 20_000L
@@ -146,7 +146,7 @@ class P40C5SpeechTimingTest {
         r.startSession()
         val e = engines[0]
         now = 2_000L
-        e.speechStartCb?.invoke()
+        e.speechStartCb?.invoke(now)
         assertEquals(2_000L, r.speechDetectedAtClockMs())
         r.pauseSession()
         assertEquals(2_000L, r.speechDetectedAtClockMs())
@@ -163,17 +163,17 @@ class P40C5SpeechTimingTest {
         r.startSession()
         val eA = engines[0]
         now = 2_000L
-        eA.speechStartCb?.invoke()
+        eA.speechStartCb?.invoke(now)
         r.cancelSession()
         r.startSession()
         val eB = engines[1]
         now = 10_000L
-        eA.speechStartCb?.invoke() // obsoleto
+        eA.speechStartCb?.invoke(now) // obsoleto
         eA.finalCb?.invoke("vazado")
         assertFalse("nova sessão não deve herdar fala antiga sem evidência", r.speechStarted.value)
         assertEquals("", r.transcript.value)
         now = 11_000L
-        eB.speechStartCb?.invoke()
+        eB.speechStartCb?.invoke(now)
         assertTrue(r.speechStarted.value)
         assertEquals(11_000L, r.speechDetectedAtClockMs())
     }

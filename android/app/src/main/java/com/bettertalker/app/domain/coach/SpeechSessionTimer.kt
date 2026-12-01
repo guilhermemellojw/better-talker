@@ -7,12 +7,18 @@ package com.bettertalker.app.domain.coach
 class SpeechSessionTimer(
     private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
+    private data class PauseInterval(val startMs: Long, var endMs: Long)
+
     private var sessionStartMs: Long = 0L
     private var listeningStartMs: Long = 0L
     private var accumulatedMs: Long = 0L
     private var running: Boolean = false
     private var started: Boolean = false
     private var speechStarted: Boolean = false
+    private var speechStopAtMs: Long? = null
+    private var explicitPaused: Boolean = false
+    private var pauseStartMs: Long = 0L
+    private val pauseIntervals = mutableListOf<PauseInterval>()
 
     val isRunning: Boolean get() = running
 
@@ -24,6 +30,10 @@ class SpeechSessionTimer(
         running = false
         started = true
         speechStarted = false
+        speechStopAtMs = null
+        explicitPaused = false
+        pauseStartMs = 0L
+        pauseIntervals.clear()
     }
 
     /** Marca a primeira fala sem iniciar a contagem (ex.: pausado). */
@@ -38,7 +48,15 @@ class SpeechSessionTimer(
         if (!started || speechStarted) return
         speechStarted = true
         listeningStartMs = atMs
-        running = true
+        val stop = speechStopAtMs
+        if (stop != null) {
+            // P40-C.7: confirmação tardia após stop — conta só intervalo válido, sem pausas.
+            accumulatedMs = effectiveSpeechMs(atMs, stop)
+            running = false
+        } else {
+            running = !explicitPaused
+            if (explicitPaused && pauseStartMs == 0L) pauseStartMs = atMs
+        }
     }
 
     /**
@@ -48,25 +66,52 @@ class SpeechSessionTimer(
      */
     fun beginListeningAfterPrepare() {
         if (!started || !speechStarted || running) return
+        if (speechStopAtMs != null) return // encerrado: não reinicia
+        if (explicitPaused) return
         listeningStartMs = clock()
         running = true
     }
 
+    /** P40-C.7: limite temporal válido da captura (antes de Processing). */
+    fun setSpeechStopAt(atMs: Long) {
+        if (speechStopAtMs == null) speechStopAtMs = atMs
+        val stop = speechStopAtMs ?: atMs
+        if (explicitPaused) {
+            closePauseInterval(stop)
+        }
+        if (running) {
+            accumulatedMs += (stop - listeningStartMs).coerceAtLeast(0L)
+            running = false
+        }
+    }
+
     fun pause() {
-        if (!running) return
-        accumulatedMs += (clock() - listeningStartMs).coerceAtLeast(0L)
-        running = false
+        if (explicitPaused) return
+        val now = speechStopAtMs?.coerceAtMost(clock()) ?: clock()
+        if (running) {
+            accumulatedMs += (now - listeningStartMs).coerceAtLeast(0L)
+            running = false
+        }
+        explicitPaused = true
+        pauseStartMs = now
     }
 
     fun resume() {
-        if (running || !started || !speechStarted) return
+        if (!explicitPaused) return
+        val now = speechStopAtMs?.coerceAtMost(clock()) ?: clock()
+        closePauseInterval(now)
+        explicitPaused = false
+        pauseStartMs = 0L
+        if (!started || !speechStarted || speechStopAtMs != null) return
         listeningStartMs = clock()
         running = true
     }
 
     fun speechSeconds(): Long {
         if (!speechStarted) return 0L
-        val extra = if (running) (clock() - listeningStartMs).coerceAtLeast(0L) else 0L
+        val stop = speechStopAtMs
+        val now = if (stop != null) stop.coerceAtMost(clock()) else clock()
+        val extra = if (running) (now - listeningStartMs).coerceAtLeast(0L) else 0L
         return (accumulatedMs + extra) / 1_000L
     }
 
@@ -82,5 +127,33 @@ class SpeechSessionTimer(
         running = false
         started = false
         speechStarted = false
+        speechStopAtMs = null
+        explicitPaused = false
+        pauseStartMs = 0L
+        pauseIntervals.clear()
+    }
+
+    private fun closePauseInterval(endMs: Long) {
+        if (pauseStartMs <= 0L) return
+        val end = endMs.coerceAtLeast(pauseStartMs)
+        pauseIntervals += PauseInterval(pauseStartMs, end)
+        pauseStartMs = 0L
+    }
+
+    private fun effectiveSpeechMs(fromMs: Long, toMs: Long): Long {
+        if (toMs <= fromMs) return 0L
+        var paused = 0L
+        for (interval in pauseIntervals) {
+            val overlapStart = maxOf(fromMs, interval.startMs)
+            val overlapEnd = minOf(toMs, interval.endMs)
+            if (overlapEnd > overlapStart) paused += overlapEnd - overlapStart
+        }
+        if (explicitPaused && pauseStartMs > 0L) {
+            val pauseEnd = speechStopAtMs ?: toMs
+            val overlapStart = maxOf(fromMs, pauseStartMs)
+            val overlapEnd = minOf(toMs, pauseEnd)
+            if (overlapEnd > overlapStart) paused += overlapEnd - overlapStart
+        }
+        return (toMs - fromMs - paused).coerceAtLeast(0L)
     }
 }

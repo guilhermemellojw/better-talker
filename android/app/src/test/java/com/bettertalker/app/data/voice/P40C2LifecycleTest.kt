@@ -27,11 +27,11 @@ class P40C2LifecycleTest {
         var cancels = 0
         var releases = 0
         var readyCb: (() -> Unit)? = null
-        var speechStartCb: (() -> Unit)? = null
+        var speechStartCb: ((Long) -> Unit)? = null
         var partialCb: ((String) -> Unit)? = null
         var finalCb: ((String) -> Unit)? = null
         var errorCb: ((String) -> Unit)? = null
-        override fun start(onReady: () -> Unit, onSpeechStart: () -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit) {
+        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit) {
             starts++; readyCb = onReady; speechStartCb = onSpeechStart; partialCb = onPartial; finalCb = onFinal; errorCb = onError; onReady()
         }
         override fun pause() { pauses++ }
