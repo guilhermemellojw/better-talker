@@ -25,7 +25,7 @@
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
 | [#110 — COORD-REAL/P12.2: candidato integrado real supervisionado mínimo (draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/110) | Outros | `9a6be7bdfee1` | Verde (com ignorados) |
-| [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `51d9d3326ccc` | Pendente |
+| [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `51d9d3326ccc` | Verde |
 | [#108 — DEBUG-FIRST/P38-B — consolidated debug candidate (Draft)](https://github.com/guilhermemellojw/better-talker/pull/108) | Outros | `b7a4240adc33` | Verde (com ignorados) |
 | [#107 — DEBUG-FIRST/P36-A — rótulos do Palco completos em landscape (Draft)](https://github.com/guilhermemellojw/better-talker/pull/107) | Outros | `a86d94d9c599` | Verde |
 | [#106 — DEBUG-FIRST/P36-C — mensagem coerente quando provider indisponível (P35-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/106) | Outros | `c1e2243bf872` | Verde (com ignorados) |
@@ -95,7 +95,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 2.7 dias (referência fixa: 2026-12-01).
-- Estados de check dos PRs abertos: Falhou=1, Pendente=1, Verde=9, Verde (com ignorados)=15.
+- Estados de check dos PRs abertos: Falhou=1, Verde=10, Verde (com ignorados)=15.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
