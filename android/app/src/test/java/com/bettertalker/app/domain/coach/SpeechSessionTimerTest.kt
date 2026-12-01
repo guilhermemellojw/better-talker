@@ -46,6 +46,18 @@ class SpeechSessionTimerTest {
     }
 
     @Test
+    fun falaDetectadaAntesDaPrimeiraTranscricaoPodeSerRetrodatada() {
+        var now = 0L
+        val timer = SpeechSessionTimer { now }
+        timer.start()
+        now = 25_000 // transcrição chegou 25s depois, mas fala foi detectada em 5s
+        timer.beginSpeech(atMs = 5_000)
+        now = 30_000
+        assertEquals("deve contar desde detecção, não desde transcrição", 25, timer.speechSeconds())
+        assertEquals(30, timer.sessionSeconds())
+    }
+
+    @Test
     fun resetZeraOsDoisTempos() {
         var now = 0L
         val timer = SpeechSessionTimer { now }

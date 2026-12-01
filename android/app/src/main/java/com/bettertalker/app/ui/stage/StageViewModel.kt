@@ -95,14 +95,19 @@ class StageViewModel(
     /** Preferência de motor STT observada (sem bloquear a main). */
     private val sttEnginePref: kotlinx.coroutines.flow.StateFlow<String> =
         settings.sttEngine.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, "system")
-    private val sessionStt = SessionSpeechRecognizer(appCtx) {
-        // Motor por sessão: Sherpa (offline) se selecionado e modelo pronto.
-        if (sttEnginePref.value == "sherpa") {
-            SherpaSttEngine(appCtx).takeIf { it.isAvailable() }
-        } else null
-    }
+    private val sessionStt = SessionSpeechRecognizer(
+        context = appCtx,
+        engineProvider = {
+            // Motor por sessão: Sherpa (offline) se selecionado e modelo pronto.
+            if (sttEnginePref.value == "sherpa") {
+                SherpaSttEngine(appCtx).takeIf { it.isAvailable() }
+            } else null
+        },
+    )
     private val _analysisState = MutableStateFlow<AnalysisState>(AnalysisState.Idle)
     val analysisState: StateFlow<AnalysisState> = _analysisState.asStateFlow()
+    /** P40-C.5: identidade efetiva do motor da sessão concluída (sobrevive a finalizeStopped). */
+    private var analysisUsedLocalEngine: Boolean = false
 
     /** true quando o motor local (sherpa) está ativo nesta sessão. */
     val localSttActive: StateFlow<Boolean> = sessionStt.localEngineActive
@@ -220,15 +225,18 @@ class StageViewModel(
                 }
             }
         }
-        // O relógio de fala começa na PRIMEIRA fala, não no toque: evita
-        // penalizar quem demora alguns segundos para começar.
+        // O relógio de fala começa na PRIMEIRA fala detectada (VAD/onBeginning+texto),
+        // não na primeira transcrição: evita inflar WPM por latência de STT.
         viewModelScope.launch {
             sessionStt.speechStarted.collect { started ->
                 if (!started) return@collect
+                val detectedAt = sessionStt.speechDetectedAtClockMs().takeIf { it > 0L }
                 if (_analysisState.value is AnalysisState.Listening) {
-                    sessionTimer.beginSpeech()
+                    if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+                    else sessionTimer.beginSpeech()
                 } else {
-                    sessionTimer.markSpeechStarted()
+                    if (detectedAt != null) sessionTimer.markSpeechStarted(detectedAt)
+                    else sessionTimer.markSpeechStarted()
                 }
             }
         }
@@ -481,8 +489,10 @@ class StageViewModel(
         sessionStt.cancelSession()
         sessionTimer.start()
         _analysisElapsed.value = 0
+        analysisUsedLocalEngine = false
         _analysisState.value = AnalysisState.Preparing
         sessionStt.startSession()
+        analysisUsedLocalEngine = sessionStt.localEngineActive.value
         startPrepareFallback()
     }
 
@@ -505,6 +515,7 @@ class StageViewModel(
         sessionTimer.resume()
         _analysisState.value = AnalysisState.Preparing
         sessionStt.resumeSession()
+        analysisUsedLocalEngine = analysisUsedLocalEngine || sessionStt.localEngineActive.value
         startPrepareFallback()
     }
 
@@ -600,6 +611,7 @@ class StageViewModel(
         if (current is AnalysisState.Preparing || current is AnalysisState.Listening) {
             sessionTimer.pause()
         }
+        analysisUsedLocalEngine = analysisUsedLocalEngine || sessionStt.localEngineActive.value
         prepareFallbackJob?.cancel()
         prepareFallbackJob = null
         prepareCountdownJob?.cancel()
@@ -704,7 +716,12 @@ class StageViewModel(
             .joinToString(" ")
             .ifBlank { null }
         _analysisElapsed.value = speechSec.toLong()
-        _analysisState.value = AnalysisState.Result(metrics, feedback, combinedWarning)
+        _analysisState.value = AnalysisState.Result(
+            metrics = metrics,
+            feedback = feedback,
+            warning = combinedWarning,
+            usedLocalEngine = analysisUsedLocalEngine,
+        )
         // A transcrição não sobrevive ao cálculo: só métricas/feedback ficam.
         sessionStt.clearTranscript()
     }

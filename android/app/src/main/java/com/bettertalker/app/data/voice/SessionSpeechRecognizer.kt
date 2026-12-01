@@ -86,6 +86,7 @@ class SessionSpeechRecognizer internal constructor(
         context != null && SpeechRecognizer.isRecognitionAvailable(context)
     },
     private val engineProvider: () -> SttEngine? = { null },
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
 
     private val poster: SessionPoster = poster ?: object : SessionPoster {
@@ -125,6 +126,26 @@ class SessionSpeechRecognizer internal constructor(
     /** true a partir da primeira fala detectada (não do toque em Analisar). */
     private val _speechStarted = MutableStateFlow(false)
     val speechStarted: StateFlow<Boolean> = _speechStarted.asStateFlow()
+    /** Instante monotônico (clock injetável) da fala confirmada; 0 se ainda não detectada. */
+    @Volatile private var speechDetectedAtClockMs: Long = 0L
+    /** Candidato (onBeginningOfSpeech no sistema) aguardando confirmação por texto. */
+    @Volatile private var speechCandidateAtClockMs: Long = 0L
+    fun speechDetectedAtClockMs(): Long = speechDetectedAtClockMs
+
+    private fun confirmSpeechDetected(atMs: Long = clock()) {
+        if (_speechStarted.value) return
+        speechDetectedAtClockMs = atMs
+        _speechStarted.value = true
+    }
+
+    private fun confirmSpeechFromCandidate() {
+        if (_speechStarted.value) return
+        val candidate = speechCandidateAtClockMs
+        val now = clock()
+        val at = if (candidate > 0L && now - candidate in 0L..SYSTEM_CANDIDATE_MAX_AGE_MS) candidate else now
+        speechDetectedAtClockMs = at
+        _speechStarted.value = true
+    }
 
     /** true quando a sessão atual usa o motor local (sherpa), sem rede. */
     private val _localEngineActive = MutableStateFlow(false)
@@ -145,6 +166,8 @@ class SessionSpeechRecognizer internal constructor(
             paused = false
             stopRequested = false
             _speechStarted.value = false
+            speechDetectedAtClockMs = 0L
+            speechCandidateAtClockMs = 0L
             _state.value = SessionSpeechState.Preparing
             startLocalEngine(engine)
             return
@@ -162,6 +185,8 @@ class SessionSpeechRecognizer internal constructor(
         stopRequested = false
         retryCount = 0
         _speechStarted.value = false
+        speechDetectedAtClockMs = 0L
+        speechCandidateAtClockMs = 0L
         // Preparing até onReadyForSpeech: o início da fala não deve ser
         // consumido enquanto o serviço ainda está abrindo o microfone.
         _state.value = SessionSpeechState.Preparing
@@ -278,19 +303,22 @@ class SessionSpeechRecognizer internal constructor(
                     startCaptureWatchdog()
                 }
             },
+            onSpeechStart = {
+                if (gen != localCaptureGeneration) return@start
+                confirmSpeechDetected(clock())
+            },
             onPartial = { text ->
                 if (gen != localCaptureGeneration) return@start
                 _partial.value = text
-                if (text.any(Char::isLetterOrDigit)) {
-                    _speechStarted.value = true
-                }
+                // P40-C.5: início de fala já vem por onSpeechStart; texto só confirma atividade.
+                if (text.any(Char::isLetterOrDigit)) confirmSpeechDetected(clock())
             },
             onFinal = { text ->
                 if (gen != localCaptureGeneration) return@start
                 if (text.isNotBlank()) {
                     accumulator.addFinal(text)
                     _transcript.value = accumulator.transcript()
-                    _speechStarted.value = true
+                    confirmSpeechDetected(clock())
                 }
             },
             onError = { msg ->
@@ -350,6 +378,8 @@ class SessionSpeechRecognizer internal constructor(
         _transcript.value = ""
         _partial.value = ""
         _speechStarted.value = false
+        speechDetectedAtClockMs = 0L
+        speechCandidateAtClockMs = 0L
         _state.value = SessionSpeechState.Idle
     }
 
@@ -385,8 +415,10 @@ class SessionSpeechRecognizer internal constructor(
             }
 
             override fun onBeginningOfSpeech() {
-                // Ruído de fundo também dispara; o relógio de fala começa no
-                // primeiro texto parcial.
+                // P40-C.5: candidato temporal; confirmação só com texto reconhecido.
+                if (active && !paused && !_speechStarted.value && speechCandidateAtClockMs == 0L) {
+                    speechCandidateAtClockMs = clock()
+                }
             }
 
             override fun onRmsChanged(rmsdB: Float) {}
@@ -411,9 +443,9 @@ class SessionSpeechRecognizer internal constructor(
                 if (text.isNotBlank()) {
                     accumulator.addFinal(text)
                     _transcript.value = accumulator.transcript()
-                    _speechStarted.value = true
+                    confirmSpeechFromCandidate()
                     retryCount = 0
-                        }
+                }
                 _partial.value = ""
                 if (stopRequested) {
                     finalizeStopped()
@@ -429,8 +461,8 @@ class SessionSpeechRecognizer internal constructor(
                     .orEmpty()
                 _partial.value = text.trim()
                 if (text.any(Char::isLetterOrDigit)) {
-                    _speechStarted.value = true
-                        }
+                    confirmSpeechFromCandidate()
+                }
             }
 
             override fun onEvent(eventType: Int, params: Bundle?) {}
@@ -606,5 +638,7 @@ class SessionSpeechRecognizer internal constructor(
         internal const val LOCAL_ENGINE_UNAVAILABLE_MESSAGE =
             "O motor de voz local não está disponível. Verifique o modelo local e toque em Retomar."
         private const val CAPTURE_WATCHDOG_MS = 4_000L
+        /** P40-C.5: janela máxima para confirmar candidato onBeginningOfSpeech com texto. */
+        private const val SYSTEM_CANDIDATE_MAX_AGE_MS = 10_000L
     }
 }

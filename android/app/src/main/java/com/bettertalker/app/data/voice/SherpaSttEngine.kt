@@ -53,9 +53,11 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
     /** Chamado quando o modelo termina de carregar (na main). */
     private var readyCb: (() -> Unit)? = null
 
+    private var onSpeechStartCb: () -> Unit = {}
     private var onPartialCb: (String) -> Unit = {}
     private var onFinalCb: (String) -> Unit = {}
     private var onErrorCb: (String) -> Unit = {}
+    private val speechStartNotified = AtomicBoolean(false)
 
     private val transcript = StringBuilder()
 
@@ -76,10 +78,12 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
 
     override fun start(
         onReady: () -> Unit,
+        onSpeechStart: () -> Unit,
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onError: (String) -> Unit,
     ) {
+        onSpeechStartCb = onSpeechStart
         onPartialCb = onPartial
         onFinalCb = onFinal
         onErrorCb = onError
@@ -96,6 +100,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         val gen = generation.incrementAndGet()
         stopped = false
         vad = VadSegmenter()
+        speechStartNotified.set(false)
         synchronized(transcript) { transcript.clear() }
         // Carrega o modelo fora da main (2s) e só então abre o microfone.
         decodeExecutor.execute {
@@ -107,6 +112,11 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                     if (capturing.get() && gen == generation.get()) {
                         val floats = capture.shortsToFloats(shorts, count)
                         val segment = vad.feed(floats)
+                        if (!speechStartNotified.get() && (vad.hasSpeech || segment != null)) {
+                            if (speechStartNotified.compareAndSet(false, true)) {
+                                main.post { if (gen == generation.get()) onSpeechStartCb() }
+                            }
+                        }
                         if (segment != null) enqueueDecode(segment, gen)
                     }
                 }
@@ -202,6 +212,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         }
         val gen = generation.get()
         vad = VadSegmenter()
+        speechStartNotified.set(false)
         stopped = false
         if (recognizer == null) {
             decodeExecutor.execute {
@@ -213,6 +224,11 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                         if (capturing.get() && gen == generation.get()) {
                             val floats = capture.shortsToFloats(shorts, count)
                             val segment = vad.feed(floats)
+                            if (!speechStartNotified.get() && (vad.hasSpeech || segment != null)) {
+                                if (speechStartNotified.compareAndSet(false, true)) {
+                                    main.post { if (gen == generation.get()) onSpeechStartCb() }
+                                }
+                            }
                             if (segment != null) enqueueDecode(segment, gen)
                         }
                     }
@@ -228,6 +244,11 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                 if (capturing.get() && gen == generation.get()) {
                     val floats = capture.shortsToFloats(shorts, count)
                     val segment = vad.feed(floats)
+                    if (!speechStartNotified.get() && (vad.hasSpeech || segment != null)) {
+                        if (speechStartNotified.compareAndSet(false, true)) {
+                            main.post { if (gen == generation.get()) onSpeechStartCb() }
+                        }
+                    }
                     if (segment != null) enqueueDecode(segment, gen)
                 }
             }

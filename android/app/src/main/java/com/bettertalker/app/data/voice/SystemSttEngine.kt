@@ -69,6 +69,7 @@ class SystemSttEngine(
 
     override fun start(
         onReady: () -> Unit,
+        onSpeechStart: () -> Unit,
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onError: (String) -> Unit,

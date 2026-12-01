@@ -5,7 +5,7 @@ package com.bettertalker.app.domain.coach
  * efetivo de escuta (base do wpm). O clock é injetável para teste.
  */
 class SpeechSessionTimer(
-    private val clock: () -> Long = System::currentTimeMillis,
+    private val clock: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private var sessionStartMs: Long = 0L
     private var listeningStartMs: Long = 0L
@@ -27,17 +27,17 @@ class SpeechSessionTimer(
     }
 
     /** Marca a primeira fala sem iniciar a contagem (ex.: pausado). */
-    fun markSpeechStarted() {
+    fun markSpeechStarted(atMs: Long = clock()) {
         if (speechStarted) return
         speechStarted = true
-        listeningStartMs = clock()
+        listeningStartMs = atMs
     }
 
     /** Primeira fala: inicia o relógio efetivo de escuta. */
-    fun beginSpeech() {
+    fun beginSpeech(atMs: Long = clock()) {
         if (!started || speechStarted) return
         speechStarted = true
-        listeningStartMs = clock()
+        listeningStartMs = atMs
         running = true
     }
 

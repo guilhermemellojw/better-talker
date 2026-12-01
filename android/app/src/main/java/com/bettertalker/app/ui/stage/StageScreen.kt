@@ -838,8 +838,13 @@ private fun AnalysisResultSheet(
                 ) { Text("Voltar") }
             }
             Text(
-                "Áudio não foi gravado. A transcrição foi descartada. " +
-                    "O reconhecimento usa o serviço do sistema e pode usar a rede.",
+                if (result.usedLocalEngine) {
+                    "Áudio não foi gravado. A transcrição foi descartada. " +
+                        "O reconhecimento foi feito localmente neste aparelho."
+                } else {
+                    "Áudio não foi gravado. A transcrição foi descartada. " +
+                        "O reconhecimento usa o serviço do sistema e pode usar a rede."
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

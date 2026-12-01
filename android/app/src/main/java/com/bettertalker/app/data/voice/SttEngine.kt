@@ -19,12 +19,14 @@ interface SttEngine {
 
     /**
      * Inicia a captura de áudio e reconhecimento.
+     * @param onSpeechStart atividade de fala detectada (antes da primeira transcrição)
      * @param onPartial callback para resultados parciais
      * @param onFinal callback para resultado final
      * @param onError callback para erros
      */
     fun start(
         onReady: () -> Unit = {},
+        onSpeechStart: () -> Unit = {},
         onPartial: (String) -> Unit = {},
         onFinal: (String) -> Unit = {},
         onError: (String) -> Unit = {},

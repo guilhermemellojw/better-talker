@@ -27,6 +27,9 @@ class VadSegmenter(
     private var hadSpeech = false
     private var speechSampleCount = 0
 
+    /** true se já detectou fala no segmento atual acumulado. */
+    val hasSpeech: Boolean get() = hadSpeech
+
     /**
      * Alimenta um chunk de áudio. Retorna o segmento finalizado (se houver).
      * O segmento é removido da memória interna.
