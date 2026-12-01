@@ -1838,13 +1838,15 @@ class PilotExecutor:
                         raise cc.AuthorizationError("transmissão bloqueada: simulação exige transporte exclusivamente sintético")
                     if _allow_sim and bool(getattr(_inner, "real_transport_capable", False)):
                         raise cc.AuthorizationError("transmissão bloqueada: simulação não pode usar transporte real-capaz")
+                    operational_synthetic = (not _allow_sim) and bool(_synthetic)
+                    _require_cert_att = bool(_real_capable or operational_synthetic)
                     # M1/R3: fonte confiável na fronteira efetiva.
                     _rev_provider = getattr(store, "_p127_revocation_provider", None)
                     if _rev_provider is not None:
                         from coord_real_pilot import _query_revocation_provider, _trusted_revocation_provider
                         try:
-                            _rev_provider = _trusted_revocation_provider(_rev_provider, real_capable=_real_capable)
-                            _rev = _query_revocation_provider(_rev_provider, store, mission)
+                            _rev_provider = _trusted_revocation_provider(_rev_provider, real_capable=_real_capable or operational_synthetic)
+                            _rev = _query_revocation_provider(_rev_provider, store, mission, real_capable=_real_capable or operational_synthetic)
                         except Exception as exc:
                             raise cc.AuthorizationError(f"transmissão real bloqueada: revogação provider ({exc})") from exc
                     else:
@@ -1861,12 +1863,17 @@ class PilotExecutor:
                                 f"transmissão real bloqueada: revogação não recarregável ({exc})") from exc
                     _manifest = getattr(store, "_p127_artifact_manifest", None)
                     _att = getattr(store, "_p127_certified_manifest_attestation", None)
+                    if _require_cert_att and not isinstance(_att, dict):
+                        raise cc.AuthorizationError("transmissão real bloqueada: perfil operacional/sintético-terminal requer atestado de manifesto certificado")
+                    _explicit_absent = hasattr(store, "__dict__") and "_p127_artifact_manifest" in store.__dict__ and store.__dict__["_p127_artifact_manifest"] is None
+                    _allow_self_computed_pure_sim = bool(_allow_sim and _synthetic and not _require_cert_att and not _explicit_absent)
                     verify_real_approval_at_boundary(
                         store=store, mission=mission, now=_ex.clock(),
                         revocations=_rev, executed_head_sha=_sha,
                         artifact_manifest=_manifest,
                         certified_manifest_attestation=_att,
-                        require_certified_attestation=_real_capable)
+                        require_certified_attestation=_require_cert_att,
+                        allow_self_computed_pure_sim=_allow_self_computed_pure_sim)
             guard.transmit_validator = _ExecBoundaryValidator()
             self.transport.bind_operation(guard)
             try:

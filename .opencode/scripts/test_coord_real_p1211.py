@@ -13,6 +13,14 @@ from coord_real_pilot import (
 )
 from coord_transport_bridge import BridgeError
 NOW = cli.NOW
+try:
+    from coord_real_pilot import _compute_artifact_manifest as _p11fix_cam
+except Exception:
+    _p11fix_cam=None
+def _p11fix_man(sha):
+    if _p11fix_cam is None: return None
+    m=_p11fix_cam(); m["reviewed_head_sha"]=sha; return m
+
 
 class DisposableSigner:
     def __init__(self, directory):
@@ -112,7 +120,7 @@ class P1211(unittest.TestCase):
         approval=pilot.PilotApproval("APP",pa.maintainer_id,"human","APPROVED",manifest,approval_binding={"manifest_sha256":digest,"bound_material_sha256":digest,"approver_type":"human","approver_id":pa.maintainer_id,"approval_reference":pa.approval_reference})
         executor=pilot.PilotExecutor(transport,store,approval,endpoint=endpoint,allow_real=True,clock=lambda: NOW,
                                      observer=lambda: {"permission_policy_sha256":perm_sha,"session_model":model,"instance_id":iid,"target_key":list(target.key()),"tokens":{"input":0,"output":0,"reasoning":0},"cost":0.0,"model_catalog_evidence":{"confirmed":True},"target_in_active":False,"inbox_observed":True,"inbox_count":0,"messages_observed":True,"message_count":0,"part_count":0,"pending_observed":True,"pending_count":0,"exclusive_consumer_evidence":dict(consumer_evidence)})
-        verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW, executed_head_sha=snap.reviewed_head_sha)
+        verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW, executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha))
         _rv = os.path.join(sdir, "rev-empty.json")
         with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
         run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified,revocations=(), allow_euid_owned_sim=True,executed_head_sha=snap.reviewed_head_sha,revocation_source_path=_rv)

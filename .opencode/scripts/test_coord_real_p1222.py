@@ -10,6 +10,14 @@ import coord_communication as cc, coord_p14b as p14b, coord_pilot as pilot, coor
 from coord_real_pilot import (CountingHttpClient, HttpAttemptCounter, RealPilotBlocked, _RealBoundaryValidator,
     build_real_supervised_run, verify_real_execution_approval, _compute_artifact_manifest)
 NOW = cli.NOW
+try:
+    from coord_real_pilot import _compute_artifact_manifest as _p11fix_cam
+except Exception:
+    _p11fix_cam=None
+def _p11fix_man(sha):
+    if _p11fix_cam is None: return None
+    m=_p11fix_cam(); m["reviewed_head_sha"]=sha; return m
+
 
 class DisposableSigner:
     def __init__(self, directory):

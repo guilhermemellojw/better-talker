@@ -10,6 +10,14 @@ from coord_real_pilot import (
     build_real_supervised_run, guarded_real_entrypoint, verify_real_execution_approval,
 )
 NOW = cli.NOW
+try:
+    from coord_real_pilot import _compute_artifact_manifest as _p11fix_cam
+except Exception:
+    _p11fix_cam=None
+def _p11fix_man(sha):
+    if _p11fix_cam is None: return None
+    m=_p11fix_cam(); m["reviewed_head_sha"]=sha; return m
+
 
 class DisposableSigner:
     def __init__(self, directory):
@@ -99,7 +107,7 @@ class P1216(unittest.TestCase):
         rev_path = rev_path or os.path.join(sdir, "rev.json")
         if not os.path.exists(rev_path):
             with open(rev_path, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
-        verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW,executed_head_sha=snap.reviewed_head_sha)
+        verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW,executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha))
         run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified,revocations=(), allow_euid_owned_sim=True,executed_head_sha=snap.reviewed_head_sha,revocation_source_path=rev_path)
         run.bridge.approve(mission,envelope=envlp,signature=sig)
         return run, store, mission, counter, rev_path

@@ -21,6 +21,14 @@ from coord_transport_approval import AuthenticatedReport, report_signing_materia
 from coord_transport_bridge import BridgeError
 
 NOW = cli.NOW
+try:
+    from coord_real_pilot import _compute_artifact_manifest as _p11fix_cam
+except Exception:
+    _p11fix_cam=None
+def _p11fix_man(sha):
+    if _p11fix_cam is None: return None
+    m=_p11fix_cam(); m["reviewed_head_sha"]=sha; return m
+
 
 
 class DisposableSigner:
@@ -212,7 +220,7 @@ class P122Tests(unittest.TestCase):
         executor = pilot.PilotExecutor(transport, store, approval, endpoint=endpoint, allow_real=True,
                                        clock=lambda: NOW, observer=_observer)
         verified = verify_real_execution_approval(
-            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
+            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha))
         _rv = os.path.join(self.base, "rev-empty-brs.json")
         if not os.path.exists(_rv):
             with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
@@ -426,7 +434,7 @@ class P122Tests(unittest.TestCase):
         executor=pilot.PilotExecutor(transport, store, approval, endpoint=endpoint, allow_real=True,
                                      clock=lambda: NOW, observer=observer)
         verified=verify_real_execution_approval(
-            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
+            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha))
         _rv = os.path.join(self.base, "rev-empty-brs2.json")
         if not os.path.exists(_rv):
             with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
@@ -756,19 +764,19 @@ class P122Tests(unittest.TestCase):
         # adulteração
         tampered = envlp.__class__(**{**envlp.__dict__, "approval_reference": "TAMPERED"})
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=tampered, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
+            verify_real_execution_approval(envelope=tampered, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha))
         # autoridade divergente
         other_signer = DisposableSigner(os.path.join(self.base, "other-keys"))
         other_allow = p14b.cas.ApproverAllowlist((other_signer.approver_key(NOW),))
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=other_allow, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=other_allow, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha))
         # expiração
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW+timedelta(days=2, executed_head_sha=snap.reviewed_head_sha))
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW+timedelta(days=2, executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha)))
         # SHA divergente / efetivamente executado
         bad_snap = p14b.cla.MissionSnapshot(**{**snap.__dict__, "reviewed_head_sha": "b"*40})
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=bad_snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=bad_snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha, artifact_manifest=_p11fix_man(snap.reviewed_head_sha))
         with self.assertRaises(Exception):
             verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha="c"*40)
         # revogação
