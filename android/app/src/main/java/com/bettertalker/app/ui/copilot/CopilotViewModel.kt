@@ -870,6 +870,7 @@ class CopilotViewModel(
     private var diagnosisSourcesCache: Pair<String, NoteSources>? = null
     private val diagnosisSourcesMutex = Mutex()
     private val transactionRunner = RoomTransactionRunner(db)
+    private val decisionMemoryRepository = DecisionMemoryRepository(db.decisionDao(), transactionRunner)
     // 3.2.3c: persistência do esboço convertido (seções + sub-pontos).
     private val outlineImportService = OutlineImportService(
         transactionRunner = transactionRunner,
@@ -881,7 +882,7 @@ class CopilotViewModel(
     private val structureAcceptService = StructureAcceptService(
         transactionRunner = transactionRunner,
         sectionDao = db.speechSectionDao(),
-        decisionMemory = DecisionMemoryRepository(db.decisionDao(), transactionRunner),
+        decisionMemory = decisionMemoryRepository,
     )
     private val structureAcceptInFlight = AtomicBoolean(false)
     private val settings = SettingsStore(app)
@@ -5136,6 +5137,29 @@ class CopilotViewModel(
     }
 
     /**
+     * P2 eficiência: memória seletiva de decisões elegíveis (domínio), isolada por nota/seção.
+     * Aditiva e fail-open: falha de leitura não impede resposta. Não altera elegibilidade.
+     */
+    private suspend fun selectiveDecisionMemoryBlock(focusSectionId: String?): String? {
+        val nid = noteId ?: return null
+        return try {
+            val decisions = decisionMemoryRepository.forNote(nid)
+            val whole = focusSectionId == null
+            val selected = com.bettertalker.app.data.copilot.DecisionPromptMemory.selectForPrompt(
+                decisions = decisions,
+                noteId = nid,
+                sectionId = focusSectionId,
+                wholeNote = whole,
+            )
+            com.bettertalker.app.data.copilot.DecisionPromptMemory.renderBlock(selected)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * T1 (modo colar e conversar) — resposta minimalista sobre o esboço
      * colado íntegro: sem router, oratória, dossiê, retrieval ou TAIL.
      * Gate em modo aviso (nunca remove); insuficiência e "⚠️ Revise"
@@ -5167,8 +5191,14 @@ class CopilotViewModel(
                 pushedSectionTitle() ?: scopeBlockTitle().orEmpty(),
             )
         )
+        val focusSectionIdForMemory = if (_focusMode.value == FocusMode.SECTION) {
+            _chatScope.value ?: _pushedContext?.sectionId
+        } else null
+        val decisionMemory = selectiveDecisionMemoryBlock(focusSectionIdForMemory)
+        val combinedMemory = listOfNotNull(memory, decisionMemory)
+            .joinToString("\n\n").ifBlank { null }
         val messageWithMemory =
-            com.bettertalker.app.data.copilot.minimalMemoryPrefix(memory) + text
+            com.bettertalker.app.data.copilot.minimalMemoryPrefix(combinedMemory) + text
         val res = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             provider.generate(
                 com.bettertalker.app.data.llm.LlmRequest(
@@ -5383,6 +5413,12 @@ class CopilotViewModel(
                 pushedSectionTitle() ?: scopeBlockTitle().orEmpty(),
             )
         )
+        // P2: memória seletiva de decisões elegíveis (DecisionMemory), aditiva.
+        // Filtrada por noteId/sectionId e isEligibleForPromptMemory(); fail-open.
+        val focusSectionIdForMemory = if (_focusMode.value == FocusMode.SECTION) {
+            _chatScope.value ?: _pushedContext?.sectionId
+        } else null
+        val decisionMemory = selectiveDecisionMemoryBlock(focusSectionIdForMemory)
         // Fase 1 (contexto fiel): inventário COMPLETO das refs da nota, com
         // status do acervo. É metadado (não o texto) e entra no prefixo
         // estável; os trechos citados na pergunta atual vão no user.
@@ -5446,11 +5482,18 @@ class CopilotViewModel(
         // Estável entre turnos (cache): memória + inventário + foco + dossiê.
         val waivedBlock = SourceGate.waivedBlock(activeWaivedRefs)
         val stableContextBlock = listOfNotNull(
-            memory, refsInventory, focusBlock, contextBlock, waivedBlock,
+            memory, decisionMemory, refsInventory, focusBlock, contextBlock, waivedBlock,
         )
             .filter { it.isNotBlank() }
             .joinToString("\n\n")
             .ifBlank { null }
+        android.util.Log.d(
+            "CopilotLLM",
+            "promptBlocks memory=${memory.orEmpty().length} decisionMemory=${decisionMemory.orEmpty().length} " +
+                "refsInventory=${refsInventory.orEmpty().length} focus=${focusBlock.orEmpty().length} " +
+                "dossier=${contextBlock.orEmpty().length} waived=${waivedBlock.orEmpty().length} " +
+                "stable=${stableContextBlock.orEmpty().length}",
+        )
         // 1C.2.0: o corpus do verificador usa a versão SEM memória e SEM
         // abordagem. O prompt do modelo continua recebendo o bloco completo.
         val evidenceStableContextBlock = listOfNotNull(
