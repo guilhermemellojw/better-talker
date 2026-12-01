@@ -1,0 +1,14 @@
+test_dedup_concorrencia_uma_proposta (p114.P114.test_dedup_concorrencia_uma_proposta) ... ok
+test_dedup_reprocessamento_uma_proposta (p114.P114.test_dedup_reprocessamento_uma_proposta) ... ok
+test_dedup_restart_uma_proposta (p114.P114.test_dedup_restart_uma_proposta) ... ok
+test_real_entrypoint_emite_uma_proposta (p114.P114.test_real_entrypoint_emite_uma_proposta) ... ok
+test_real_entrypoint_nao_so_helper (p114.P114.test_real_entrypoint_nao_so_helper)
+`propose-next` conectado a supervisor_propose_next no ponto de entrada real. ... ok
+test_reconcile_dedup_nao_e_proposta_dedup (p114.P114.test_reconcile_dedup_nao_e_proposta_dedup)
+1 RECONCILE persistido NÃO implica 1 proposta; ambos são deduplicados, distintos. ... ok
+test_same_report_different_requested_proposal_ids_is_deduplicated (p115.P115.test_same_report_different_requested_proposal_ids_is_deduplicated) ... ok
+
+----------------------------------------------------------------------
+Ran 7 tests in 1.314s
+
+OK

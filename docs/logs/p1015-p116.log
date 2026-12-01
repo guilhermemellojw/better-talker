@@ -1,0 +1,38 @@
+test_completed_envelope_divergent_from_persisted_record (p116.P116.test_completed_envelope_divergent_from_persisted_record) ... FAIL
+test_forged_attestation_non_empty_fields_fail_closed (p116.P116.test_forged_attestation_non_empty_fields_fail_closed) ... FAIL
+test_original_proposal_recovered_after_reprocessing (p116.P116.test_original_proposal_recovered_after_reprocessing) ... FAIL
+test_restart_real_independent_process (p116.P116.test_restart_real_independent_process) ... ok
+test_same_report_different_ids_including_concurrency (p116.P116.test_same_report_different_ids_including_concurrency) ... ok
+test_zero_implicit_effects_across_adversarial_paths (p116.P116.test_zero_implicit_effects_across_adversarial_paths) ... ok
+
+======================================================================
+FAIL: test_completed_envelope_divergent_from_persisted_record (p116.P116.test_completed_envelope_divergent_from_persisted_record)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p116.py", line 218, in test_completed_envelope_divergent_from_persisted_record
+    self.assertEqual(0, scalar(fx.store, f"SELECT COUNT(*) FROM {table}"))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+======================================================================
+FAIL: test_forged_attestation_non_empty_fields_fail_closed (p116.P116.test_forged_attestation_non_empty_fields_fail_closed)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p116.py", line 197, in test_forged_attestation_non_empty_fields_fail_closed
+    self.assertEqual(0, scalar(fx.store, f"SELECT COUNT(*) FROM {table}"))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+======================================================================
+FAIL: test_original_proposal_recovered_after_reprocessing (p116.P116.test_original_proposal_recovered_after_reprocessing)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/tmp/p116.py", line 246, in test_original_proposal_recovered_after_reprocessing
+    self.assertEqual(0, scalar(fx.store, "SELECT COUNT(*) FROM authorizations"))
+    ~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 0 != 1
+
+----------------------------------------------------------------------
+Ran 6 tests in 1.833s
+
+FAILED (failures=3)
