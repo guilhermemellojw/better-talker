@@ -76,7 +76,8 @@ def supervisor_propose_next(
             (key,)).fetchone()
     if existing is not None:
         _verify_proposal_integrity(existing)
-        _assert_proposal_consistent(completion, existing)
+        _assert_proposal_consistent(completion, existing, mission_id=mission_id,
+                                    operation_id=operation_id, objective=objective)
         return _mission_from_json(existing["proposal_json"])
 
     _assert_next_clean(bridge.db, mission_id)
@@ -108,7 +109,8 @@ def supervisor_propose_next(
                 (key,)).fetchone()
     if not inserted:
         _verify_proposal_integrity(row)
-        _assert_proposal_consistent(completion, row)
+        _assert_proposal_consistent(completion, row, mission_id=mission_id,
+                                    operation_id=operation_id, objective=objective)
         return _mission_from_json(row["proposal_json"])
     return proposal
 
@@ -311,8 +313,11 @@ def _proposal_key(completed_mission_id: str) -> str:
     return completed_mission_id
 
 
-def _assert_proposal_consistent(completion: Dict[str, Any], row) -> None:
-    """Divergência para mesma conclusão autenticada: fail-closed, sem nova proposta."""
+def _assert_proposal_consistent(completion: Dict[str, Any], row, *,
+                                  mission_id: str | None = None,
+                                  operation_id: str | None = None,
+                                  objective: str | None = None) -> None:
+    """Mesma conclusão autenticada => mesma proposta; conclusão divergente falha fechado."""
     stored_completion = row["completion_sha256"] if "completion_sha256" in row.keys() else None
     if not stored_completion:
         raise BridgeError("proposta persistida sem identidade de conclusão; fail-closed")

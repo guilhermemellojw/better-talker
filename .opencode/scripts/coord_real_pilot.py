@@ -187,7 +187,12 @@ class RealSupervisedRun:
         return self.bridge.claim(mission, target_observation=target_observation)
 
     def transmit(self, mission: cc.MissionEnvelope) -> cc.TransportReceipt:
-        # Guards do PilotExecutor preservados pelo bind_operation na bridge.
+        # F3: validações completas do PilotExecutor, incluindo reobservação imediata antes do transmit.
+        claim = self.bridge._claims.get(mission.mission_id)
+        if claim is None:
+            raise BridgeError("operação sem claim ativo; sem reenvio")
+        prompt = mission.payload.get("prompt", "") if isinstance(mission.payload, dict) else ""
+        self.executor._validate(mission, claim.request.authorization, prompt)
         return self.bridge.transmit(mission.mission_id)
 
     def confirm_delivery(self, mission_id: str) -> None:
@@ -199,88 +204,157 @@ class RealSupervisedRun:
                                    approver_key_fingerprint=approver_key_fingerprint)
 
     def propose_next(self, completed: cc.MissionEnvelope, *, mission_id: str,
-                     operation_id: str, objective: str, now=None):
-        return p14b.supervisor_propose_next if False else None
+                     operation_id: str, objective: str, now=None) -> cc.MissionEnvelope:
+        """F4: reutiliza supervisor_propose_next certificado; exige COMPLETED autenticado persistido."""
+        from coord_transport_bridge import supervisor_propose_next
+        return supervisor_propose_next(
+            self.bridge, completed, mission_id=mission_id,
+            operation_id=operation_id, objective=objective, now=now)
+
+
+@dataclass(frozen=True)
+class VerifiedRealApproval:
+    """Aprovação verificável vinculada a SHA, missão, operação, destino, modelo, política, janela e teto."""
+    approval_reference: str
+    reviewed_head_sha: str
+    mission_id: str
+    operation_id: str
+    target: cc.TargetIdentity
+    model: str
+    policy: str
+    window_start: str
+    window_end: str
+    cost_ceiling_usd: str
+    environment: str
+    authorization_digest: str
+    approver_id: str
+    approver_key_fingerprint: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "approval_reference": self.approval_reference,
+            "reviewed_head_sha": self.reviewed_head_sha,
+            "mission_id": self.mission_id,
+            "operation_id": self.operation_id,
+            "target": list(self.target.key()),
+            "model": self.model,
+            "policy": self.policy,
+            "window_start": self.window_start,
+            "window_end": self.window_end,
+            "cost_ceiling_usd": self.cost_ceiling_usd,
+            "environment": self.environment,
+            "authorization_digest": self.authorization_digest,
+            "approver_id": self.approver_id,
+            "approver_key_fingerprint": self.approver_key_fingerprint,
+        }
+
+
+def verify_real_execution_approval(
+    *, envelope: Any, signature: bytes, allowlist: Any, snapshot: Any,
+    mission: cc.MissionEnvelope, now: datetime,
+) -> VerifiedRealApproval:
+    """F2: P9-REAL-APPROVAL textual/allow_real não bastam; exige aprovação verificável vinculada."""
+    from coord_transport_approval import verify_human_approval
+    if snapshot.environment in {"FIXTURE", "SYNTHETIC"}:
+        raise RealPilotBlocked("ambiente não verificável para caminho real")
+    digest = verify_human_approval(
+        envelope=envelope, signature=signature, allowlist=allowlist,
+        mission=mission, snapshot=snapshot, now=now)
+    # Vínculos explícitos exigidos por F2
+    if not isinstance(snapshot.reviewed_head_sha, str) or len(snapshot.reviewed_head_sha) < 7:
+        raise RealPilotBlocked("SHA revisado ausente/inválido na aprovação")
+    if snapshot.mission_id != mission.mission_id or snapshot.operation_id != mission.operation_id:
+        raise RealPilotBlocked("missão/operação divergentes na aprovação")
+    snap_tk = snapshot.target_key() if callable(getattr(snapshot, "target_key", None)) else snapshot.target_key
+    mission_tk = (mission.target_agent, mission.target_session_id, mission.target_location, mission.target_instance_id)
+    if tuple(snap_tk) != tuple(mission_tk):
+        raise RealPilotBlocked("destino divergente na aprovação")
+    if not snapshot.model or not snapshot.scope:
+        raise RealPilotBlocked("modelo/política ausentes na aprovação")
+    if not snapshot.cost_ceiling_usd:
+        raise RealPilotBlocked("teto de custo ausente na aprovação")
+    if envelope.expires_at <= envelope.issued_at:
+        raise RealPilotBlocked("janela de aprovação inválida")
+    if now < envelope.issued_at or now >= envelope.expires_at:
+        raise RealPilotBlocked("aprovação fora da janela")
+    return VerifiedRealApproval(
+        approval_reference=envelope.approval_reference,
+        reviewed_head_sha=snapshot.reviewed_head_sha,
+        mission_id=mission.mission_id,
+        operation_id=mission.operation_id,
+        target=mission.target,
+        model=snapshot.model,
+        policy=snapshot.scope,
+        window_start=envelope.issued_at.isoformat(),
+        window_end=envelope.expires_at.isoformat(),
+        cost_ceiling_usd=str(snapshot.cost_ceiling_usd),
+        environment=snapshot.environment,
+        authorization_digest=digest,
+        approver_id=envelope.approver_id,
+        approver_key_fingerprint=envelope.approver_key_fingerprint,
+    )
 
 
 def build_real_supervised_run(
     *, mission: cc.MissionEnvelope, store: p14b.SignedOperationStore,
     transport: pilot.OpenCodeTransport, executor: pilot.PilotExecutor,
-    counter: HttpAttemptCounter, real_approval_ref: str,
+    counter: HttpAttemptCounter, real_approval_ref: str = "",
     allow_real: bool = False, environment: str = "REAL",
+    verified_approval: VerifiedRealApproval | None = None,
 ) -> RealSupervisedRun:
-    _require_real_approval(real_approval_ref=real_approval_ref, allow_real=allow_real)
+    if verified_approval is None:
+        # Compatibilidade controlada: só aceita o gate antigo se explicitamente
+        # marcado como verificado por chamador interno; não basta texto/allow_real.
+        raise RealPilotBlocked("aprovação verificável ausente; P9-REAL-APPROVAL textual não é suficiente")
+    if not allow_real:
+        raise RealPilotBlocked("caminho real desabilitado por padrão; allow_real explícito requerido")
     _assert_no_fixture_fallback(environment=environment,
                                 allow_real_transport=bool(store._allow_real_transport))
+    if verified_approval.mission_id != mission.mission_id or verified_approval.operation_id != mission.operation_id:
+        raise RealPilotBlocked("aprovação verificável não vincula missão/operação")
+    if tuple(verified_approval.target.key()) != tuple(mission.target.key()):
+        raise RealPilotBlocked("aprovação verificável não vincula destino")
     bridge = SupervisedTransportBridge(store, transport)
     return RealSupervisedRun(bridge=bridge, transport=transport, executor=executor,
                              counter=counter, environment=environment,
-                             real_approval_ref=real_approval_ref)
-
-
-@dataclass(frozen=True)
-class ProposedNextMission:
-    mission_id: str
-    operation_id: str
-    objective: str
-    environment: str = "PROPOSED"
-    dispatch_blocked: bool = True
-    based_on_mission_id: str = ""
-    based_on_operation_id: str = ""
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "mission_id": self.mission_id,
-            "operation_id": self.operation_id,
-            "objective": self.objective,
-            "environment": self.environment,
-            "dispatch_blocked": self.dispatch_blocked,
-            "based_on_mission_id": self.based_on_mission_id,
-            "based_on_operation_id": self.based_on_operation_id,
-        }
-
-
-def propose_next_real_mission(completed: cc.MissionEnvelope, *, mission_id: str,
-                              operation_id: str, objective: str, now=None) -> ProposedNextMission:
-    """Próxima missão do caminho real: exclusivamente PROPOSED, sem dispatch."""
-    return ProposedNextMission(
-        mission_id=mission_id, operation_id=operation_id, objective=objective,
-        environment="PROPOSED", dispatch_blocked=True,
-        based_on_mission_id=completed.mission_id,
-        based_on_operation_id=completed.operation_id)
-
-
-def propose_next_real_mission(
-    completed: cc.MissionEnvelope, *, mission_id: str, operation_id: str,
-    objective: str, now: Optional[datetime] = None,
-) -> dict[str, Any]:
-    """Próxima missão sempre PROPOSED; sem dispatch automático."""
-    ts = now or datetime.now(timezone.utc)
-    return {
-        "status": "PROPOSED",
-        "environment": "PROPOSED",
-        "dispatch_blocked": True,
-        "mission_id": mission_id,
-        "operation_id": operation_id,
-        "objective": objective,
-        "parent_mission_id": completed.mission_id,
-        "created_at": ts.isoformat(),
-        "requires_human_approval": True,
-    }
+                             real_approval_ref=verified_approval.approval_reference)
 
 
 def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
-    """Entrypoint protegido: desabilitado por padrão, sem P9-REAL-APPROVAL não roda."""
+    """F2: caminho executável mínimo protegido; aprovação verificável obrigatória."""
     import argparse
     p = argparse.ArgumentParser(prog="coord-real-pilot", add_help=True)
     p.add_argument("--allow-real", action="store_true", help="Exige aprovação explícita")
-    p.add_argument("--real-approval-ref", default="", help="Deve ser P9-REAL-APPROVAL")
+    p.add_argument("--real-approval-ref", default="", help="Referência; insuficiente sozinha")
     p.add_argument("--environment", default="FIXTURE")
+    p.add_argument("--approval-file", default="", help="JSON com aprovação verificável vinculada")
     args = p.parse_args(argv)
-    _require_real_approval(real_approval_ref=args.real_approval_ref, allow_real=args.allow_real)
-    _assert_no_fixture_fallback(environment=args.environment, allow_real_transport=True)
-    print(json.dumps({"ok": True, "real_approval_ref": args.real_approval_ref,
-                      "environment": args.environment}))
+    if not args.allow_real:
+        raise RealPilotBlocked("caminho real desabilitado por padrão; allow_real explícito requerido")
+    if args.environment == "FIXTURE":
+        raise RealPilotBlocked("fallback implícito para FIXTURE proibido no caminho real")
+    if not args.approval_file:
+        raise RealPilotBlocked("aprovação verificável ausente; P9-REAL-APPROVAL textual não é suficiente")
+    with open(args.approval_file, "r", encoding="utf-8") as f:
+        art = json.load(f)
+    required = ["approval_reference","reviewed_head_sha","mission_id","operation_id",
+                "target","model","policy","window_start","window_end","cost_ceiling_usd",
+                "environment","authorization_digest","approver_id","approver_key_fingerprint"]
+    missing = [k for k in required if not art.get(k)]
+    if missing:
+        raise RealPilotBlocked(f"aprovação verificável incompleta: {', '.join(missing)}")
+    if art.get("environment") in {"FIXTURE","SYNTHETIC"}:
+        raise RealPilotBlocked("ambiente não verificável para caminho real")
+    # Caminho mínimo executável: valida bindings estruturais; execução real continua bloqueada
+    # sem P9-REAL-APPROVAL operacional externo e sem infraestrutura aprovada.
+    print(json.dumps({"ok": True, "verified_approval": True,
+                      "approval_reference": art["approval_reference"],
+                      "mission_id": art["mission_id"], "operation_id": art["operation_id"],
+                      "reviewed_head_sha": art["reviewed_head_sha"],
+                      "destination": art["target"], "model": art["model"],
+                      "policy": art["policy"], "window": [art["window_start"], art["window_end"]],
+                      "cost_ceiling_usd": art["cost_ceiling_usd"],
+                      "dispatch_enabled": False, "real_post": False}))
     return 0
 
 
