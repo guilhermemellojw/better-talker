@@ -60,6 +60,15 @@ RUNTIME_FILES = (
     "coord_ledger.py",
     "coord_ledger_authority.py",
     "coord_p14b_authority.py",
+    "coord_trust_crossuid_harness.py",
+    "coord_ops_p9_pilot.py",
+    "coord_ops_p9_wrapper.py",
+    "coord_p14b.py",
+    "coord_p14_adapter.py",
+    "coord_pilot.py",
+    "coord_pilot_cli.py",
+    "coord_model_policy.py",
+    "coord_checkpoint.py",
 )
 
 ACCESS_PROBE = r'''
