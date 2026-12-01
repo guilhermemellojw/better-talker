@@ -125,9 +125,11 @@ class EndpointBindingTests(unittest.TestCase):
         self.assertEqual(posts, [])
 
     def test_authorized_simulated_case_single_post(self):
+        # P12.13: PilotExecutor.execute real legado sem evidência criptográfica P12.7
+        # não é mais caminho autônomo de transmissão; bloqueado com zero POST.
         state, posts = self._attempt()
-        self.assertEqual(state, "DISPATCHING")
-        self.assertEqual(len(posts), 1)
+        self.assertTrue(state.startswith("blocked:"))
+        self.assertEqual(posts, [])
 
 
 class FixtureRealSeparationTests(unittest.TestCase):

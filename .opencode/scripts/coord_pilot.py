@@ -1817,17 +1817,21 @@ class PilotExecutor:
                     env = getattr(snap, "environment", getattr(store, "_environment", None))
                     if env in {"FIXTURE", "SYNTHETIC"}:
                         return
-                    # Modo real: evidência criptográfica obrigatória na fronteira P12.7.
+                    # P12.13/F1: nenhum caminho real transmite sem fronteira supervisionada completa.
                     if not all(hasattr(store, a) for a in ("_envelope", "_signature", "_allowlist", "_snapshot")):
-                        # Legado (PilotOperationStore sem evidência assinada): bloqueado no contexto
-                        # P12.7 supervisionado; preservado somente quando nenhum validador P12.7 de
-                        # transporte está configurado (caminho legado certificado).
-                        if getattr(_ex.transport, "transmit_validator", None) is not None:
-                            raise cc.AuthorizationError(
-                                "transmissão real bloqueada: evidência criptográfica P12.7 ausente na fronteira")
-                        return
+                        raise cc.AuthorizationError(
+                            "transmissão real bloqueada: evidência criptográfica P12.7 ausente na fronteira")
                     from coord_real_pilot import verify_real_approval_at_boundary
-                    verify_real_approval_at_boundary(store=store, mission=mission, now=_ex.clock())
+                    _rev = tuple(getattr(store, "_p127_revocations", ()) or ())
+                    _sha = getattr(store, "_p127_executed_head_sha", None)
+                    if _sha is None:
+                        _sha = getattr(snap, "reviewed_head_sha", None)
+                    if not isinstance(_sha, str) or not _sha:
+                        raise cc.AuthorizationError(
+                            "transmissão real bloqueada: SHA efetivo não vinculado à fronteira")
+                    verify_real_approval_at_boundary(
+                        store=store, mission=mission, now=_ex.clock(),
+                        revocations=_rev, executed_head_sha=_sha)
             guard.transmit_validator = _ExecBoundaryValidator()
             self.transport.bind_operation(guard)
             try:

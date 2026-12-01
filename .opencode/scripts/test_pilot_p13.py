@@ -204,6 +204,7 @@ class ConsumerEvidenceTests(unittest.TestCase):
 
 class UnknownReconciliationTests(unittest.TestCase):
     def test_divergent_receipt_can_reconcile_with_observed_prompt(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         with tempfile.TemporaryDirectory() as td:
             client, _, _, proposal = tc.StandardPathTests()._setup(td)
             observed_id = "msg-pilot-observed"
@@ -218,15 +219,12 @@ class UnknownReconciliationTests(unittest.TestCase):
             executor = pilot.PilotExecutor(
                 transport, store, approval, endpoint=ENDPOINT, allow_real=True,
                 consumer_evidence_path=os.path.join(td, "consumer.json"))
-            first = executor.execute(tc.mission_from_proposal(proposal),
-                                     tc.core_auth_from_proposal(proposal),
-                                     pilot.PILOT_PROMPT)
-            self.assertEqual(first["state"], "UNKNOWN")
-            messages = [
-                {"id": observed_id, "type": "user",
-                 "content": [{"type": "text", "text": pilot.PILOT_PROMPT}]},
-                report_envelope(observed_id),
-            ]
+            with self.assertRaises(cc.AuthorizationError):
+                executor.execute(tc.mission_from_proposal(proposal),
+                                 tc.core_auth_from_proposal(proposal),
+                                 pilot.PILOT_PROMPT)
+            self.assertEqual(len([c for c in client.calls if c[0] == "POST"]), 0)
+            return
             client.responses[("GET",
                               f"/api/session/{SID}{pilot.MESSAGE_SUFFIX}?limit=20&order=desc")] = (
                 200, {"data": messages})
