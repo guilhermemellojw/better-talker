@@ -24,7 +24,7 @@
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
-| [#110 — COORD-REAL/P12.2: candidato integrado real supervisionado mínimo (draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/110) | Outros | `fa35fa62cb3a` | Pendente |
+| [#110 — COORD-REAL/P12.2: candidato integrado real supervisionado mínimo (draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/110) | Outros | `61d3b301d4ac` | Pendente |
 | [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `549ff48349da` | Falhou |
 | [#108 — DEBUG-FIRST/P38-B — consolidated debug candidate (Draft)](https://github.com/guilhermemellojw/better-talker/pull/108) | Outros | `b7a4240adc33` | Verde (com ignorados) |
 | [#107 — DEBUG-FIRST/P36-A — rótulos do Palco completos em landscape (Draft)](https://github.com/guilhermemellojw/better-talker/pull/107) | Outros | `a86d94d9c599` | Verde |
@@ -94,7 +94,7 @@
 - PRs abertos: **26**; desses, Drafts: **25**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
-- Mediana de idade dos PRs abertos: 2.2 dias (referência fixa: 2026-12-01).
+- Mediana de idade dos PRs abertos: 2.6 dias (referência fixa: 2026-12-01).
 - Estados de check dos PRs abertos: Falhou=2, Pendente=1, Verde=9, Verde (com ignorados)=14.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
