@@ -1584,6 +1584,20 @@ private fun NoteChatHost(
     var pttConversational by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(false)
     }
+    var conversationalModeEnabled by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    val pttPressAutoChecked: () -> Unit = {
+        if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            if (ttsSpeaking) copilotVm.stopSpeaking()
+            if (chatBusy) copilotVm.stopGeneration()
+            ptt.pressAuto()
+        } else {
+            pttConversational = false
+        }
+    }
     val latestMessages by androidx.compose.runtime.rememberUpdatedState(messages)
     androidx.compose.runtime.DisposableEffect(ptt, copilotVm) {
         ptt.onTranscript = { text ->
@@ -1637,6 +1651,11 @@ private fun NoteChatHost(
             pttAwaiting = false
         }
     }
+    androidx.compose.runtime.LaunchedEffect(chatBusy, pttAwaiting) {
+        if (chatBusy && pttConversational && !pttAwaiting) {
+            pttConversational = false
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(ttsSpeaking) {
         if (ttsSpeaking) {
             ptt.onSpeakingStarted()
@@ -1645,7 +1664,7 @@ private fun NoteChatHost(
             ptt.onSpeakingFinished()
             // Conversational voice turn: after TTS ends, auto-resume listening in walkie
             // with a guard delay to avoid capturing TTS tail/echo. Only for voice turns.
-            if (wasVoiceTurn && shouldAutoResumeConversationalTurn(
+            if (wasVoiceTurn && conversationalModeEnabled && !chatBusy && shouldAutoResumeConversationalTurn(
                     conversational = pttConversational,
                     walkieActive = walkieDefault && walkie,
                     pttState = ptt.state.value,
@@ -1653,14 +1672,14 @@ private fun NoteChatHost(
                 )
             ) {
                 kotlinx.coroutines.delay(700)
-                if (shouldAutoResumeConversationalTurn(
+                if (conversationalModeEnabled && !chatBusy && shouldAutoResumeConversationalTurn(
                         conversational = pttConversational,
                         walkieActive = walkieDefault && walkie,
                         pttState = ptt.state.value,
                         ttsSpeaking = ttsSpeaking,
                     )
                 ) {
-                    pttPressChecked()
+                    pttPressAutoChecked()
                 }
             }
         }
@@ -1722,6 +1741,17 @@ private fun NoteChatHost(
             onOpenHelp = onOpenHelp,
             onConfigureAi = { nav.navigate(Routes.MODEL) },
             onRetry = { copilotVm.retry() },
+            conversationalEnabled = conversationalModeEnabled,
+            onToggleConversational = {
+                val next = !conversationalModeEnabled
+                conversationalModeEnabled = next
+                if (!next) {
+                    pttConversational = false
+                    if (ptt.state.value == PttState.Listening || ptt.state.value == PttState.Starting) {
+                        ptt.cancel()
+                    }
+                }
+            },
         )
     } else {
     ChatScreen(

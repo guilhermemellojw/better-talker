@@ -65,6 +65,8 @@ fun AssistantWalkieScreen(
     onOpenHelp: () -> Unit = {},
     onConfigureAi: () -> Unit = {},
     onRetry: () -> Unit = {},
+    conversationalEnabled: Boolean = false,
+    onToggleConversational: () -> Unit = {},
 ) {
     val lastResponse = remember(messages) {
         // Prefere a resposta real do Copilot; mensagens locais de navegação
@@ -151,6 +153,12 @@ fun AssistantWalkieScreen(
         }
 
         Spacer(Modifier.height(8.dp))
+        androidx.compose.material3.FilterChip(
+            selected = conversationalEnabled,
+            onClick = onToggleConversational,
+            label = { Text(if (conversationalEnabled) "Conversa contínua: ligada" else "Conversa contínua") },
+        )
+        Spacer(Modifier.height(6.dp))
         // Slot de estado fixo: no idle o texto é redundante com a dica abaixo
         // do microfone; nos estados ativos ele é a informação principal.
         Box(
@@ -161,7 +169,8 @@ fun AssistantWalkieScreen(
                 Text(
                     status,
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (pttState == PttState.Listening || pttState == PttState.Starting)
+                        MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
@@ -188,9 +197,17 @@ fun AssistantWalkieScreen(
         }
         Spacer(Modifier.height(10.dp))
         Text(
-            "Segure para falar",
+            when {
+                pttState == PttState.Listening && conversationalEnabled ->
+                    "Microfone ativo — fale agora. Solte para enviar ou arraste para cancelar."
+                pttState == PttState.Listening ->
+                    "Solte para enviar ou arraste para cancelar."
+                conversationalEnabled -> "Conversa contínua ativa — ou segure para falar."
+                else -> "Segure para falar"
+            },
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (pttState == PttState.Listening) MaterialTheme.colorScheme.error
+            else MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Spacer(Modifier.height(12.dp))
     }
