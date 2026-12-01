@@ -114,7 +114,7 @@ class P1211(unittest.TestCase):
         verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW, executed_head_sha=snap.reviewed_head_sha)
         _rv = os.path.join(sdir, "rev-empty.json")
         with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
-        run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified,revocations=(),executed_head_sha=snap.reviewed_head_sha,revocation_source_path=_rv)
+        run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified,revocations=(), allow_euid_owned_sim=True,executed_head_sha=snap.reviewed_head_sha,revocation_source_path=_rv)
         run.bridge.approve(mission,envelope=envlp,signature=sig)
         return run, store, mission, counter
 
@@ -171,7 +171,7 @@ class P1211(unittest.TestCase):
         # adulterada
         store._signature=b"bad"
         with self.assertRaises(Exception):
-            build_real_supervised_run(mission=mission,store=store,transport=run.transport,executor=run.executor,counter=counter,allow_real=True,environment="APPROVED")
+            build_real_supervised_run(mission=mission,store=store,transport=run.transport,executor=run.executor,counter=counter,allow_real=True,environment="APPROVED", allow_euid_owned_sim=True)
         self.assertEqual(0, self.state["post_count"])
 
     def test_legacy_real_path_without_full_boundary_zero_post(self):

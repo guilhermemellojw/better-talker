@@ -217,7 +217,7 @@ class P122Tests(unittest.TestCase):
             with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
         run = build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor,
                                         counter=counter, allow_real=allow_real, environment=env,
-                                        verified_approval=verified, revocations=(), executed_head_sha=snap.reviewed_head_sha,
+                                        verified_approval=verified, revocations=(), allow_euid_owned_sim=True, executed_head_sha=snap.reviewed_head_sha,
                                         revocation_source_path=_rv)
         run.bridge.approve(mission, envelope=envlp, signature=sig)
         return run, store, mission, counter
@@ -431,7 +431,7 @@ class P122Tests(unittest.TestCase):
             with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
         run=build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor,
                                       counter=counter, allow_real=allow_real, environment=env, verified_approval=verified,
-                                      revocations=(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=_rv)
+                                      revocations=(), allow_euid_owned_sim=True, executed_head_sha=snap.reviewed_head_sha, revocation_source_path=_rv)
         run.bridge.approve(mission, envelope=envlp, signature=sig)
         return run, store, mission, counter, endpoint
 
@@ -744,7 +744,7 @@ class P122Tests(unittest.TestCase):
         with self.assertRaises(Exception):
             build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor,
                                       counter=counter, allow_real=True, environment="APPROVED",
-                                      verified_approval=fake, revocations=(), executed_head_sha=snap.reviewed_head_sha,
+                                      verified_approval=fake, revocations=(), allow_euid_owned_sim=True, executed_head_sha=snap.reviewed_head_sha,
                                       revocation_source_path=_rv)
 
     def test_p127_f2_tamper_divergent_authority_expiry_revocation_sha(self):

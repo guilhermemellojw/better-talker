@@ -99,7 +99,7 @@ class P1216(unittest.TestCase):
         if not os.path.exists(rev_path):
             with open(rev_path, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
         verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW,executed_head_sha=snap.reviewed_head_sha)
-        run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified,revocations=(),executed_head_sha=snap.reviewed_head_sha,revocation_source_path=rev_path)
+        run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified,revocations=(), allow_euid_owned_sim=True,executed_head_sha=snap.reviewed_head_sha,revocation_source_path=rev_path)
         run.bridge.approve(mission,envelope=envlp,signature=sig)
         return run, store, mission, counter, rev_path
 
@@ -137,7 +137,7 @@ class P1216(unittest.TestCase):
         with self.assertRaises(Exception):
             build_real_supervised_run(mission=mission, store=store, transport=run.transport, executor=run.executor,
                                       counter=counter, allow_real=True, environment="APPROVED",
-                                      revocations=(), executed_head_sha=None, revocation_source_path=rev_path)
+                                      revocations=(), allow_euid_owned_sim=True, executed_head_sha=None, revocation_source_path=rev_path)
         self.assertEqual(0, self.state["post_count"])
 
     def test_gap2_divergent_executed_sha_blocks_zero_post(self):

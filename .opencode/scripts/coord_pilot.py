@@ -1827,19 +1827,22 @@ class PilotExecutor:
                     if not isinstance(_sha, str) or not _sha:
                         raise cc.AuthorizationError(
                             "transmissão real bloqueada: SHA efetivamente executado ausente/não vinculado")
-                    # P12.16 Gap 3: recarregar fonte operacional de revogação imediatamente antes da transmissão.
+                    # R1/R3: recarregar fonte operacional de revogação imediatamente antes da transmissão.
                     _rev_src = getattr(store, "_p127_revocation_source_path", None)
                     if not isinstance(_rev_src, str) or not _rev_src:
                         raise cc.AuthorizationError(
                             "transmissão real bloqueada: fonte operacional de revogação ausente/não vinculada")
+                    _allow_sim = bool(getattr(store, "_p127_allow_euid_owned_sim", False))
                     try:
-                        _rev = _reload_revocations(_rev_src)
+                        _rev = _reload_revocations(_rev_src, allow_euid_owned_sim=_allow_sim, store=store)
                     except Exception as exc:
                         raise cc.AuthorizationError(
                             f"transmissão real bloqueada: revogação não recarregável ({exc})") from exc
+                    _manifest = getattr(store, "_p127_artifact_manifest", None)
                     verify_real_approval_at_boundary(
                         store=store, mission=mission, now=_ex.clock(),
-                        revocations=_rev, executed_head_sha=_sha)
+                        revocations=_rev, executed_head_sha=_sha,
+                        artifact_manifest=_manifest)
             guard.transmit_validator = _ExecBoundaryValidator()
             self.transport.bind_operation(guard)
             try:
