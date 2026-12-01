@@ -480,16 +480,29 @@ def _require_private_dir(path: str, label: str, *, mode: int) -> None:
         raise StorageSecurityError(f"{label} não pode ser group/world-writable")
 
 
+def _in_userns() -> bool:
+    try:
+        with open("/proc/self/uid_map", "r", encoding="utf-8") as f:
+            lines = [l.strip() for l in f if l.strip()]
+        return not (len(lines) == 1 and lines[0].split() == ["0", "0", "4294967295"])
+    except Exception:
+        return False
+
+
 def _validate_ancestors(path: str, label: str) -> None:
     """Valida cada ancestral existente, sem seguir symlink/world-write."""
     target = Path(path).absolute()
+    in_userns = _in_userns()
     for parent in reversed(target.parents):
         if not parent.exists():
             continue
         info = parent.lstat()
         if parent.is_symlink() or not parent.is_dir():
             raise StorageSecurityError(f"{label}: ancestral inválido {parent}")
-        if info.st_uid not in {0, os.geteuid()}:
+        owner_ok = info.st_uid in {0, os.geteuid()}
+        if not owner_ok and in_userns and os.geteuid() == 0 and info.st_uid == 65534:
+            owner_ok = True
+        if not owner_ok:
             raise StorageSecurityError(f"{label}: ancestral de outro dono")
         if info.st_mode & 0o022 and not info.st_mode & 0o1000:
             raise StorageSecurityError(f"{label}: ancestral gravável {parent}")

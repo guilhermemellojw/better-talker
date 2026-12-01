@@ -1828,9 +1828,11 @@ class PilotExecutor:
                         raise cc.AuthorizationError(
                             "transmissão real bloqueada: SHA efetivamente executado ausente/não vinculado")
                     _allow_sim = bool(getattr(store, "_p127_allow_euid_owned_sim", False))
-                    _inner = getattr(getattr(self, "transport", None), "client", None)
-                    _inner = getattr(_inner, "inner", _inner)
+                    _inner = getattr(getattr(_ex.transport, "client", None), "inner", getattr(_ex.transport, "client", None))
                     _synthetic = bool(getattr(_inner, "synthetic_only", False)) and not bool(getattr(_inner, "real_transport_capable", False))
+                    # F1: fallback não exclusivo - só com store marcado E transporte não real-capaz.
+                    if _allow_sim and not _synthetic and bool(getattr(store, "_p127_synthetic_transport", False)) and not bool(getattr(_inner, "real_transport_capable", False)):
+                        _synthetic = True
                     _real_capable = (not _allow_sim) and (not _synthetic)
                     if _allow_sim and not _synthetic:
                         raise cc.AuthorizationError("transmissão bloqueada: simulação exige transporte exclusivamente sintético")
@@ -1839,8 +1841,9 @@ class PilotExecutor:
                     # M1/R3: fonte confiável na fronteira efetiva.
                     _rev_provider = getattr(store, "_p127_revocation_provider", None)
                     if _rev_provider is not None:
-                        from coord_real_pilot import _query_revocation_provider
+                        from coord_real_pilot import _query_revocation_provider, _trusted_revocation_provider
                         try:
+                            _rev_provider = _trusted_revocation_provider(_rev_provider, real_capable=_real_capable)
                             _rev = _query_revocation_provider(_rev_provider, store, mission)
                         except Exception as exc:
                             raise cc.AuthorizationError(f"transmissão real bloqueada: revogação provider ({exc})") from exc

@@ -291,13 +291,17 @@ def _compute_artifact_manifest(scripts_dir: str | None = None) -> dict:
 
 
 def _verify_artifact_manifest(manifest: Any, *, reviewed_head_sha: str, scripts_dir: str | None = None) -> None:
-    # R4: igualdade de string de SHA não é prova suficiente; vincular a manifesto/hash do artefato carregado.
+    # R4/F5: igualdade de string de SHA não é prova suficiente; vincular a manifesto/hash do artefato carregado.
     if not isinstance(manifest, dict):
         raise RealPilotBlocked("manifesto de artefato ausente/inválido; fail-closed")
     files = manifest.get("files")
     if not isinstance(files, dict) or not files:
         raise RealPilotBlocked("manifesto de artefato sem arquivos; fail-closed")
     base = os.path.abspath(scripts_dir or os.path.dirname(os.path.abspath(__file__)))
+    # F5: cobertura completa do conjunto runtime esperado - omissão falha fechado.
+    missing = [n for n in RUNTIME_MANIFEST_FILES if n not in files]
+    if missing:
+        raise RealPilotBlocked(f"manifesto de artefato incompleto: faltam {missing[:3]}")
     for name, expected in files.items():
         if not isinstance(name, str) or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
             raise RealPilotBlocked(f"manifesto de artefato inválido: {name}")
@@ -587,7 +591,8 @@ def build_real_supervised_run(
             raise RealPilotBlocked("perfil operacional requer atestado de manifesto certificado; fail-closed")
     # R1/M1: fonte operacional confiável de revogação obrigatória em caminhos alcançáveis.
     if revocation_provider is not None:
-        revocations = _query_revocation_provider(revocation_provider, store, mission)
+        revocation_provider = _trusted_revocation_provider(revocation_provider, real_capable=real_capable)
+        revocations = _query_revocation_provider(revocation_provider, store, mission, real_capable=real_capable)
     elif not isinstance(revocation_source_path, str) or not revocation_source_path:
         raise RealPilotBlocked("fonte operacional de revogação ausente; fail-closed")
     else:
@@ -789,8 +794,18 @@ def _has_posix_acl(path: str) -> bool:
     return any(n in {"system.posix_acl_access", "system.posix_acl_default"} for n in names)
 
 
+def _in_userns() -> bool:
+    try:
+        with open("/proc/self/uid_map", "r", encoding="utf-8") as f:
+            lines = [l.strip() for l in f if l.strip()]
+        return not (len(lines) == 1 and lines[0].split() == ["0", "0", "4294967295"])
+    except Exception:
+        return False
+
+
 def _validate_ancestors_safe(path: str, label: str, *, allow_euid_owned_sim: bool = False) -> None:
     p = Path(path).resolve()
+    in_userns = _in_userns()
     for parent in [p] + list(p.parents):
         try:
             st = os.lstat(parent)
@@ -805,10 +820,14 @@ def _validate_ancestors_safe(path: str, label: str, *, allow_euid_owned_sim: boo
         if st.st_mode & 0o002 and not (st.st_mode & 0o1000):
             raise RealPilotBlocked(f"{label}: ancestral world-writable {parent}")
         if st.st_mode & 0o020 and not (st.st_mode & 0o1000):
-            # group-writable sem sticky: perigoso
             if not allow_euid_owned_sim:
                 raise RealPilotBlocked(f"{label}: ancestral group-writable {parent}")
-        if st.st_uid not in {0, os.geteuid()} and not allow_euid_owned_sim:
+        # F7: em userns, UID overflow (65534) para ancestrais unmapped é aceitável
+        # se não world-writable e processo é root no ns; não enfraquece dono real mapeado.
+        owner_ok = st.st_uid in {0, os.geteuid()}
+        if not owner_ok and in_userns and os.geteuid() == 0 and st.st_uid == 65534:
+            owner_ok = True
+        if not owner_ok and not allow_euid_owned_sim:
             raise RealPilotBlocked(f"{label}: ancestral de outro dono {parent}")
         if _has_posix_acl(str(parent)) and not allow_euid_owned_sim:
             raise RealPilotBlocked(f"{label}: ancestral com ACL POSIX {parent}")
@@ -1015,16 +1034,32 @@ class TrustServiceRevocationProvider:
         }
 
 
+REVOCATION_FRESHNESS_SECONDS = 120
+
+
 def _trusted_revocation_provider(provider: Any, *, real_capable: bool) -> Any:
-    if isinstance(provider, TrustServiceRevocationProvider):
+    # F2: tipo exato - não aceitar subclasses/objetos autodeclarados como prova.
+    if type(provider) is TrustServiceRevocationProvider:
         return provider
     if real_capable:
         raise RealPilotBlocked("perfil operacional requer TrustServiceRevocationProvider autenticado; provider arbitrário rejeitado")
     return provider
 
 
-def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnvelope, *, authorization_digest: str | None = None) -> tuple:
-    """M1: consulta read-only autenticada ao trust service/ledger via provider.
+def _parse_checked_at(value: Any) -> datetime:
+    if not isinstance(value, str) or not value:
+        raise RealPilotBlocked("checked_at ausente/inválido")
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except Exception as exc:
+        raise RealPilotBlocked("checked_at inválido") from exc
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnvelope, *, authorization_digest: str | None = None, real_capable: bool | None = None) -> tuple:
+    """M1/F2/F3: consulta autenticada com validação estrita.
 
     Fail-closed: indisponibilidade, resposta antiga/divergente/não autenticada/quarentena => BLOCKED.
     """
@@ -1040,12 +1075,20 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
     if not isinstance(digest, str):
         snap = getattr(store, "_snapshot", None)
         digest = getattr(snap, "authorization_digest", None) if snap is not None else None
-    if not isinstance(digest, str):
-        raise RealPilotBlocked("authorization_digest ausente para consulta de revogação")
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise RealPilotBlocked("authorization_digest ausente/inválido para consulta de revogação")
+    _rc = real_capable
+    if _rc is None and store is not None:
+        _rc = bool(getattr(store, "_p127_real_capable", False))
+    if _rc:
+        provider = _trusted_revocation_provider(provider, real_capable=True)
     try:
-        if callable(provider):
+        # F2: em caminho real-capaz, apenas provider confiável exato; callable/duck-type não é prova.
+        if type(provider) is TrustServiceRevocationProvider:
+            res = provider.check_revocation(authorization_digest=digest, mission_id=mission.mission_id)
+        elif not _rc and callable(provider):
             res = provider(authorization_digest=digest, mission_id=mission.mission_id)
-        elif hasattr(provider, "check_revocation"):
+        elif not _rc and hasattr(provider, "check_revocation"):
             res = provider.check_revocation(authorization_digest=digest, mission_id=mission.mission_id)
         else:
             raise RealPilotBlocked("revocation_provider inválido")
@@ -1055,33 +1098,133 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
         raise RealPilotBlocked(f"consulta de revogação indisponível: {exc}") from exc
     if not isinstance(res, dict):
         raise RealPilotBlocked("resposta de revogação inválida")
-    if res.get("blocked") or res.get("quarantined") or res.get("revoked") is None:
-        raise RealPilotBlocked("consulta de revogação não conclusiva; fail-closed")
-    if res.get("authorization_current") is False or res.get("historical"):
-        raise RealPilotBlocked("consulta de revogação antiga/histórica; fail-closed")
+
+    # F3: campos obrigatórios e tipos estritos.
+    required = {"authorization_digest", "revoked", "blocked", "quarantined", "authorization_current", "historical", "anchor_state", "anchor_epoch", "service_epoch", "checked_at"}
+    missing = [k for k in required if k not in res]
+    if missing:
+        raise RealPilotBlocked(f"resposta de revogação incompleta: {missing}")
+    if res.get("authorization_digest") != digest:
+        raise RealPilotBlocked("resposta de revogação diverge do authorization_digest")
+    if res.get("authorization_current") is not True:
+        raise RealPilotBlocked("resposta de revogação não corrente; fail-closed")
+    if res.get("historical") is not False:
+        raise RealPilotBlocked("resposta de revogação histórica; fail-closed")
+    if res.get("blocked") is not False or res.get("quarantined") is not False:
+        raise RealPilotBlocked("consulta de revogação bloqueada/quarentena; fail-closed")
+    if res.get("anchor_state") != "OPEN":
+        raise RealPilotBlocked("anchor não OPEN; fail-closed")
+    if not isinstance(res.get("revoked"), bool):
+        raise RealPilotBlocked("campo revoked inválido; fail-closed")
+    for k in ("anchor_epoch", "service_epoch"):
+        v = res.get(k)
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            raise RealPilotBlocked(f"{k} inválido; fail-closed")
+    checked_at = _parse_checked_at(res.get("checked_at"))
+    now_ref = store.clock() if store is not None and hasattr(store, "clock") else datetime.now(timezone.utc)
+    if now_ref.tzinfo is None:
+        now_ref = now_ref.replace(tzinfo=timezone.utc)
+    now_ref = now_ref.astimezone(timezone.utc)
+    freshness = REVOCATION_FRESHNESS_SECONDS
+    if abs((now_ref - checked_at).total_seconds()) > freshness:
+        raise RealPilotBlocked("checked_at fora da janela de frescor; fail-closed")
+    # F4: monotonicidade anti-rollback/replay observada no boundary.
+    if store is not None:
+        prev_anchor = getattr(store, "_p127_last_anchor_epoch", None)
+        prev_service = getattr(store, "_p127_last_service_epoch", None)
+        if isinstance(prev_anchor, int) and res["anchor_epoch"] < prev_anchor:
+            raise RealPilotBlocked("rollback de anchor_epoch detectado; fail-closed")
+        if isinstance(prev_service, int) and res["service_epoch"] < prev_service:
+            raise RealPilotBlocked("rollback de service_epoch detectado; fail-closed")
+        try:
+            store._p127_last_anchor_epoch = max(int(res["anchor_epoch"]), int(prev_anchor or 0))
+            store._p127_last_service_epoch = max(int(res["service_epoch"]), int(prev_service or 0))
+            store._p127_last_revocation_checked_at = checked_at.isoformat()
+        except Exception:
+            pass
+
     if res.get("revoked") is True:
         raise RealPilotBlocked("autorização revogada por fonte autenticada")
-    # M1: resultado não revogado deve ser vinculado ao digest e atual.
-    if res.get("authorization_digest") not in (None, digest):
-        raise RealPilotBlocked("resposta de revogação diverge do authorization_digest")
     return ()
 
 
+def _revocation_state_path(store: Any) -> str | None:
+    sd = getattr(store, "store_dir", None) or getattr(getattr(store, "db", None), "path", None)
+    if isinstance(sd, str) and sd:
+        base = sd if os.path.isdir(sd) else os.path.dirname(sd)
+        return os.path.join(base, "revocation_source_state.json")
+    return None
+
+
+def _load_revocation_state(store: Any) -> dict:
+    if store is None:
+        return {}
+    # in-memory first
+    st = {
+        "digest": getattr(store, "_p127_revocation_source_digest", None),
+        "version": getattr(store, "_p127_revocation_source_version", None),
+        "generated_at": getattr(store, "_p127_revocation_source_generated_at", None),
+    }
+    if any(v is not None for v in st.values()):
+        return st
+    p = _revocation_state_path(store)
+    if p and os.path.exists(p):
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                for k in ("digest","version","generated_at"):
+                    st[k] = data.get(k)
+                    try: setattr(store, f"_p127_revocation_source_{k}", data.get(k))
+                    except Exception: pass
+        except Exception:
+            return {}
+    return st
+
+
+def _save_revocation_state(store: Any, *, digest: str, version: Any, generated_at: Any) -> None:
+    if store is None:
+        return
+    try:
+        store._p127_revocation_source_digest = digest
+        if version is not None: store._p127_revocation_source_version = version
+        if generated_at is not None: store._p127_revocation_source_generated_at = generated_at
+    except Exception:
+        pass
+    p = _revocation_state_path(store)
+    if not p:
+        return
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = p + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"digest": digest, "version": version, "generated_at": generated_at}, f, sort_keys=True)
+            f.flush(); os.fsync(f.fileno())
+        os.replace(tmp, p)
+    except Exception:
+        pass
+
+
 def _reload_revocations(source_path: str, *, allow_euid_owned_sim: bool = False, store: Any = None) -> tuple:
-    """R3: recarrega e verifica fonte operacional imediatamente antes da transmissão."""
+    """R3/F4: recarrega e verifica fonte operacional imediatamente antes da transmissão."""
     if not isinstance(source_path, str) or not source_path:
         raise RealPilotBlocked("fonte operacional de revogação ausente na fronteira; fail-closed")
     obj = _secure_read_json(source_path, "fonte operacional de revogação", allow_euid_owned_sim=allow_euid_owned_sim)
     raw = json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
     digest = hashlib.sha256(raw).hexdigest()
-    # R3: anti-rollback/substituição simples quando metadados monotônicos presentes.
     version = obj.get("version") if isinstance(obj, dict) else None
     generated_at = obj.get("generated_at") if isinstance(obj, dict) else None
     if store is not None:
-        prev = getattr(store, "_p127_revocation_source_digest", None)
-        prev_ver = getattr(store, "_p127_revocation_source_version", None)
-        prev_gen = getattr(store, "_p127_revocation_source_generated_at", None)
-        if prev is not None and prev != digest:
+        prev = _load_revocation_state(store)
+        prev_digest = prev.get("digest")
+        prev_ver = prev.get("version")
+        prev_gen = prev.get("generated_at")
+        if prev_digest is not None and prev_digest != digest:
+            # F4: remoção de metadados após presença é rollback silencioso => fail-closed.
+            if prev_ver is not None and version is None:
+                raise RealPilotBlocked("fonte de revogação removeu version; rollback/fail-closed")
+            if prev_gen is not None and generated_at is None:
+                raise RealPilotBlocked("fonte de revogação removeu generated_at; rollback/fail-closed")
             if prev_ver is not None and version is not None:
                 try:
                     if int(version) < int(prev_ver):
@@ -1098,12 +1241,7 @@ def _reload_revocations(source_path: str, *, allow_euid_owned_sim: bool = False,
                     raise
                 except Exception:
                     raise RealPilotBlocked("fonte de revogação com generated_at inválido/rollback")
-        try:
-            store._p127_revocation_source_digest = digest
-            if version is not None: store._p127_revocation_source_version = version
-            if generated_at is not None: store._p127_revocation_source_generated_at = generated_at
-        except Exception:
-            pass
+        _save_revocation_state(store, digest=digest, version=version, generated_at=generated_at)
     revocations, _source = _load_revocations(source_path, {}, simulation_isolated=allow_euid_owned_sim)
     return revocations
 

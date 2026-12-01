@@ -45,7 +45,7 @@ class InProcessHttpClient:
 
 def ok_provider(*, digest=None):
     def p(authorization_digest=None, mission_id=None):
-        return {"authorization_digest": authorization_digest, "revoked": False, "blocked": False, "quarantined": False, "authorization_current": True, "historical": False}
+        return {"authorization_digest": authorization_digest, "revoked": False, "blocked": False, "quarantined": False, "authorization_current": True, "historical": False, "anchor_state": "OPEN", "anchor_epoch": 1, "service_epoch": 1, "checked_at": NOW.isoformat()}
     return p
 
 def good_attestation(manifest, reviewed, signer, base):
@@ -106,7 +106,7 @@ class P1222(unittest.TestCase):
     def test_m1_provider_unavailable_or_stale_blocks(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
         manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
-        def bad_provider(**kw): return {"revoked": None, "blocked": True, "quarantined": True}
+        def bad_provider(**kw): return {"revoked": None, "blocked": True, "quarantined": True, "anchor_state": "OPEN", "anchor_epoch": 1, "service_epoch": 1, "checked_at": NOW.isoformat(),}
         with self.assertRaises(RealPilotBlocked):
             build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=bad_provider, executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=manifest, certified_manifest_attestation=att, synthetic_transport=True, allow_euid_owned_sim=True)
         self.assertEqual(0, state["post_count"])
@@ -131,7 +131,7 @@ class P1222(unittest.TestCase):
         manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         revoked={"value": False}
         def provider(**kw):
-            return {"authorization_digest": kw.get("authorization_digest"), "revoked": revoked["value"], "blocked": False, "quarantined": False, "authorization_current": True, "historical": False}
+            return {"authorization_digest": kw.get("authorization_digest"), "revoked": revoked["value"], "blocked": False, "quarantined": False, "authorization_current": True, "historical": False, "anchor_state": "OPEN", "anchor_epoch": 1, "service_epoch": 1, "checked_at": NOW.isoformat(),}
         run=build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=provider, executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=manifest, certified_manifest_attestation=att, synthetic_transport=True, allow_euid_owned_sim=True)
         run.bridge.approve(mission, envelope=envlp, signature=sig); run.claim(mission)
         revoked["value"] = True  # revogação após aprovação/restart lógico
@@ -144,9 +144,9 @@ class P1222(unittest.TestCase):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
         manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         cases=[
-            {"revoked": False, "authorization_current": False, "historical": True},
-            {"revoked": False, "blocked": True},
-            {"revoked": False, "authorization_digest": "bad"},
+            {"revoked": False, "authorization_current": False, "historical": True, "anchor_state": "OPEN", "anchor_epoch": 1, "service_epoch": 1, "checked_at": NOW.isoformat(),},
+            {"revoked": False, "blocked": True, "anchor_state": "OPEN", "anchor_epoch": 1, "service_epoch": 1, "checked_at": NOW.isoformat(),},
+            {"revoked": False, "authorization_digest": "bad", "anchor_state": "OPEN", "anchor_epoch": 1, "service_epoch": 1, "checked_at": NOW.isoformat(),},
         ]
         for res in cases:
             def provider(**kw): return {**res, "authorization_digest": res.get("authorization_digest", kw.get("authorization_digest"))}
