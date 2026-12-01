@@ -16,6 +16,7 @@ class SpeechSessionTimer(
     private var started: Boolean = false
     private var speechStarted: Boolean = false
     private var speechStopAtMs: Long? = null
+    private var analysisReleasedAtMs: Long? = null
     private var explicitPaused: Boolean = false
     private var pauseStartMs: Long = 0L
     private val pauseIntervals = mutableListOf<PauseInterval>()
@@ -31,6 +32,7 @@ class SpeechSessionTimer(
         started = true
         speechStarted = false
         speechStopAtMs = null
+        analysisReleasedAtMs = null
         explicitPaused = false
         pauseStartMs = 0L
         pauseIntervals.clear()
@@ -50,12 +52,21 @@ class SpeechSessionTimer(
         listeningStartMs = atMs
         val stop = speechStopAtMs
         if (stop != null) {
-            // P40-C.7: confirmação tardia após stop — conta só intervalo válido, sem pausas.
-            accumulatedMs = effectiveSpeechMs(atMs, stop)
+            // P40-C.7/C.8: confirmação tardia após stop — clamp no limite inferior de liberação.
+            val release = analysisReleasedAtMs
+            val from = when {
+                release == null -> stop // stop antes da liberação => duração 0
+                atMs < release -> release
+                else -> atMs
+            }
+            accumulatedMs = effectiveSpeechMs(from, stop)
             running = false
         } else {
+            val release = analysisReleasedAtMs
+            val effectiveStart = if (release != null && atMs < release) release else atMs
+            listeningStartMs = effectiveStart
             running = !explicitPaused
-            if (explicitPaused && pauseStartMs == 0L) pauseStartMs = atMs
+            if (explicitPaused && pauseStartMs == 0L) pauseStartMs = effectiveStart
         }
     }
 
@@ -64,12 +75,19 @@ class SpeechSessionTimer(
      * chegou enquanto o serviço ainda abria, o tempo de fala começa agora
      * (não conta a espera do countdown).
      */
-    fun beginListeningAfterPrepare() {
-        if (!started || !speechStarted || running) return
+    fun beginListeningAfterPrepare(atMs: Long = clock()) {
+        if (!started) return
+        if (analysisReleasedAtMs == null) analysisReleasedAtMs = atMs
+        if (!speechStarted || running) return
         if (speechStopAtMs != null) return // encerrado: não reinicia
         if (explicitPaused) return
-        listeningStartMs = clock()
+        listeningStartMs = atMs
         running = true
+    }
+
+    /** P40-C.8: liberação efetiva da análise (nullable para distinguir de 0). */
+    fun markAnalysisReleased(atMs: Long = clock()) {
+        if (analysisReleasedAtMs == null) analysisReleasedAtMs = atMs
     }
 
     /** P40-C.7: limite temporal válido da captura (antes de Processing). */
@@ -128,6 +146,7 @@ class SpeechSessionTimer(
         started = false
         speechStarted = false
         speechStopAtMs = null
+        analysisReleasedAtMs = null
         explicitPaused = false
         pauseStartMs = 0L
         pauseIntervals.clear()

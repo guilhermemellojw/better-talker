@@ -551,6 +551,8 @@ class StageViewModel(
         if (_readingGate.value) {
             beginPrepareCountdown(warning = null)
         } else {
+            val releaseAt = System.nanoTime() / 1_000_000L
+            sessionTimer.beginListeningAfterPrepare(releaseAt)
             _analysisState.value = AnalysisState.Listening
             startAnalysisTicker()
         }
@@ -596,12 +598,15 @@ class StageViewModel(
         prepareCountdownJob?.cancel()
         prepareCountdownJob = null
         _prepareCountdown.value = null
+        val releaseAt = System.nanoTime() / 1_000_000L
         val wasGate = _readingGate.value
         _readingGate.value = false
         if (_analysisState.value is AnalysisState.Preparing) {
-            sessionTimer.beginListeningAfterPrepare()
+            sessionTimer.beginListeningAfterPrepare(releaseAt)
             _analysisState.value = AnalysisState.Listening
             startAnalysisTicker()
+        } else {
+            sessionTimer.markAnalysisReleased(releaseAt)
         }
         if (wasGate && _prep.value.timerEnabled) startTimer()
     }

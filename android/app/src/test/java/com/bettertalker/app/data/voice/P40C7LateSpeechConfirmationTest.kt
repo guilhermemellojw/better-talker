@@ -57,6 +57,8 @@ class P40C7LateSpeechConfirmationTest {
         var now = 0L
         val timer = SpeechSessionTimer { now }
         timer.start()
+        now = 1_000L
+        timer.beginListeningAfterPrepare(1_000L)
         now = 8_000L
         timer.setSpeechStopAt(8_000L) // stop antes de entrar em Processing
         now = 10_000L
@@ -73,6 +75,8 @@ class P40C7LateSpeechConfirmationTest {
         r.startSession()
         val e = engines[0]
         timer.start()
+        now = 1_000L
+        timer.beginListeningAfterPrepare(1_000L)
         // fala detectada em 3s, mas callback só chega durante drain/processing
         now = 8_000L
         timer.setSpeechStopAt(8_000L)
@@ -110,6 +114,8 @@ class P40C7LateSpeechConfirmationTest {
         var now = 0L
         val timer = SpeechSessionTimer { now }
         timer.start()
+        now = 1_000L
+        timer.beginListeningAfterPrepare(1_000L)
         now = 8_000L
         timer.setSpeechStopAt(8_000L)
         now = 15_000L // muito depois, em processing
@@ -124,6 +130,8 @@ class P40C7LateSpeechConfirmationTest {
         var now = 0L
         val timer = SpeechSessionTimer { now }
         timer.start()
+        now = 0L
+        timer.beginListeningAfterPrepare(0L)
         now = 2_000L
         timer.pause() // pausa explícita
         now = 4_000L
@@ -211,6 +219,8 @@ class P40C7LateSpeechConfirmationTest {
         var now = 0L
         val timer = SpeechSessionTimer { now }
         timer.start()
+        now = 1_000L
+        timer.beginListeningAfterPrepare(1_000L)
         now = 8_000L
         timer.setSpeechStopAt(8_000L)
         now = 10_000L
