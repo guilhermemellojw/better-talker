@@ -1828,10 +1828,14 @@ class PilotExecutor:
                         raise cc.AuthorizationError(
                             "transmissão real bloqueada: SHA efetivamente executado ausente/não vinculado")
                     _allow_sim = bool(getattr(store, "_p127_allow_euid_owned_sim", False))
-                    _synthetic = bool(getattr(store, "_p127_synthetic_transport", False)) or bool(getattr(getattr(self, "transport", None), "synthetic_only", False))
+                    _inner = getattr(getattr(self, "transport", None), "client", None)
+                    _inner = getattr(_inner, "inner", _inner)
+                    _synthetic = bool(getattr(_inner, "synthetic_only", False)) and not bool(getattr(_inner, "real_transport_capable", False))
                     _real_capable = (not _allow_sim) and (not _synthetic)
                     if _allow_sim and not _synthetic:
                         raise cc.AuthorizationError("transmissão bloqueada: simulação exige transporte exclusivamente sintético")
+                    if _allow_sim and bool(getattr(_inner, "real_transport_capable", False)):
+                        raise cc.AuthorizationError("transmissão bloqueada: simulação não pode usar transporte real-capaz")
                     # M1/R3: fonte confiável na fronteira efetiva.
                     _rev_provider = getattr(store, "_p127_revocation_provider", None)
                     if _rev_provider is not None:

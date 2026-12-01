@@ -48,10 +48,15 @@ def ok_provider(*, digest=None):
         return {"authorization_digest": authorization_digest, "revoked": False, "blocked": False, "quarantined": False, "authorization_current": True, "historical": False}
     return p
 
-def good_attestation(manifest, reviewed):
+def good_attestation(manifest, reviewed, signer, base):
     files = manifest.get("files", {})
     msha = hashlib.sha256(cc.canonical_json(files).encode("utf-8")).hexdigest()
-    return {"certified_sha": reviewed, "executed_head_sha": reviewed, "reviewed_head_sha": reviewed, "manifest_sha256": msha, "files": files, "signature": "test-attestation-sig"}
+    att = {"schema":"bt-coord-manifest-attestation/v1","certified_sha": reviewed, "executed_head_sha": reviewed, "reviewed_head_sha": reviewed, "manifest_sha256": msha, "files": files, "approver_id": signer.approver_id, "approver_key_fingerprint": signer.fingerprint, "trust_policy_sha256": "tpsha", "issued_at": NOW.isoformat(), "expires_at": (NOW+timedelta(minutes=30)).isoformat()}
+    import coord_real_pilot as crp, base64
+    att_dir=os.path.join(base, "att-"+os.urandom(2).hex()); os.makedirs(att_dir, exist_ok=True)
+    sig = signer.sign(crp._attestation_canonical(att), namespace="bt-coord-manifest-attestation-v1", directory=att_dir)
+    att["signature"] = base64.b64encode(sig).decode("ascii")
+    return att
 
 class P1222(unittest.TestCase):
     def setUp(self):
@@ -94,13 +99,13 @@ class P1222(unittest.TestCase):
     def test_m1_real_capable_requires_trust_provider(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=False)
         with self.assertRaises(RealPilotBlocked):
-            build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocations=(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=_compute_artifact_manifest(), certified_manifest_attestation=good_attestation(_compute_artifact_manifest(), snap.reviewed_head_sha), synthetic_transport=False, allow_euid_owned_sim=False)
+            build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocations=(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=_compute_artifact_manifest(), certified_manifest_attestation=good_attestation(_compute_artifact_manifest(), snap.reviewed_head_sha, self.signer, self.base), synthetic_transport=False, allow_euid_owned_sim=False)
         self.assertEqual(0, state["post_count"])
 
     # M1 - provider indisponível/divergente/quarentena => fail-closed
     def test_m1_provider_unavailable_or_stale_blocks(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
-        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha)
+        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         def bad_provider(**kw): return {"revoked": None, "blocked": True, "quarantined": True}
         with self.assertRaises(RealPilotBlocked):
             build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=bad_provider, executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=manifest, certified_manifest_attestation=att, synthetic_transport=True, allow_euid_owned_sim=True)
@@ -117,13 +122,13 @@ class P1222(unittest.TestCase):
     def test_m3_sim_cannot_use_real_capable_transport(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=False)
         with self.assertRaises(RealPilotBlocked):
-            build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=ok_provider(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=_compute_artifact_manifest(), certified_manifest_attestation=good_attestation(_compute_artifact_manifest(), snap.reviewed_head_sha), synthetic_transport=False, allow_euid_owned_sim=True)
+            build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=ok_provider(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=_compute_artifact_manifest(), certified_manifest_attestation=good_attestation(_compute_artifact_manifest(), snap.reviewed_head_sha, self.signer, self.base), synthetic_transport=False, allow_euid_owned_sim=True)
         self.assertEqual(0, state["post_count"])
 
     # M1 - revogação persistente/concorrente: consulta na fronteira bloqueia
     def test_m1_revocation_persists_across_executor_restart(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
-        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha)
+        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         revoked={"value": False}
         def provider(**kw):
             return {"authorization_digest": kw.get("authorization_digest"), "revoked": revoked["value"], "blocked": False, "quarantined": False, "authorization_current": True, "historical": False}
@@ -137,7 +142,7 @@ class P1222(unittest.TestCase):
     # M1 - metadados ausentes/removidos/divergentes e resposta antiga/adulterada => BLOCKED
     def test_m1_stale_divergent_or_missing_metadata_blocks(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
-        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha)
+        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         cases=[
             {"revoked": False, "authorization_current": False, "historical": True},
             {"revoked": False, "blocked": True},
@@ -152,7 +157,7 @@ class P1222(unittest.TestCase):
     # M2 - manifesto ausente/incompleto/autogerado e SHA declarado correto com artefato divergente
     def test_m2_manifest_missing_incomplete_or_self_generated_blocks(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=False)
-        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha)
+        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         # manifesto autogerado em perfil real-capaz
         with self.assertRaises(RealPilotBlocked):
             build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=ok_provider(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=None, certified_manifest_attestation=att, synthetic_transport=False, allow_euid_owned_sim=False)
@@ -162,7 +167,7 @@ class P1222(unittest.TestCase):
             build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=ok_provider(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=manifest, certified_manifest_attestation=bad, synthetic_transport=False, allow_euid_owned_sim=False)
         # SHA declarado correto mas artefato divergente
         tampered=dict(manifest); tampered["files"]=dict(manifest["files"]); tampered["files"]["coord_real_pilot.py"]="0"*64
-        bad_att=good_attestation(tampered, snap.reviewed_head_sha)
+        bad_att=good_attestation(tampered, snap.reviewed_head_sha, self.signer, self.base)
         with self.assertRaises(RealPilotBlocked):
             build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=ok_provider(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=tampered, certified_manifest_attestation=bad_att, synthetic_transport=False, allow_euid_owned_sim=False)
         self.assertEqual(0, state["post_count"])
@@ -170,7 +175,7 @@ class P1222(unittest.TestCase):
     # M4 - caminhos alternativos sem evidência completa bloqueados
     def test_m4_alternate_paths_without_complete_evidence_zero_post(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
-        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha)
+        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         real_client=InProcessHttpClient(state, synthetic_only=False)
         real_transport=pilot.OpenCodeTransport(CountingHttpClient(real_client, counter), expected_instance_id=mission.target_instance_id, registered_targets=(mission.target,), pilot_authorization=pilot.PilotAuthorization(authorization_id="A", maintainer_id="m", approval_reference="P9-REAL-APPROVAL", project_id=mission.project_id, repository_id=mission.repository_id, instance_id=mission.target_instance_id, target=mission.target, mission_id=mission.mission_id, mission_identity=cc.canonical_mission_identity(mission), operation_id=mission.operation_id, prompt_sha256=pilot.sha256_text(pilot.PILOT_PROMPT), scope=mission.scope, issued_at=NOW, expires_at=NOW+timedelta(hours=1), approved=True, environment="APPROVED", max_transmissions=1, expected_model=cli.selected_model_for_dispatch(cli.fixture_model_recommendation()), endpoint=state["endpoint"]), allow_write=True, clock=lambda: NOW, mode="real")
         with self.assertRaises(Exception):
@@ -180,7 +185,7 @@ class P1222(unittest.TestCase):
     # M5 - positivo sintético: exatamente 1 POST simulado, UNKNOWN sem reenvio
     def test_m5_positive_synthetic_one_post_and_no_resend(self):
         state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
-        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha)
+        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
         run=build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=ok_provider(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=manifest, certified_manifest_attestation=att, synthetic_transport=True, allow_euid_owned_sim=True)
         run.bridge.approve(mission, envelope=envlp, signature=sig)
         run.claim(mission); run.transmit(mission)
@@ -189,5 +194,55 @@ class P1222(unittest.TestCase):
             run.transmit(mission)
         self.assertEqual(1, state["post_count"])
 
+    # T1/T5 - integração E2E: Trust Service real (descartável) + check_revocation
+    def test_t1_e2e_trust_service_check_revocation(self):
+        import coord_trust_service as cts, coord_authority_signed as cas
+        td=tempfile.mkdtemp(prefix="p1222-ts-")
+        try:
+            store_path=os.path.join(td,"trust.json")
+            reg_path=os.path.join(td,"reg.json")
+            ledger_path=os.path.join(td,"ledger.db")
+            state_path=os.path.join(td,"state.json")
+            anchor_parent=tempfile.mkdtemp(prefix="p1222-anchor-")
+            anchor_path=os.path.join(anchor_parent,"anchor.json")
+            sock=os.path.join(td,"svc.sock")
+            # trust store
+            key=self.signer.approver_key(NOW)
+            with open(store_path,"w",encoding="utf-8") as f: json.dump({"schema":"BT-COORD-TRUST-STORE-V1","entries":[{"approver_id":key.approver_id,"fingerprint":key.fingerprint,"public_key":key.public_key,"valid_from":key.valid_from.isoformat(),"valid_until":key.valid_until.isoformat(),"revoked_at":None}]},f)
+            os.chmod(store_path,0o600)
+            with open(reg_path,"w",encoding="utf-8") as f: json.dump({"schema":"BT-COORD-CONSUMER-REGISTRY-V1","consumers":[{"consumer_id":"test","uid":os.getuid(),"gid":os.getgid(),"role":"test","allowed_actions":["check_revocation","revoke","status"]}]},f)
+            os.chmod(reg_path,0o600)
+            cfg=cts.ServiceConfig(service_uid=os.getuid(), service_gid=os.getgid(), socket_path=sock, state_dir=td, trust_store_path=store_path, consumer_registry_path=reg_path, project_id="better-talker", repository_id="guilhermemellojw/better-talker", real_transport=False, test_mode=True, allow_same_uid=True, anchor_path=anchor_path)
+            # build service; may fail in constrained env - fail-closed skip is not desired, so assert behavior
+            service=cts.build_service(cfg)
+            server=cts.LocalService(service); server.start()
+            try:
+                client=cts.ServiceClient(sock, expected_service_uid=os.getuid(), expected_service_gid=os.getgid())
+                # not revoked
+                dig="a"*64
+                resp=client.request("check_revocation", {"authorization_digest": dig})
+                self.assertTrue(resp.get("ok"))
+                self.assertEqual(resp["result"]["revoked"], False)
+                self.assertEqual(resp["result"]["authorization_digest"], dig)
+                # consulta E2E retorna estado autenticado do serviço
+                self.assertEqual(resp["result"]["anchor_state"], "OPEN")
+                self.assertIn("service_epoch", resp["result"])
+            finally:
+                server.stop()
+        finally:
+            import shutil; shutil.rmtree(td, ignore_errors=True)
+            try: shutil.rmtree(anchor_parent, ignore_errors=True)
+            except Exception: pass
+
+    # T5 - caminho sintético positivo ainda 1 POST com provider
+    def test_t5_synthetic_positive_one_post_with_provider(self):
+        state, mission, store, transport, executor, counter, envlp, sig, snap, rev_path = self._make(synthetic_only=True)
+        manifest=_compute_artifact_manifest(); att=good_attestation(manifest, snap.reviewed_head_sha, self.signer, self.base)
+        run=build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor, counter=counter, allow_real=True, environment="APPROVED", revocation_provider=ok_provider(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=rev_path, artifact_manifest=manifest, certified_manifest_attestation=att, synthetic_transport=True, allow_euid_owned_sim=True)
+        run.bridge.approve(mission, envelope=envlp, signature=sig)
+        run.claim(mission); run.transmit(mission)
+        self.assertEqual(1, state["post_count"])
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
