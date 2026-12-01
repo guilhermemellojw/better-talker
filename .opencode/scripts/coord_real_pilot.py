@@ -92,6 +92,8 @@ class CountingHttpClient(pilot.HttpClient):
         self.endpoint = getattr(inner, "endpoint", self.base_url)
         self.source = getattr(inner, "source", "real")
         self.service_contacted = getattr(inner, "service_contacted", False)
+        self.synthetic_only = bool(getattr(inner, "synthetic_only", False))
+        self.real_transport_capable = bool(getattr(inner, "real_transport_capable", False))
 
     def request(self, method: str, path: str, body: Any = None) -> tuple[int, dict[str, Any]]:
         self.counter.record(method)
@@ -312,13 +314,41 @@ def _verify_artifact_manifest(manifest: Any, *, reviewed_head_sha: str, scripts_
         raise RealPilotBlocked("manifesto não vinculado ao SHA revisado")
 
 
+def _verify_certified_manifest_attestation(attestation: Any, *, reviewed: str, executed: str, manifest: dict) -> None:
+    if not isinstance(attestation, dict):
+        raise RealPilotBlocked("atestado de manifesto certificado ausente/inválido; fail-closed")
+    for k in ("certified_sha","executed_head_sha","reviewed_head_sha","manifest_sha256","files"):
+        if k not in attestation:
+            raise RealPilotBlocked(f"atestado de manifesto incompleto: {k}")
+    if attestation.get("certified_sha") != reviewed:
+        raise RealPilotBlocked("atestado não vinculado ao certified/reviewed SHA")
+    if attestation.get("executed_head_sha") != executed:
+        raise RealPilotBlocked("atestado não vinculado ao executed_head_sha")
+    if attestation.get("reviewed_head_sha") != reviewed:
+        raise RealPilotBlocked("atestado não vinculado ao reviewed_head_sha")
+    files = attestation.get("files")
+    if not isinstance(files, dict) or not files:
+        raise RealPilotBlocked("atestado de manifesto sem files")
+    man_files = manifest.get("files") if isinstance(manifest, dict) else None
+    if man_files != files:
+        raise RealPilotBlocked("atestado de manifesto diverge do manifesto verificado")
+    msha = hashlib.sha256(cc.canonical_json(files).encode("utf-8")).hexdigest()
+    if attestation.get("manifest_sha256") != msha:
+        raise RealPilotBlocked("manifest_sha256 do atestado inválido")
+    # M2: atestado deve ser verificável externamente - assinatura/prova obrigatória.
+    if not attestation.get("signature") and not attestation.get("attestation_signature"):
+        raise RealPilotBlocked("atestado de manifesto sem assinatura/prova verificável externamente")
+
+
 def verify_real_execution_approval(
     *, envelope: Any, signature: bytes, allowlist: Any, snapshot: Any,
     mission: cc.MissionEnvelope, now: datetime,
     revocations: tuple = (), executed_head_sha: str | None = None,
     artifact_manifest: dict | None = None,
+    certified_manifest_attestation: dict | None = None,
+    require_certified_attestation: bool = False,
 ) -> VerifiedRealApproval:
-    """F2/P12.7/R4: verificação criptográfica efetiva da evidência assinada original."""
+    """F2/P12.7/R4/M2: verificação criptográfica efetiva da evidência assinada original."""
     from coord_transport_approval import verify_human_approval
     if snapshot.environment in {"FIXTURE", "SYNTHETIC"}:
         raise RealPilotBlocked("ambiente não verificável para caminho real")
@@ -333,11 +363,19 @@ def verify_real_execution_approval(
         raise RealPilotBlocked("SHA efetivamente executado ausente/inválido; fail-closed")
     if executed_head_sha != reviewed:
         raise RealPilotBlocked("SHA efetivamente executado diverge da aprovação")
-    # R4: manifesto/hash do artefato efetivamente carregado.
+    # R4/M2: manifesto/hash do artefato efetivamente carregado.
+    self_computed = False
     if artifact_manifest is None:
         artifact_manifest = _compute_artifact_manifest()
         artifact_manifest["reviewed_head_sha"] = reviewed
+        self_computed = True
     _verify_artifact_manifest(artifact_manifest, reviewed_head_sha=reviewed)
+    if require_certified_attestation:
+        if self_computed:
+            raise RealPilotBlocked("manifesto autogerado pelo executor não é certificação independente; fail-closed")
+        _verify_certified_manifest_attestation(certified_manifest_attestation, reviewed=reviewed, executed=executed_head_sha, manifest=artifact_manifest)
+    elif certified_manifest_attestation is not None:
+        _verify_certified_manifest_attestation(certified_manifest_attestation, reviewed=reviewed, executed=executed_head_sha, manifest=artifact_manifest)
     if snapshot.mission_id != mission.mission_id or snapshot.operation_id != mission.operation_id:
         raise RealPilotBlocked("missão/operação divergentes na aprovação")
     snap_tk = snapshot.target_key() if callable(getattr(snapshot, "target_key", None)) else snapshot.target_key
@@ -384,6 +422,8 @@ def verify_real_approval_at_boundary(
     revocations: tuple = (), executed_head_sha: str | None = None,
     envelope: Any = None, signature: Any = None, allowlist: Any = None, snapshot: Any = None,
     artifact_manifest: dict | None = None,
+    certified_manifest_attestation: dict | None = None,
+    require_certified_attestation: bool = False,
 ) -> VerifiedRealApproval:
     """F2: fronteira de execução exige evidência assinada original verificável.
 
@@ -394,11 +434,15 @@ def verify_real_approval_at_boundary(
         envelope, signature, allowlist, snapshot = _extract_signed_evidence(store)
     if artifact_manifest is None:
         artifact_manifest = getattr(store, "_p127_artifact_manifest", None)
+    if certified_manifest_attestation is None:
+        certified_manifest_attestation = getattr(store, "_p127_certified_manifest_attestation", None)
     return verify_real_execution_approval(
         envelope=envelope, signature=signature, allowlist=allowlist,
         snapshot=snapshot, mission=mission, now=now,
         revocations=revocations, executed_head_sha=executed_head_sha,
-        artifact_manifest=artifact_manifest)
+        artifact_manifest=artifact_manifest,
+        certified_manifest_attestation=certified_manifest_attestation,
+        require_certified_attestation=require_certified_attestation)
 
 
 class _RealBoundaryValidator:
@@ -414,7 +458,9 @@ class _RealBoundaryValidator:
     def __init__(self, *, store: Any, executor: pilot.PilotExecutor,
                  mission: cc.MissionEnvelope, now_fn, revocations: tuple = (),
                  executed_head_sha: str | None = None, revocation_source_path: str | None = None,
-                 artifact_manifest: dict | None = None, allow_euid_owned_sim: bool = False):
+                 artifact_manifest: dict | None = None, allow_euid_owned_sim: bool = False,
+                 revocation_provider: Any = None, certified_manifest_attestation: dict | None = None,
+                 synthetic_transport: bool = False):
         self.store = store
         self.executor = executor
         self.mission = mission
@@ -424,17 +470,33 @@ class _RealBoundaryValidator:
         self.revocation_source_path = revocation_source_path
         self.artifact_manifest = artifact_manifest
         self.allow_euid_owned_sim = allow_euid_owned_sim
+        self.revocation_provider = revocation_provider
+        self.certified_manifest_attestation = certified_manifest_attestation
+        self.synthetic_transport = bool(synthetic_transport)
 
     def __call__(self, claim=None, record=None, request=None) -> VerifiedRealApproval:
         now = self.now_fn()
-        # R1/R3: sem fallback permissivo; fonte operacional confiável obrigatória.
-        if not isinstance(self.revocation_source_path, str) or not self.revocation_source_path:
-            raise RealPilotBlocked("fonte operacional de revogação ausente na fronteira; fail-closed")
-        revocations = _reload_revocations(self.revocation_source_path, allow_euid_owned_sim=self.allow_euid_owned_sim, store=self.store)
+        real_capable = (not self.allow_euid_owned_sim) and (not self.synthetic_transport)
+        if self.allow_euid_owned_sim and not self.synthetic_transport:
+            raise RealPilotBlocked("simulação exige transporte exclusivamente sintético; fail-closed")
+        # M1: consulta obrigatória à fonte confiável na fronteira efetiva.
+        if self.revocation_provider is not None:
+            revocations = _query_revocation_provider(self.revocation_provider, self.store, self.mission)
+        else:
+            if real_capable:
+                raise RealPilotBlocked("perfil operacional requer revocation_provider; fail-closed")
+            if not isinstance(self.revocation_source_path, str) or not self.revocation_source_path:
+                raise RealPilotBlocked("fonte operacional de revogação ausente na fronteira; fail-closed")
+            revocations = _reload_revocations(self.revocation_source_path, allow_euid_owned_sim=self.allow_euid_owned_sim, store=self.store)
+        # M2: atestado de manifesto certificado exigido em perfil real-capaz.
+        if real_capable and not isinstance(self.certified_manifest_attestation, dict):
+            raise RealPilotBlocked("perfil operacional requer atestado de manifesto certificado; fail-closed")
         verified = verify_real_approval_at_boundary(
             store=self.store, mission=self.mission, now=now,
             revocations=revocations, executed_head_sha=self.executed_head_sha,
-            artifact_manifest=self.artifact_manifest)
+            artifact_manifest=self.artifact_manifest,
+            certified_manifest_attestation=self.certified_manifest_attestation,
+            require_certified_attestation=real_capable)
         prompt = self.mission.payload.get("prompt", "") if isinstance(self.mission.payload, dict) else ""
         req = request or (claim.request if claim is not None else None)
         auth = getattr(req, "authorization", None) if req is not None else None
@@ -456,6 +518,9 @@ def build_real_supervised_run(
     revocation_source_path: str | None = None,
     artifact_manifest: dict | None = None,
     allow_euid_owned_sim: bool = False,
+    revocation_provider: Any = None,
+    certified_manifest_attestation: dict | None = None,
+    synthetic_transport: bool = False,
 ) -> RealSupervisedRun:
     if not allow_real:
         raise RealPilotBlocked("caminho real desabilitado por padrão; allow_real explícito requerido")
@@ -463,31 +528,53 @@ def build_real_supervised_run(
         raise RealPilotBlocked("caminho real exige store, transport e executor")
     _assert_no_fixture_fallback(environment=environment,
                                 allow_real_transport=bool(getattr(store, "_allow_real_transport", False)))
-    # R1: fonte operacional confiável de revogação obrigatória em todos os caminhos alcançáveis.
-    if not isinstance(revocation_source_path, str) or not revocation_source_path:
-        raise RealPilotBlocked("fonte operacional de revogação ausente; fail-closed")
     allow_euid_owned_sim = bool(allow_euid_owned_sim or getattr(store, "_p127_allow_euid_owned_sim", False))
-    revocations = _reload_revocations(revocation_source_path, allow_euid_owned_sim=allow_euid_owned_sim, store=store)
+    synthetic_transport = bool(synthetic_transport or getattr(transport, "synthetic_only", False) or getattr(getattr(transport, "client", None), "synthetic_only", False))
+    real_capable = bool(allow_real) and not allow_euid_owned_sim and not synthetic_transport
+    # M3: simulação explícita não pode conceder acesso a transporte real-capaz.
+    if allow_euid_owned_sim and not synthetic_transport:
+        raise RealPilotBlocked("simulação exige transporte exclusivamente sintético; fail-closed")
+    if allow_euid_owned_sim and bool(getattr(transport, "real_transport_capable", False)):
+        raise RealPilotBlocked("simulação não pode habilitar transporte real-capaz")
+    # M1/M2: perfil operacional real-capaz exige autoridade independente (trust service/atestado certificado).
+    if real_capable:
+        if revocation_provider is None:
+            raise RealPilotBlocked("perfil operacional requer revocation_provider do trust service; fail-closed")
+        if not isinstance(certified_manifest_attestation, dict):
+            raise RealPilotBlocked("perfil operacional requer atestado de manifesto certificado; fail-closed")
+    # R1/M1: fonte operacional confiável de revogação obrigatória em caminhos alcançáveis.
+    if revocation_provider is not None:
+        revocations = _query_revocation_provider(revocation_provider, store, mission)
+    elif not isinstance(revocation_source_path, str) or not revocation_source_path:
+        raise RealPilotBlocked("fonte operacional de revogação ausente; fail-closed")
+    else:
+        revocations = _reload_revocations(revocation_source_path, allow_euid_owned_sim=allow_euid_owned_sim, store=store)
     # F2: VerifiedRealApproval não é prova. Exigir evidência assinada original
     # verificável na fronteira de execução e re-verificar aqui.
     verified = verify_real_approval_at_boundary(
         store=store, mission=mission, now=store.clock(),
         revocations=revocations, executed_head_sha=executed_head_sha,
         envelope=envelope, signature=signature, allowlist=allowlist, snapshot=snapshot,
-        artifact_manifest=artifact_manifest)
+        artifact_manifest=artifact_manifest,
+        certified_manifest_attestation=certified_manifest_attestation,
+        require_certified_attestation=real_capable)
     if verified.mission_id != mission.mission_id or verified.operation_id != mission.operation_id:
         raise RealPilotBlocked("aprovação verificável não vincula missão/operação")
     if tuple(verified.target.key()) != tuple(mission.target.key()):
         raise RealPilotBlocked("aprovação verificável não vincula destino")
     # Compat API: aceita verified_approval, mas não confia nele.
     _ = verified_approval
-    # P12.13/P12.16/R1-R4: vincula revogação/SHA/fonte/manifesto à store.
+    # P12.13/P12.16/R1-R4/M1-M3: vincula evidência à store.
     try:
         store._p127_revocations = tuple(revocations)
         store._p127_executed_head_sha = executed_head_sha
         store._p127_revocation_source_path = revocation_source_path
         store._p127_artifact_manifest = artifact_manifest
         store._p127_allow_euid_owned_sim = bool(allow_euid_owned_sim)
+        store._p127_revocation_provider = revocation_provider
+        store._p127_certified_manifest_attestation = certified_manifest_attestation
+        store._p127_synthetic_transport = bool(synthetic_transport)
+        store._p127_real_capable = bool(real_capable)
     except Exception:
         pass
     bridge = SupervisedTransportBridge(store, transport)
@@ -496,7 +583,10 @@ def build_real_supervised_run(
         revocations=revocations, executed_head_sha=executed_head_sha,
         revocation_source_path=revocation_source_path,
         artifact_manifest=artifact_manifest,
-        allow_euid_owned_sim=allow_euid_owned_sim)
+        allow_euid_owned_sim=allow_euid_owned_sim,
+        revocation_provider=revocation_provider,
+        certified_manifest_attestation=certified_manifest_attestation,
+        synthetic_transport=bool(synthetic_transport))
     # F3: validação centralizada na fronteira efetiva de transmissão.
     bridge.transmit_validator = validator
     transport.transmit_validator = validator
@@ -830,6 +920,49 @@ def _load_revocations(revocations_file: str, art: dict[str, Any], *, simulation_
     return tuple(revocations), source
 
 
+def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnvelope) -> tuple:
+    """M1: consulta read-only autenticada ao trust service/ledger via provider.
+
+    Fail-closed: indisponibilidade, resposta antiga/divergente/não autenticada/quarentena => BLOCKED.
+    """
+    digest = None
+    envlp = getattr(store, "_envelope", None)
+    if envlp is not None:
+        try:
+            from coord_authority_signed import authorization_digest as _ad
+            digest = _ad(envlp)
+        except Exception:
+            digest = None
+    if not isinstance(digest, str):
+        snap = getattr(store, "_snapshot", None)
+        digest = getattr(snap, "authorization_digest", None) if snap is not None else None
+    if not isinstance(digest, str):
+        raise RealPilotBlocked("authorization_digest ausente para consulta de revogação")
+    try:
+        if callable(provider):
+            res = provider(authorization_digest=digest, mission_id=mission.mission_id)
+        elif hasattr(provider, "check_revocation"):
+            res = provider.check_revocation(authorization_digest=digest, mission_id=mission.mission_id)
+        else:
+            raise RealPilotBlocked("revocation_provider inválido")
+    except RealPilotBlocked:
+        raise
+    except Exception as exc:
+        raise RealPilotBlocked(f"consulta de revogação indisponível: {exc}") from exc
+    if not isinstance(res, dict):
+        raise RealPilotBlocked("resposta de revogação inválida")
+    if res.get("blocked") or res.get("quarantined") or res.get("revoked") is None:
+        raise RealPilotBlocked("consulta de revogação não conclusiva; fail-closed")
+    if res.get("authorization_current") is False or res.get("historical"):
+        raise RealPilotBlocked("consulta de revogação antiga/histórica; fail-closed")
+    if res.get("revoked") is True:
+        raise RealPilotBlocked("autorização revogada por fonte autenticada")
+    # M1: resultado não revogado deve ser vinculado ao digest e atual.
+    if res.get("authorization_digest") not in (None, digest):
+        raise RealPilotBlocked("resposta de revogação diverge do authorization_digest")
+    return ()
+
+
 def _reload_revocations(source_path: str, *, allow_euid_owned_sim: bool = False, store: Any = None) -> tuple:
     """R3: recarrega e verifica fonte operacional imediatamente antes da transmissão."""
     if not isinstance(source_path, str) or not source_path:
@@ -1082,6 +1215,7 @@ def _simulate_full_cycle(*, art: dict[str, Any], envelope: Any, signature: bytes
             def __init__(self, st):
                 self.state = st; self.base_url = endpoint; self.endpoint = endpoint
                 self.source = "in-process-sim"; self.service_contacted = False
+                self.synthetic_only = True; self.real_transport_capable = False
             def request(self, method, path, body=None):
                 method = (method or "").upper(); st = self.state; pth = path.split("?")[0]
                 sid2 = st["session_id"]
@@ -1140,7 +1274,7 @@ def _simulate_full_cycle(*, art: dict[str, Any], envelope: Any, signature: bytes
                                         counter=counter, allow_real=True, environment="APPROVED",
                                         revocations=tuple(revocations), executed_head_sha=executed_head_sha,
                                         revocation_source_path=revocation_source_path,
-                                        allow_euid_owned_sim=True)
+                                        allow_euid_owned_sim=True, synthetic_transport=True)
         run.bridge.approve(mission_sim, envelope=envlp_sim, signature=sig_sim)
         run.claim(mission_sim)
         run.transmit(mission_sim)

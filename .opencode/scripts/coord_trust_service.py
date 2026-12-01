@@ -46,6 +46,7 @@ ALLOWED_ENVIRONMENTS = frozenset({"SHADOW"})
 KNOWN_ACTIONS = frozenset({
     "propose", "authorize", "reserve", "assert", "record_evidence",
     "reconcile", "revoke", "interrupt", "status", "transmit", "recover",
+    "check_revocation",
 })
 FORBIDDEN_REQUEST_KEYS = frozenset({
     "consumer_id", "uid", "gid", "role", "allowed_actions", "permissions",
@@ -1267,8 +1268,17 @@ class TrustService:
             if cached is not None:
                 current = self._revalidate_replay(
                     consumer, action, payload, cached)
+                result_cached = dict(cached)
+                if action == "check_revocation" and not current:
+                    result_cached = {
+                        "authorization_digest": result_cached.get("authorization_digest"),
+                        "revoked": None,
+                        "blocked": True,
+                        "reason": "historical_revocation_check_not_current",
+                        "quarantined": bool(self.quarantined),
+                    }
                 return {"ok": True, "request_id": request_id,
-                        "result": dict(cached), "replayed": True,
+                        "result": result_cached, "replayed": True,
                         "authorization_current": current,
                         "historical": not current}
             try:
@@ -1520,6 +1530,8 @@ class TrustService:
             return self._reconcile(consumer, payload)
         if action == "revoke":
             return self._revoke(consumer, payload)
+        if action == "check_revocation":
+            return self._check_revocation(consumer, payload)
         if action == "interrupt":
             return self._interrupt(consumer, payload)
         if action == "status":
@@ -1750,6 +1762,29 @@ class TrustService:
             "authorization_digest": revoked.authorization_digest,
             "revoked_at": revoked.revoked_at,
             "nonce": revoked.nonce,
+        }
+
+    def _check_revocation(self, consumer: ConsumerPolicy,
+                          payload: Mapping[str, Any]) -> dict[str, Any]:
+        required = {"authorization_digest"}
+        if set(payload) != required:
+            raise BadRequest("check_revocation com campos inválidos")
+        digest = _digest(payload["authorization_digest"], "authorization_digest")
+        # M1: consulta read-only autenticada/autorizada, respaldada por ledger.
+        # Quarentena/indisponibilidade/inconsistência => fail-closed pelo handle.
+        rec = self.ledger.get_revocation(digest)
+        anchor_state = self.anchor.state if self.anchor is not None else "UNKNOWN"
+        return {
+            "authorization_digest": digest,
+            "revoked": rec is not None,
+            "revoked_at": rec.revoked_at if rec is not None else None,
+            "revocation_nonce": rec.nonce if rec is not None else None,
+            "trust_policy_sha256": rec.trust_policy_sha256 if rec is not None else None,
+            "anchor_state": anchor_state,
+            "anchor_epoch": self.anchor.epoch if self.anchor is not None else None,
+            "quarantined": bool(self.quarantined),
+            "service_epoch": self.epoch,
+            "checked_at": _iso(self._now()),
         }
 
     def _interrupt(self, consumer: ConsumerPolicy,

@@ -45,6 +45,7 @@ class InProcessHttpClient:
         self.http_attempts = 0
         self.post_attempts = 0
         self.allow_write = allow_write
+        self.synthetic_only=True; self.real_transport_capable=False
 
     def request(self, method: str, path: str, body=None):
         method = (method or "").upper()

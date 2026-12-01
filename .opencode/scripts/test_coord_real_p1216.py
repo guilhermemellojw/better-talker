@@ -23,6 +23,7 @@ class InProcessHttpClient:
     def __init__(self, state):
         self.state=state; self.base_url=state["endpoint"]; self.endpoint=state["endpoint"]
         self.source="in-process-sim"; self.allow_write=True
+        self.synthetic_only=True; self.real_transport_capable=False
     def request(self, method, path, body=None):
         method=(method or "").upper(); st=self.state; p=path.split("?")[0]; sid=st["session_id"]
         if method=="GET":

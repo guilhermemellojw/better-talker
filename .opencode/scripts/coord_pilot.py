@@ -1821,28 +1821,45 @@ class PilotExecutor:
                     if not all(hasattr(store, a) for a in ("_envelope", "_signature", "_allowlist", "_snapshot")):
                         raise cc.AuthorizationError(
                             "transmissão real bloqueada: evidência criptográfica P12.7 ausente na fronteira")
-                    from coord_real_pilot import verify_real_approval_at_boundary, _reload_revocations
+                    from coord_real_pilot import verify_real_approval_at_boundary, _reload_revocations, _query_revocation_provider
                     _sha = getattr(store, "_p127_executed_head_sha", None)
                     # P12.16 Gap 2: sem fallback para reviewed_head_sha; vínculo explícito obrigatório.
                     if not isinstance(_sha, str) or not _sha:
                         raise cc.AuthorizationError(
                             "transmissão real bloqueada: SHA efetivamente executado ausente/não vinculado")
-                    # R1/R3: recarregar fonte operacional de revogação imediatamente antes da transmissão.
-                    _rev_src = getattr(store, "_p127_revocation_source_path", None)
-                    if not isinstance(_rev_src, str) or not _rev_src:
-                        raise cc.AuthorizationError(
-                            "transmissão real bloqueada: fonte operacional de revogação ausente/não vinculada")
                     _allow_sim = bool(getattr(store, "_p127_allow_euid_owned_sim", False))
-                    try:
-                        _rev = _reload_revocations(_rev_src, allow_euid_owned_sim=_allow_sim, store=store)
-                    except Exception as exc:
-                        raise cc.AuthorizationError(
-                            f"transmissão real bloqueada: revogação não recarregável ({exc})") from exc
+                    _synthetic = bool(getattr(store, "_p127_synthetic_transport", False)) or bool(getattr(getattr(self, "transport", None), "synthetic_only", False))
+                    _real_capable = (not _allow_sim) and (not _synthetic)
+                    if _allow_sim and not _synthetic:
+                        raise cc.AuthorizationError("transmissão bloqueada: simulação exige transporte exclusivamente sintético")
+                    # M1/R3: fonte confiável na fronteira efetiva.
+                    _rev_provider = getattr(store, "_p127_revocation_provider", None)
+                    if _rev_provider is not None:
+                        from coord_real_pilot import _query_revocation_provider
+                        try:
+                            _rev = _query_revocation_provider(_rev_provider, store, mission)
+                        except Exception as exc:
+                            raise cc.AuthorizationError(f"transmissão real bloqueada: revogação provider ({exc})") from exc
+                    else:
+                        if _real_capable:
+                            raise cc.AuthorizationError("transmissão real bloqueada: perfil operacional requer revocation_provider")
+                        _rev_src = getattr(store, "_p127_revocation_source_path", None)
+                        if not isinstance(_rev_src, str) or not _rev_src:
+                            raise cc.AuthorizationError(
+                                "transmissão real bloqueada: fonte operacional de revogação ausente/não vinculada")
+                        try:
+                            _rev = _reload_revocations(_rev_src, allow_euid_owned_sim=_allow_sim, store=store)
+                        except Exception as exc:
+                            raise cc.AuthorizationError(
+                                f"transmissão real bloqueada: revogação não recarregável ({exc})") from exc
                     _manifest = getattr(store, "_p127_artifact_manifest", None)
+                    _att = getattr(store, "_p127_certified_manifest_attestation", None)
                     verify_real_approval_at_boundary(
                         store=store, mission=mission, now=_ex.clock(),
                         revocations=_rev, executed_head_sha=_sha,
-                        artifact_manifest=_manifest)
+                        artifact_manifest=_manifest,
+                        certified_manifest_attestation=_att,
+                        require_certified_attestation=_real_capable)
             guard.transmit_validator = _ExecBoundaryValidator()
             self.transport.bind_operation(guard)
             try:
