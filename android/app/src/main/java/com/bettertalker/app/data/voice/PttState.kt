@@ -127,6 +127,18 @@ fun choosePttSttChoice(
     else -> PttSttChoice.SYSTEM
 }
 
+/**
+ * Guard da retomada conversacional após TTS: só volta a ouvir quando era turno
+ * de voz, a UI ainda está em walkie, o PTT está ocioso e o TTS já parou.
+ * Puro/testável; o delay anti-eco é aplicado pelo chamador.
+ */
+fun shouldAutoResumeConversationalTurn(
+    conversational: Boolean,
+    walkieActive: Boolean,
+    pttState: PttState,
+    ttsSpeaking: Boolean,
+): Boolean = conversational && walkieActive && pttState == PttState.Idle && !ttsSpeaking
+
 /** Engine escolhido + rótulo honesto para a UI. */
 data class PttSelection(
     val engine: SttEngine,

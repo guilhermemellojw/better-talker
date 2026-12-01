@@ -13,7 +13,9 @@ import kotlinx.coroutines.withContext
  * Usa AudioRecord com buffer mínimo. O áudio é acumulado em memória
  * (sem gravação em disco). Thread dedicada de captura.
  */
-class AudioCapture {
+class AudioCapture(
+    private val audioSource: Int = MediaRecorder.AudioSource.MIC,
+) {
 
     private val tag = "AudioCapture"
     private val sampleRate = 16000
@@ -40,7 +42,7 @@ class AudioCapture {
             return
         }
         audioRecord = AudioRecord(
-            MediaRecorder.AudioSource.MIC,
+            audioSource,
             sampleRate,
             channelConfig,
             audioFormat,
