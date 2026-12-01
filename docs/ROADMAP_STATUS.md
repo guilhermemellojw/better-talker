@@ -4,7 +4,7 @@
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
-- Checks da `main` consultada: **Pendente**
+- Checks da `main` consultada: **Verde (com ignorados)**
 - PRs encontrados na janela de consulta: **108** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-01.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
@@ -26,7 +26,7 @@
 | --- | --- | --- | --- |
 | [#111 — docs(coord): planejar continuidade mensal, qualidade e Free First adaptativo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/111) | Documentação | `dcc5a718d799` | Verde (com ignorados) |
 | [#110 — COORD-REAL/P12.2: candidato integrado real supervisionado mínimo (draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/110) | Outros | `36b839efc00d` | Verde (com ignorados) |
-| [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `44aab8782360` | Pendente |
+| [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `4f7467f21150` | Pendente |
 | [#108 — DEBUG-FIRST/P38-B — consolidated debug candidate (Draft)](https://github.com/guilhermemellojw/better-talker/pull/108) | Outros | `b7a4240adc33` | Verde (com ignorados) |
 | [#107 — DEBUG-FIRST/P36-A — rótulos do Palco completos em landscape (Draft)](https://github.com/guilhermemellojw/better-talker/pull/107) | Outros | `a86d94d9c599` | Verde |
 | [#106 — DEBUG-FIRST/P36-C — mensagem coerente quando provider indisponível (P35-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/106) | Outros | `c1e2243bf872` | Verde (com ignorados) |
