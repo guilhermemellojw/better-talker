@@ -72,7 +72,7 @@ class P40C6TimingPrecisionTest {
     fun ruidoIsoladoNaoSustentaInicioDeFala() {
         val vad = VadSegmenter(speechThreshold = 0.01f, silenceDurationMs = 800)
         val noise = FloatArray(1600) { 0.5f } // 100ms < 250ms
-        val seg = vad.feed(noise)
+        val seg = vad.feed(noise).firstOrNull()
         assertNull(seg)
         assertTrue(vad.hasSpeech)
         assertFalse("ruído curto não deve atingir evidência sustentada", vad.hasSustainedSpeech)
@@ -83,7 +83,7 @@ class P40C6TimingPrecisionTest {
         val vad = VadSegmenter(speechThreshold = 0.01f, silenceDurationMs = 800)
         // 500ms de fala contínua (8000 amostras a 16kHz) > 400ms (C.11)
         val speech = FloatArray(8000) { 0.5f }
-        val seg = vad.feed(speech)
+        val seg = vad.feed(speech).firstOrNull()
         assertNull("não deve finalizar segmento só por fala sustentada", seg)
         assertTrue(vad.hasSustainedSpeech)
     }

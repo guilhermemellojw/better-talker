@@ -35,10 +35,10 @@ class P40C11VadSegmenterTest {
     @Test
     fun ruidoAmbienteFlutuanteNaoDispara() {
         val vad = VadSegmenter(speechThreshold = 0.01f, silenceDurationMs = 100)
-        // Alterna janelas de 100ms levemente acima e 100ms abaixo do limiar por 5s
-        repeat(25) {
+        // Alterna 100ms acima do limiar e 300ms abaixo (> gap 250ms do C.12), por 5s
+        repeat(12) {
             vad.feed(tone(0.1, 0.012f, 100.0)) // acima limiar
-            vad.feed(tone(0.1, 0.003f, 100.0)) // abaixo limiar, cria gap
+            vad.feed(tone(0.3, 0.003f, 100.0)) // abaixo limiar, gap > 250ms
         }
         assertFalse("ruído flutuante com gaps não deve sustentar 400ms contíguos", vad.hasSustainedSpeech)
     }

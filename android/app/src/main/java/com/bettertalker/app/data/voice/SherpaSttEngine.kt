@@ -111,15 +111,15 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                 capture.onAudioChunk = { shorts, count ->
                     if (capturing.get() && gen == generation.get()) {
                         val floats = capture.shortsToFloats(shorts, count)
-                        val segment = vad.feed(floats)
+                        val segments = vad.feed(floats)
                         if (!speechStartNotified.get() && vad.hasSustainedSpeech) {
                             if (speechStartNotified.compareAndSet(false, true)) {
                                 val detectedAtMs = System.nanoTime() / 1_000_000L
-                                Log.i(tag, "SpeechStart sustained VAD gen=$gen")
+                                Log.i(tag, "SpeechStart source=vad_sustained gen=$gen")
                                 main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                             }
                         }
-                        if (segment != null) enqueueDecode(segment, gen)
+                        for (seg in segments) enqueueDecode(seg, gen)
                     }
                 }
                 capture.start()
@@ -225,15 +225,15 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                     capture.onAudioChunk = { shorts, count ->
                         if (capturing.get() && gen == generation.get()) {
                             val floats = capture.shortsToFloats(shorts, count)
-                            val segment = vad.feed(floats)
+                            val segments = vad.feed(floats)
                             if (!speechStartNotified.get() && vad.hasSustainedSpeech) {
                                 if (speechStartNotified.compareAndSet(false, true)) {
                                     val detectedAtMs = System.nanoTime() / 1_000_000L
-                                    Log.i(tag, "SpeechStart sustained VAD gen=$gen")
+                                    Log.i(tag, "SpeechStart source=vad_sustained gen=$gen")
                                     main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                                 }
                             }
-                            if (segment != null) enqueueDecode(segment, gen)
+                            for (seg in segments) enqueueDecode(seg, gen)
                         }
                     }
                     capture.start()
@@ -247,15 +247,15 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
             capture.onAudioChunk = { shorts, count ->
                 if (capturing.get() && gen == generation.get()) {
                     val floats = capture.shortsToFloats(shorts, count)
-                    val segment = vad.feed(floats)
+                    val segments = vad.feed(floats)
                     if (!speechStartNotified.get() && vad.hasSustainedSpeech) {
                         if (speechStartNotified.compareAndSet(false, true)) {
                             val detectedAtMs = System.nanoTime() / 1_000_000L
-                            Log.i(tag, "SpeechStart sustained VAD gen=$gen")
+                            Log.i(tag, "SpeechStart source=vad_sustained gen=$gen")
                             main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                         }
                     }
-                    if (segment != null) enqueueDecode(segment, gen)
+                    for (seg in segments) enqueueDecode(seg, gen)
                 }
             }
             capture.start()

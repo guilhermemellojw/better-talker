@@ -21,7 +21,7 @@ class VadSegmenter(
 ) {
     private val silenceSamples = silenceDurationMs * sampleRate / 1000
     private val maxSegmentSamples = maxSegmentMs * sampleRate / 1000
-    private val maxRunGapSamples = 150 * sampleRate / 1000 // 150ms: tolera micro-gaps, rejeita ruído esparso
+    private val maxRunGapSamples = 250 * sampleRate / 1000 // 250ms: tolera pausas naturais curtas (R1), limita ruído esparso
     private val sustainedSpeechSamples = (sampleRate * 0.4).toInt() // 400ms contíguos para reduzir falso positivo de ruído ambiente
 
     private val currentSegment = mutableListOf<Float>()
@@ -29,27 +29,27 @@ class VadSegmenter(
     private var hadSpeech = false
     private var speechSampleCount = 0
     private var speechRunSamples = 0
+    private var sustainedReached = false
 
     /** true se já detectou fala no segmento atual acumulado. */
     val hasSpeech: Boolean get() = hadSpeech
 
-    /** P40-C.11: evidência sustentada contígua (400ms, gap máximo 150ms) para evitar ruído ambiente. */
-    val hasSustainedSpeech: Boolean get() = speechRunSamples > sustainedSpeechSamples
+    /** P40-C.11/C.12: evidência sustentada contígua (400ms, gap máximo 250ms) para evitar ruído ambiente. */
+    val hasSustainedSpeech: Boolean get() = sustainedReached || speechRunSamples > sustainedSpeechSamples
 
     /**
-     * Alimenta um chunk de áudio. Retorna o segmento finalizado (se houver).
-     * O segmento é removido da memória interna.
+     * Alimenta um chunk de áudio. Retorna segmentos finalizados (pode ser >1).
+     * Processamento incremental: preserva fronteira de chunk/janela, não inclui cauda
+     * pós-corte no segmento finalizado e não descarta amostras restantes.
      */
-    fun feed(chunk: FloatArray): FloatArray? {
-        var finalized: FloatArray? = null
-        for (sample in chunk) {
-            currentSegment.add(sample)
-        }
-        // P40-C.11: RMS por janelas de 20ms para reduzir falsos positivos de ruído esparso/spike.
+    fun feed(chunk: FloatArray): List<FloatArray> {
+        val finalized = mutableListOf<FloatArray>()
         val windowSize = sampleRate / 50 // 20ms
         var offset = 0
         while (offset < chunk.size) {
             val end = minOf(offset + windowSize, chunk.size)
+            // anexa amostras da janela ao segmento atual (incremental)
+            for (i in offset until end) currentSegment.add(chunk[i])
             var sumSq = 0.0
             for (i in offset until end) {
                 val s = chunk[i].toDouble()
@@ -65,6 +65,7 @@ class VadSegmenter(
                 hadSpeech = true
                 speechSampleCount += windowSamples
                 speechRunSamples += windowSamples
+                if (speechRunSamples > sustainedSpeechSamples) sustainedReached = true
             }
             offset = end
             // Finaliza segmento se silêncio suficiente ou tamanho máximo
@@ -72,18 +73,21 @@ class VadSegmenter(
                 (silenceCount >= silenceSamples && currentSegment.size > sampleRate / 2)
             ) {
                 if (hadSpeech && speechSampleCount > sampleRate / 4) {
-                    finalized = currentSegment.toFloatArray()
+                    finalized.add(currentSegment.toFloatArray())
                 }
                 currentSegment.clear()
                 silenceCount = 0
                 hadSpeech = false
                 speechSampleCount = 0
                 speechRunSamples = 0
-                if (finalized != null) break
+                // continua processando o restante do chunk no novo segmento
             }
         }
         return finalized
     }
+
+    /** Compat: primeiro segmento finalizado, ou null. */
+    fun feedFirst(chunk: FloatArray): FloatArray? = feed(chunk).firstOrNull()
 
     /**
      * Finaliza o segmento atual (chamado ao parar/pausar).
@@ -98,6 +102,7 @@ class VadSegmenter(
         hadSpeech = false
         speechSampleCount = 0
         speechRunSamples = 0
+        sustainedReached = false
         return out
     }
 
@@ -108,5 +113,6 @@ class VadSegmenter(
         hadSpeech = false
         speechSampleCount = 0
         speechRunSamples = 0
+        sustainedReached = false
     }
 }
