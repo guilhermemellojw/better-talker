@@ -21,17 +21,20 @@ class VadSegmenter(
 ) {
     private val silenceSamples = silenceDurationMs * sampleRate / 1000
     private val maxSegmentSamples = maxSegmentMs * sampleRate / 1000
+    private val maxRunGapSamples = 150 * sampleRate / 1000 // 150ms: tolera micro-gaps, rejeita ruído esparso
+    private val sustainedSpeechSamples = (sampleRate * 0.4).toInt() // 400ms contíguos para reduzir falso positivo de ruído ambiente
 
     private val currentSegment = mutableListOf<Float>()
     private var silenceCount = 0
     private var hadSpeech = false
     private var speechSampleCount = 0
+    private var speechRunSamples = 0
 
     /** true se já detectou fala no segmento atual acumulado. */
     val hasSpeech: Boolean get() = hadSpeech
 
-    /** P40-C.6: evidência mínima sustentada (reutiliza critério temporal do VAD: >250ms). */
-    val hasSustainedSpeech: Boolean get() = speechSampleCount > sampleRate / 4
+    /** P40-C.11: evidência sustentada contígua (400ms, gap máximo 150ms) para evitar ruído ambiente. */
+    val hasSustainedSpeech: Boolean get() = speechRunSamples > sustainedSpeechSamples
 
     /**
      * Alimenta um chunk de áudio. Retorna o segmento finalizado (se houver).
@@ -41,14 +44,29 @@ class VadSegmenter(
         var finalized: FloatArray? = null
         for (sample in chunk) {
             currentSegment.add(sample)
-            val rms = kotlin.math.abs(sample)
+        }
+        // P40-C.11: RMS por janelas de 20ms para reduzir falsos positivos de ruído esparso/spike.
+        val windowSize = sampleRate / 50 // 20ms
+        var offset = 0
+        while (offset < chunk.size) {
+            val end = minOf(offset + windowSize, chunk.size)
+            var sumSq = 0.0
+            for (i in offset until end) {
+                val s = chunk[i].toDouble()
+                sumSq += s * s
+            }
+            val rms = kotlin.math.sqrt(sumSq / (end - offset)).toFloat()
+            val windowSamples = end - offset
             if (rms < speechThreshold) {
-                silenceCount++
+                silenceCount += windowSamples
+                if (silenceCount > maxRunGapSamples) speechRunSamples = 0
             } else {
                 silenceCount = 0
                 hadSpeech = true
-                speechSampleCount++
+                speechSampleCount += windowSamples
+                speechRunSamples += windowSamples
             }
+            offset = end
             // Finaliza segmento se silêncio suficiente ou tamanho máximo
             if (currentSegment.size >= maxSegmentSamples ||
                 (silenceCount >= silenceSamples && currentSegment.size > sampleRate / 2)
@@ -60,6 +78,7 @@ class VadSegmenter(
                 silenceCount = 0
                 hadSpeech = false
                 speechSampleCount = 0
+                speechRunSamples = 0
                 if (finalized != null) break
             }
         }
@@ -78,6 +97,7 @@ class VadSegmenter(
         silenceCount = 0
         hadSpeech = false
         speechSampleCount = 0
+        speechRunSamples = 0
         return out
     }
 
@@ -87,5 +107,6 @@ class VadSegmenter(
         silenceCount = 0
         hadSpeech = false
         speechSampleCount = 0
+        speechRunSamples = 0
     }
 }

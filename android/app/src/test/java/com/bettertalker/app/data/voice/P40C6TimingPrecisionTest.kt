@@ -81,8 +81,8 @@ class P40C6TimingPrecisionTest {
     @Test
     fun atividadeSustentadaIniciaSemAguardarDecodificacao() {
         val vad = VadSegmenter(speechThreshold = 0.01f, silenceDurationMs = 800)
-        // 300ms de fala contínua (4800 amostras a 16kHz) > 250ms
-        val speech = FloatArray(4800) { 0.5f }
+        // 500ms de fala contínua (8000 amostras a 16kHz) > 400ms (C.11)
+        val speech = FloatArray(8000) { 0.5f }
         val seg = vad.feed(speech)
         assertNull("não deve finalizar segmento só por fala sustentada", seg)
         assertTrue(vad.hasSustainedSpeech)

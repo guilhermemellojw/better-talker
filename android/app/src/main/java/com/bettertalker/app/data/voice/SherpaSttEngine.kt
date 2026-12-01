@@ -112,10 +112,10 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                     if (capturing.get() && gen == generation.get()) {
                         val floats = capture.shortsToFloats(shorts, count)
                         val segment = vad.feed(floats)
-                        if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
+                        if (!speechStartNotified.get() && vad.hasSustainedSpeech) {
                             if (speechStartNotified.compareAndSet(false, true)) {
                                 val detectedAtMs = System.nanoTime() / 1_000_000L
-
+                                Log.i(tag, "SpeechStart sustained VAD gen=$gen")
                                 main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                             }
                         }
@@ -226,10 +226,10 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                         if (capturing.get() && gen == generation.get()) {
                             val floats = capture.shortsToFloats(shorts, count)
                             val segment = vad.feed(floats)
-                            if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
+                            if (!speechStartNotified.get() && vad.hasSustainedSpeech) {
                                 if (speechStartNotified.compareAndSet(false, true)) {
                                     val detectedAtMs = System.nanoTime() / 1_000_000L
-
+                                    Log.i(tag, "SpeechStart sustained VAD gen=$gen")
                                     main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                                 }
                             }
@@ -248,10 +248,10 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                 if (capturing.get() && gen == generation.get()) {
                     val floats = capture.shortsToFloats(shorts, count)
                     val segment = vad.feed(floats)
-                    if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
+                    if (!speechStartNotified.get() && vad.hasSustainedSpeech) {
                         if (speechStartNotified.compareAndSet(false, true)) {
                             val detectedAtMs = System.nanoTime() / 1_000_000L
-
+                            Log.i(tag, "SpeechStart sustained VAD gen=$gen")
                             main.post { if (gen == generation.get()) onSpeechStartCb(detectedAtMs) }
                         }
                     }

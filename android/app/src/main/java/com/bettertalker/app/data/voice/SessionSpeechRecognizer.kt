@@ -136,6 +136,7 @@ class SessionSpeechRecognizer internal constructor(
         if (_speechStarted.value) return
         speechDetectedAtClockMs = atMs
         _speechStarted.value = true
+        android.util.Log.i("SessionSTT", "SpeechConfirmed source=direct atMs=$atMs")
     }
 
     private fun confirmSpeechFromCandidate() {
@@ -146,6 +147,7 @@ class SessionSpeechRecognizer internal constructor(
         speechCandidateAtClockMs = 0L
         speechDetectedAtClockMs = at
         _speechStarted.value = true
+        android.util.Log.i("SessionSTT", "SpeechConfirmed source=candidate atMs=$at candidate=$candidate")
     }
 
     private fun clearSpeechCandidate() { speechCandidateAtClockMs = 0L }
