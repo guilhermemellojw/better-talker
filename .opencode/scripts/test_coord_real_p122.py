@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """COORD-REAL/P12.2 — testes com servidor HTTP simulado e chaves descartáveis."""
 from __future__ import annotations
+import json
 
 import hashlib, json, os, sys, tempfile, unittest
 from datetime import timedelta
@@ -145,6 +146,13 @@ class P122Tests(unittest.TestCase):
             authority_verifier=p14b.AuthorityPort(allowlist=self.allowlist),
             reconciliation_verifier=p14b.ReconciliationPort(approver=self.signer.approver_key(NOW)),
             allow_real_transport=True, environment=env)
+        store._p127_executed_head_sha = snap.reviewed_head_sha
+        _rvp = os.path.join(getattr(self,'base',os.getcwd()), 'rev-empty-auto.json')
+        try:
+            if not os.path.exists(_rvp):
+                with open(_rvp,'w',encoding='utf-8') as _f: json.dump({'revocations':[]},_f)
+        except Exception: pass
+        store._p127_revocation_source_path = _rvp
         counter = HttpAttemptCounter(os.path.join(sdir, "http_attempts.json"))
         inner = InProcessHttpClient(self.state, allow_write=allow_write)
         client = CountingHttpClient(inner, counter)
@@ -203,10 +211,14 @@ class P122Tests(unittest.TestCase):
         executor = pilot.PilotExecutor(transport, store, approval, endpoint=endpoint, allow_real=True,
                                        clock=lambda: NOW, observer=_observer)
         verified = verify_real_execution_approval(
-            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW)
+            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
+        _rv = os.path.join(self.base, "rev-empty-brs.json")
+        if not os.path.exists(_rv):
+            with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
         run = build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor,
                                         counter=counter, allow_real=allow_real, environment=env,
-                                        verified_approval=verified)
+                                        verified_approval=verified, revocations=(), executed_head_sha=snap.reviewed_head_sha,
+                                        revocation_source_path=_rv)
         run.bridge.approve(mission, envelope=envlp, signature=sig)
         return run, store, mission, counter
 
@@ -376,6 +388,13 @@ class P122Tests(unittest.TestCase):
             authority_verifier=p14b.AuthorityPort(allowlist=self.allowlist),
             reconciliation_verifier=p14b.ReconciliationPort(approver=self.signer.approver_key(NOW)),
             allow_real_transport=True, environment=env)
+        store._p127_executed_head_sha = snap.reviewed_head_sha
+        _rvp = os.path.join(getattr(self,'base',os.getcwd()), 'rev-empty-auto.json')
+        try:
+            if not os.path.exists(_rvp):
+                with open(_rvp,'w',encoding='utf-8') as _f: json.dump({'revocations':[]},_f)
+        except Exception: pass
+        store._p127_revocation_source_path = _rvp
         counter=HttpAttemptCounter(os.path.join(sdir, "http_attempts.json"))
         inner=InProcessHttpClient(self.state, allow_write=allow_write)
         client=CountingHttpClient(inner, counter)
@@ -406,9 +425,13 @@ class P122Tests(unittest.TestCase):
         executor=pilot.PilotExecutor(transport, store, approval, endpoint=endpoint, allow_real=True,
                                      clock=lambda: NOW, observer=observer)
         verified=verify_real_execution_approval(
-            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW)
+            envelope=envlp, signature=sig, allowlist=self.allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
+        _rv = os.path.join(self.base, "rev-empty-brs2.json")
+        if not os.path.exists(_rv):
+            with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
         run=build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor,
-                                      counter=counter, allow_real=allow_real, environment=env, verified_approval=verified)
+                                      counter=counter, allow_real=allow_real, environment=env, verified_approval=verified,
+                                      revocations=(), executed_head_sha=snap.reviewed_head_sha, revocation_source_path=_rv)
         run.bridge.approve(mission, envelope=envlp, signature=sig)
         return run, store, mission, counter, endpoint
 
@@ -613,10 +636,27 @@ class P122Tests(unittest.TestCase):
         # Artefato assinado válido: verificação criptográfica efetiva + ciclo simulado
         pth2 = os.path.join(self.base, "approval.json")
         with open(pth2, "w", encoding="utf-8") as f: json.dump(art, f)
-        rc = guarded_real_entrypoint(["--allow-real", "--environment", "APPROVED", "--approval-file", pth2,
-                                      "--executed-head-sha", art["snapshot"]["reviewed_head_sha"],
-                                      "--now", NOW.isoformat(),
-                                      "--simulate"])
+        ts_pth = os.path.join(self.base, "trust-store.json")
+        with open(ts_pth, "w", encoding="utf-8") as f: json.dump(self.allowlist.canonical_material(), f)
+        os.chmod(ts_pth, 0o600)
+        rev_pth = os.path.join(self.base, "revocations.json")
+        with open(rev_pth, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
+        os.chmod(rev_pth, 0o600)
+        op_cfg = os.path.join(self.base, "operator-config.json")
+        with open(op_cfg, "w", encoding="utf-8") as f: json.dump({"trust_store": ts_pth, "revocations": rev_pth}, f)
+        os.chmod(op_cfg, 0o600)
+        old_cfg = os.environ.get("COORD_REAL_OPERATOR_CONFIG")
+        os.environ["COORD_REAL_OPERATOR_CONFIG"] = op_cfg
+        try:
+            rc = guarded_real_entrypoint(["--allow-real", "--environment", "APPROVED", "--approval-file", pth2,
+                                          "--executed-head-sha", art["snapshot"]["reviewed_head_sha"],
+                                          "--now", NOW.isoformat(),
+                                          "--simulate"])
+        finally:
+            if old_cfg is None:
+                os.environ.pop("COORD_REAL_OPERATOR_CONFIG", None)
+            else:
+                os.environ["COORD_REAL_OPERATOR_CONFIG"] = old_cfg
         self.assertEqual(0, rc)
 
     # ---- P12.7 ----
@@ -657,6 +697,13 @@ class P122Tests(unittest.TestCase):
             authority_verifier=p14b.AuthorityPort(allowlist=self.allowlist),
             reconciliation_verifier=p14b.ReconciliationPort(approver=self.signer.approver_key(NOW)),
             allow_real_transport=True, environment="APPROVED")
+        store._p127_executed_head_sha = snap.reviewed_head_sha
+        _rvp = os.path.join(getattr(self,'base',os.getcwd()), 'rev-empty-auto.json')
+        try:
+            if not os.path.exists(_rvp):
+                with open(_rvp,'w',encoding='utf-8') as _f: json.dump({'revocations':[]},_f)
+        except Exception: pass
+        store._p127_revocation_source_path = _rvp
         counter=HttpAttemptCounter(os.path.join(sdir, "http_attempts.json"))
         inner=InProcessHttpClient(self.state)
         client=CountingHttpClient(inner, counter)
@@ -691,10 +738,14 @@ class P122Tests(unittest.TestCase):
         # Construção direta não basta: fronteira deve rejeitar sem evidência assinada válida.
         # Aqui sabotamos a evidência do store para provar que o objeto não é aceito como prova.
         store._signature = b"bad"
+        _rv = os.path.join(self.base, "rev-empty-brs3.json")
+        if not os.path.exists(_rv):
+            with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
         with self.assertRaises(Exception):
             build_real_supervised_run(mission=mission, store=store, transport=transport, executor=executor,
                                       counter=counter, allow_real=True, environment="APPROVED",
-                                      verified_approval=fake)
+                                      verified_approval=fake, revocations=(), executed_head_sha=snap.reviewed_head_sha,
+                                      revocation_source_path=_rv)
 
     def test_p127_f2_tamper_divergent_authority_expiry_revocation_sha(self):
         endpoint, port = self._start(session_id="ses-p122", projectID="better-talker", agent="A",
@@ -704,19 +755,19 @@ class P122Tests(unittest.TestCase):
         # adulteração
         tampered = envlp.__class__(**{**envlp.__dict__, "approval_reference": "TAMPERED"})
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=tampered, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW)
+            verify_real_execution_approval(envelope=tampered, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
         # autoridade divergente
         other_signer = DisposableSigner(os.path.join(self.base, "other-keys"))
         other_allow = p14b.cas.ApproverAllowlist((other_signer.approver_key(NOW),))
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=other_allow, snapshot=snap, mission=mission, now=NOW)
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=other_allow, snapshot=snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
         # expiração
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW+timedelta(days=2))
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW+timedelta(days=2, executed_head_sha=snap.reviewed_head_sha))
         # SHA divergente / efetivamente executado
         bad_snap = p14b.cla.MissionSnapshot(**{**snap.__dict__, "reviewed_head_sha": "b"*40})
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=bad_snap, mission=mission, now=NOW)
+            verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=bad_snap, mission=mission, now=NOW, executed_head_sha=snap.reviewed_head_sha)
         with self.assertRaises(Exception):
             verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW, executed_head_sha="c"*40)
         # revogação
@@ -731,7 +782,7 @@ class P122Tests(unittest.TestCase):
                                       namespace=cas.REVOCATION_NAMESPACE, directory=rev_dir)
         with self.assertRaises(Exception):
             verify_real_execution_approval(envelope=envlp, signature=sig, allowlist=allowlist, snapshot=snap, mission=mission, now=NOW,
-                                           revocations=((revoke_stmt, revoke_sig),))
+                                           revocations=((revoke_stmt, revoke_sig),), executed_head_sha=snap.reviewed_head_sha)
 
     def test_p127_f3_alternate_paths_zero_post(self):
         # Chamadas diretas à bridge/transporte não alcançam POST sem aprovação válida e guards.

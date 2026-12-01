@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """COORD-REAL/P12.11 — fronteira operacional única (A-E)."""
 from __future__ import annotations
+import json
 import hashlib, json, os, sys, tempfile, unittest
 from datetime import timedelta
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -85,6 +86,13 @@ class P1211(unittest.TestCase):
             authority_verifier=p14b.AuthorityPort(allowlist=self.allowlist),
             reconciliation_verifier=p14b.ReconciliationPort(approver=self.signer.approver_key(NOW)),
             allow_real_transport=True, environment="APPROVED")
+        store._p127_executed_head_sha = snap.reviewed_head_sha
+        _rvp = os.path.join(getattr(self,'base',os.getcwd()), 'rev-empty-auto.json')
+        try:
+            if not os.path.exists(_rvp):
+                with open(_rvp,'w',encoding='utf-8') as _f: json.dump({'revocations':[]},_f)
+        except Exception: pass
+        store._p127_revocation_source_path = _rvp
         counter=HttpAttemptCounter(os.path.join(sdir,"http_attempts.json"))
         inner=InProcessHttpClient(self.state)
         client=CountingHttpClient(inner, counter)
@@ -103,8 +111,10 @@ class P1211(unittest.TestCase):
         approval=pilot.PilotApproval("APP",pa.maintainer_id,"human","APPROVED",manifest,approval_binding={"manifest_sha256":digest,"bound_material_sha256":digest,"approver_type":"human","approver_id":pa.maintainer_id,"approval_reference":pa.approval_reference})
         executor=pilot.PilotExecutor(transport,store,approval,endpoint=endpoint,allow_real=True,clock=lambda: NOW,
                                      observer=lambda: {"permission_policy_sha256":perm_sha,"session_model":model,"instance_id":iid,"target_key":list(target.key()),"tokens":{"input":0,"output":0,"reasoning":0},"cost":0.0,"model_catalog_evidence":{"confirmed":True},"target_in_active":False,"inbox_observed":True,"inbox_count":0,"messages_observed":True,"message_count":0,"part_count":0,"pending_observed":True,"pending_count":0,"exclusive_consumer_evidence":dict(consumer_evidence)})
-        verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW)
-        run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified)
+        verified=verify_real_execution_approval(envelope=envlp,signature=sig,allowlist=self.allowlist,snapshot=snap,mission=mission,now=NOW, executed_head_sha=snap.reviewed_head_sha)
+        _rv = os.path.join(sdir, "rev-empty.json")
+        with open(_rv, "w", encoding="utf-8") as f: json.dump({"revocations": []}, f)
+        run=build_real_supervised_run(mission=mission,store=store,transport=transport,executor=executor,counter=counter,allow_real=True,environment="APPROVED",verified_approval=verified,revocations=(),executed_head_sha=snap.reviewed_head_sha,revocation_source_path=_rv)
         run.bridge.approve(mission,envelope=envlp,signature=sig)
         return run, store, mission, counter
 
@@ -122,7 +132,7 @@ class P1211(unittest.TestCase):
         other=DisposableSigner(os.path.join(self.base,"other"))
         other_allow=p14b.cas.ApproverAllowlist((other.approver_key(NOW),))
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=store._envelope,signature=store._signature,allowlist=other_allow,snapshot=store._snapshot,mission=mission,now=NOW)
+            verify_real_execution_approval(envelope=store._envelope,signature=store._signature,allowlist=other_allow,snapshot=store._snapshot,mission=mission,now=NOW, executed_head_sha=store._snapshot.reviewed_head_sha)
         self.assertEqual(0, self.state["post_count"])
 
     def test_overrides_without_explicit_simulation_rejected(self):
@@ -152,7 +162,7 @@ class P1211(unittest.TestCase):
         stmt=cas.SignedRevocation(schema=cas.REVOCATION_SCHEMA_VERSION,authorization_digest=cas.authorization_digest(store._envelope),approver_id=self.signer.approver_id,approver_key_fingerprint=self.signer.fingerprint,trust_policy_sha256=self.allowlist.digest(),revoked_at=NOW,reason="revoked",nonce="n-rev")
         sig=self.signer.sign(cas.canonical_revocation_bytes(stmt), namespace=cas.REVOCATION_NAMESPACE, directory=rev_dir)
         with self.assertRaises(Exception):
-            verify_real_execution_approval(envelope=store._envelope,signature=store._signature,allowlist=self.allowlist,snapshot=store._snapshot,mission=mission,now=NOW,revocations=((stmt,sig),))
+            verify_real_execution_approval(envelope=store._envelope,signature=store._signature,allowlist=self.allowlist,snapshot=store._snapshot,mission=mission,now=NOW,revocations=((stmt,sig),), executed_head_sha=store._snapshot.reviewed_head_sha)
         self.assertEqual(0, self.state["post_count"])
 
     def test_absent_or_tampered_crypto_evidence_zero_post(self):

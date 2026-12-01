@@ -1821,14 +1821,22 @@ class PilotExecutor:
                     if not all(hasattr(store, a) for a in ("_envelope", "_signature", "_allowlist", "_snapshot")):
                         raise cc.AuthorizationError(
                             "transmissão real bloqueada: evidência criptográfica P12.7 ausente na fronteira")
-                    from coord_real_pilot import verify_real_approval_at_boundary
-                    _rev = tuple(getattr(store, "_p127_revocations", ()) or ())
+                    from coord_real_pilot import verify_real_approval_at_boundary, _reload_revocations
                     _sha = getattr(store, "_p127_executed_head_sha", None)
-                    if _sha is None:
-                        _sha = getattr(snap, "reviewed_head_sha", None)
+                    # P12.16 Gap 2: sem fallback para reviewed_head_sha; vínculo explícito obrigatório.
                     if not isinstance(_sha, str) or not _sha:
                         raise cc.AuthorizationError(
-                            "transmissão real bloqueada: SHA efetivo não vinculado à fronteira")
+                            "transmissão real bloqueada: SHA efetivamente executado ausente/não vinculado")
+                    # P12.16 Gap 3: recarregar fonte operacional de revogação imediatamente antes da transmissão.
+                    _rev_src = getattr(store, "_p127_revocation_source_path", None)
+                    if not isinstance(_rev_src, str) or not _rev_src:
+                        raise cc.AuthorizationError(
+                            "transmissão real bloqueada: fonte operacional de revogação ausente/não vinculada")
+                    try:
+                        _rev = _reload_revocations(_rev_src)
+                    except Exception as exc:
+                        raise cc.AuthorizationError(
+                            f"transmissão real bloqueada: revogação não recarregável ({exc})") from exc
                     verify_real_approval_at_boundary(
                         store=store, mission=mission, now=_ex.clock(),
                         revocations=_rev, executed_head_sha=_sha)
