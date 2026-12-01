@@ -459,11 +459,13 @@ class SupervisedTransportBridge:
     """Um envio supervisionado por missão, com falha fechada e sem reenvio."""
 
     def __init__(self, store: p14b.SignedOperationStore, transport: cc.Transport,
-                 *, actor: str = "coordinator") -> None:
+                 *, actor: str = "coordinator",
+                 pre_transmit: Any = None) -> None:
         self.store = store
         self.transport = transport
         self.db = store.db
         self.actor = actor
+        self.pre_transmit = pre_transmit
         self._claims: Dict[str, Claim] = {}
         self._owned: set[str] = set()
         self._transmitted: set[str] = set()
@@ -942,20 +944,50 @@ class SupervisedTransportBridge:
             )
         except ledger.DispatchBlocked as exc:
             raise BridgeError(f"reserva/lease divergente; sem reenvio: {exc}") from exc
+        if self.pre_transmit is not None:
+            self.pre_transmit(claim=claim, record=record)
+        guard_bound = False
+        if hasattr(self.transport, "bind_operation"):
+            try:
+                import coord_pilot as _pilot
+                reservation = self.store.read_reservation()
+                guard = _pilot._OperationGuard(
+                    operation_id=claim.operation_id,
+                    mission_identity=cc.canonical_mission_identity(claim.request.envelope),
+                    authorization_canonical=cc.canonical_authorization_identity(claim.request.authorization),
+                    payload_sha256=claim.request.envelope.payload_sha256,
+                    target_key=tuple(claim.request.envelope.target.key()),
+                    store=self.store, reservation=reservation,
+                    endpoint=getattr(self.transport, "endpoint", _pilot.DEFAULT_ENDPOINT))
+                self.transport.bind_operation(guard)
+                guard_bound = True
+            except Exception as exc:
+                raise BridgeError(f"guard de transmissão inválido: {exc}") from exc
         try:
             receipt = self.transport.transmit(claim.request)
-        except cc.TransportError as exc:
+        except Exception as exc:
             # Toda falha de transmissão vira UNKNOWN: a reserva permanece e
             # nenhuma nova chamada ao transporte é permitida.
             self.db.recover_stale_dispatching(cause="process_loss", actor=self.actor)
             raise BridgeError(f"transmissão sem confirmação: {exc}") from exc
+        finally:
+            if guard_bound and hasattr(self.transport, "release_operation"):
+                try:
+                    self.transport.release_operation()
+                except Exception:
+                    pass
         if receipt.operation_id != claim.operation_id:
             self.db.recover_stale_dispatching(cause="process_loss", actor=self.actor)
             raise BridgeError("receipt de outra operação; sem reenvio")
         evidence = dict(receipt.evidence)
-        # O transporte sintético roda em FIXTURE, o mesmo ambiente do snapshot
-        # assinado; rótulo explícito, nunca inferido do chamador.
-        evidence.setdefault("environment", "FIXTURE")
+        # Ambiente deve coincidir com o snapshot assinado; sem inferência do chamador.
+        snap_env = "FIXTURE"
+        snap = getattr(self.store, "_snapshot", None)
+        if snap is not None and getattr(snap, "environment", None):
+            snap_env = snap.environment
+        elif getattr(self.store, "_environment", None):
+            snap_env = self.store._environment
+        evidence.setdefault("environment", snap_env)
         if evidence.get("payload_sha256") != claim.request.envelope.payload_sha256:
             self.db.recover_stale_dispatching(cause="process_loss", actor=self.actor)
             raise BridgeError("evidência de payload inconsistente; sem reenvio")

@@ -136,7 +136,7 @@ def _canonical_scope(scope: str) -> str:
 
 
 def build_snapshot(mission: cc.MissionEnvelope, *, model: str,
-                   now: datetime) -> cla.MissionSnapshot:
+                   now: datetime, environment: str = "FIXTURE") -> cla.MissionSnapshot:
     """Recompõe o snapshot canônico a partir da missão #64 e da política #71."""
     return cla.MissionSnapshot(
         mission_id=mission.mission_id, operation_id=mission.operation_id,
@@ -148,7 +148,7 @@ def build_snapshot(mission: cc.MissionEnvelope, *, model: str,
         payload=dict(mission.payload), model=model,
         scope=_canonical_scope(mission.scope),
         acceptance_criteria=tuple(mission.acceptance_criteria),
-        environment="FIXTURE", reviewed_head_sha=pilot.executed_head_sha(),
+        environment=environment, reviewed_head_sha=pilot.executed_head_sha(),
         operational_digests=pilot.operational_file_digests(),
         max_transmissions=1, cost_ceiling_usd="0", free_only=True)
 
@@ -374,21 +374,54 @@ class SignedOperationStore(p14a.LedgerOperationStore):
                  model: str, now: datetime, target: Any,
                  authorization_reference: str, authorization_canonical: str,
                  clock: Optional[Any] = None,
-                 cache_dir: Optional[str] = None) -> None:
+                 cache_dir: Optional[str] = None,
+                 signer: Any = None,
+                 allowlist: Any = None,
+                 envelope: Any = None,
+                 signature: Any = None,
+                 snapshot: Any = None,
+                 authority_verifier: Any = None,
+                 reconciliation_verifier: Any = None,
+                 allow_real_transport: bool = False,
+                 environment: str = "FIXTURE",
+                 db: Any = None) -> None:
         clock = clock or (lambda: now)
-        signer = SyntheticSigner(store_dir, persist=True)
-        allowlist = cas.ApproverAllowlist((signer.approver_key(now),))
-        snapshot = build_snapshot(mission, model=model, now=now)
-        envelope, signature = build_envelope(
-            snapshot, signer=signer, allowlist=allowlist, now=now,
-            directory=store_dir, approval_reference=authorization_reference)
-        db = ledger.Ledger(
-            os.path.join(store_dir, "ledger.db"),
-            project_id=mission.project_id, repository_id=mission.repository_id,
-            authority_verifier=AuthorityPort(allowlist=allowlist),
-            reconciliation_verifier=ReconciliationPort(approver=signer.approver_key(now)),
-            clock=clock,
-            policy={"allow_legacy_dispatch": False, "allow_real_transport": False})
+        self._environment = environment
+        self._allow_real_transport = bool(allow_real_transport)
+        real_mode = self._environment != "FIXTURE" or self._allow_real_transport
+        if real_mode:
+            if signer is None or isinstance(signer, SyntheticSigner):
+                raise cc.AuthorizationError(
+                    "caminho real exige autoridade externa configurável; "
+                    "SyntheticSigner proibido")
+            if allowlist is None or envelope is None or signature is None:
+                raise cc.AuthorizationError(
+                    "caminho real exige allowlist, envelope e assinatura externos")
+        if signer is None:
+            signer = SyntheticSigner(store_dir, persist=True)
+        if allowlist is None:
+            allowlist = cas.ApproverAllowlist((signer.approver_key(now),))
+        if snapshot is None:
+            snapshot = build_snapshot(mission, model=model, now=now, environment=self._environment)
+        if envelope is None or signature is None:
+            envelope, signature = build_envelope(
+                snapshot, signer=signer, allowlist=allowlist, now=now,
+                directory=store_dir, approval_reference=authorization_reference)
+        if authority_verifier is None:
+            authority_verifier = AuthorityPort(allowlist=allowlist)
+        if reconciliation_verifier is None:
+            if hasattr(signer, "approver_key"):
+                reconciliation_verifier = ReconciliationPort(approver=signer.approver_key(now))
+            else:
+                raise cc.AuthorizationError("reconciliation_verifier ausente para autoridade externa")
+        if db is None:
+            db = ledger.Ledger(
+                os.path.join(store_dir, "ledger.db"),
+                project_id=mission.project_id, repository_id=mission.repository_id,
+                authority_verifier=authority_verifier,
+                reconciliation_verifier=reconciliation_verifier, clock=clock,
+                policy={"allow_legacy_dispatch": False,
+                        "allow_real_transport": self._allow_real_transport})
         super().__init__(
             db, mission_id=mission.mission_id, operation_id=mission.operation_id,
             authorization_reference=authorization_reference,
@@ -403,7 +436,7 @@ class SignedOperationStore(p14a.LedgerOperationStore):
         self._allowlist = allowlist
         self._snapshot = snapshot
         self._envelope = envelope
-        self._envelope_mapping = envelope.canonical_material()
+        self._envelope_mapping = envelope.canonical_material() if hasattr(envelope, "canonical_material") else dict(envelope)
         self._signature = signature
         self._digest = cas.authorization_digest(envelope)
         self._lease_id: Optional[str] = None
@@ -422,8 +455,12 @@ class SignedOperationStore(p14a.LedgerOperationStore):
         return self._lease_id or ""
 
     def _clean_evidence(self, evidence: Mapping[str, Any]) -> dict[str, Any]:
-        return {"source": "fixture", "environment": "FIXTURE",
-                "service_contacted": False, "transport_real": False,
+        env = self._environment
+        real = self._allow_real_transport and env != "FIXTURE"
+        return {"source": "opencode-api" if real else "fixture",
+                "environment": env,
+                "service_contacted": bool(real and evidence.get("service_contacted")),
+                "transport_real": bool(real and evidence.get("transport_real")),
                 "detail": cla.canonical_json(dict(evidence))[:4096]}
 
     def _receipt_from_evidence(self, evidence: Mapping[str, Any]) -> dict[str, Any]:

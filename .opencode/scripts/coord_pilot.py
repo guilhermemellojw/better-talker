@@ -546,6 +546,8 @@ class LocalHttpClient(HttpClient):
         self._endpoint = canonical_endpoint(base_url, allowed_port=allowed_port)
         self._allowed_port = allowed_port
         self.allow_write = allow_write
+        self.http_attempts = 0
+        self.post_attempts = 0
         if auth is not None and auth.endpoint != self._endpoint:
             raise cc.ContractError("credencial divergente do endpoint do cliente")
         self.auth = auth
@@ -588,6 +590,9 @@ class LocalHttpClient(HttpClient):
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(endpoint + path, data=data,
                                          headers=headers, method=method)
+        self.http_attempts += 1
+        if method == "POST":
+            self.post_attempts += 1
         try:
             with self.opener.open(request, timeout=10) as response:
                 raw = response.read()
@@ -1272,6 +1277,7 @@ class OpenCodeTransport(cc.Transport):
             raise cc.ContractError("requisição preparada não encontrada")
         # Consome antes do POST: qualquer reentrada não pode repetir a tentativa.
         guard.consumed = True
+        self._last_payload_sha256 = request.envelope.payload_sha256
         target = request.envelope.target
         path = f"/api/session/{target.session_id}{PROMPT_SUFFIX}"
         response = self._post(path, body)
@@ -1366,8 +1372,11 @@ class OpenCodeTransport(cc.Transport):
         else:
             level, state = "not_observed", "not_observed"
         observed_id = recorded_id if recorded else (prompt_id if queued else None)
+        payload_sha256 = None
+        if self.last_receipt and isinstance(self.last_receipt.evidence, dict):
+            payload_sha256 = self.last_receipt.evidence.get("payload_sha256")
         return cc.OperationObservation(operation_id, state, observed_id,
-                                       tuple(reports), evidence, target, level, operation_id, None)
+                                       tuple(reports), evidence, target, level, operation_id, payload_sha256)
 
     def reports(self, operation_id: str) -> tuple[cc.MissionReport, ...]:
         if operation_id != self.pilot.operation_id:

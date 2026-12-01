@@ -118,6 +118,10 @@ class AuthorizationMissing(LedgerError):
     """Autorização persistida ausente."""
 
 
+class AuthorizationRejected(LedgerError):
+    """Autorização assinada rejeitada pelo verificador/material."""
+
+
 class AuthorizationExpired(LedgerError):
     """Autorização fora da janela de validade."""
 
