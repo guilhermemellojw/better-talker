@@ -1178,6 +1178,26 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
                 if isinstance(raw, str) and raw:
                     obs = json.loads(raw)
                     if isinstance(obs, dict):
+                        # F4: vincular ao contexto quando presente (não enfraquecer se ausente em legado)
+                        om = obs.get("mission_id"); oo = obs.get("operation_id")
+                        if isinstance(om, str) and om and om != getattr(mission, "mission_id", om):
+                            raise RealPilotBlocked("observação de revogação vinculada a missão divergente")
+                        if isinstance(oo, str) and oo and oo != getattr(mission, "operation_id", oo):
+                            raise RealPilotBlocked("observação de revogação vinculada a operação divergente")
+                        ot = obs.get("target_key")
+                        if isinstance(ot, list):
+                            mk = list(getattr(mission, "target", mission).key()) if hasattr(getattr(mission, "target", mission), "key") else None
+                            if mk is not None and ot != mk:
+                                raise RealPilotBlocked("observação de revogação vinculada a destinatário divergente")
+                        try:
+                            _cur_res = store.read_reservation() if hasattr(store, "read_reservation") else None
+                        except Exception:
+                            _cur_res = None
+                        orid = obs.get("reservation_id"); olid = obs.get("lease_id")
+                        if isinstance(orid, str) and orid and _cur_res is not None and getattr(_cur_res, "reservation_id", None) and orid != getattr(_cur_res, "reservation_id", None):
+                            raise RealPilotBlocked("observação de revogação vinculada a reserva divergente")
+                        if isinstance(olid, str) and olid and _cur_res is not None and getattr(_cur_res, "lease_id", None) and olid != getattr(_cur_res, "lease_id", None):
+                            raise RealPilotBlocked("observação de revogação vinculada a lease divergente")
                         pa = obs.get("anchor_epoch")
                         ps = obs.get("service_epoch")
                         pc = obs.get("checked_at")
@@ -1187,6 +1207,8 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
                             prev_service = ps
                         if isinstance(pc, str) and not isinstance(prev_checked, str):
                             prev_checked = pc
+        except RealPilotBlocked:
+            raise
         except Exception:
             pass
         if isinstance(prev_anchor, int) and res["anchor_epoch"] < prev_anchor:
@@ -1220,11 +1242,18 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
         try:
             db = getattr(store, "db", None)
             if db is not None and hasattr(db, "set_meta"):
+                try:
+                    _res = store.read_reservation() if hasattr(store, "read_reservation") else None
+                except Exception:
+                    _res = None
                 payload = {
                     "schema": "BT-COORD-REVOBS-V1",
                     "authorization_digest": digest,
                     "mission_id": getattr(mission, "mission_id", None),
                     "operation_id": getattr(mission, "operation_id", None),
+                    "target_key": list(getattr(mission, "target", mission).key()) if hasattr(getattr(mission, "target", mission), "key") else None,
+                    "reservation_id": getattr(_res, "reservation_id", None),
+                    "lease_id": getattr(_res, "lease_id", None),
                     "anchor_epoch": new_anchor,
                     "service_epoch": new_service,
                     "checked_at": new_checked,
