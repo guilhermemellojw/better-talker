@@ -30,6 +30,9 @@ class VadSegmenter(
     /** true se já detectou fala no segmento atual acumulado. */
     val hasSpeech: Boolean get() = hadSpeech
 
+    /** P40-C.6: evidência mínima sustentada (reutiliza critério temporal do VAD: >250ms). */
+    val hasSustainedSpeech: Boolean get() = speechSampleCount > sampleRate / 4
+
     /**
      * Alimenta um chunk de áudio. Retorna o segmento finalizado (se houver).
      * O segmento é removido da memória interna.

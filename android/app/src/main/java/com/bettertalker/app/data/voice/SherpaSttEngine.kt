@@ -112,7 +112,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                     if (capturing.get() && gen == generation.get()) {
                         val floats = capture.shortsToFloats(shorts, count)
                         val segment = vad.feed(floats)
-                        if (!speechStartNotified.get() && (vad.hasSpeech || segment != null)) {
+                        if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
                             if (speechStartNotified.compareAndSet(false, true)) {
                                 main.post { if (gen == generation.get()) onSpeechStartCb() }
                             }
@@ -224,7 +224,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                         if (capturing.get() && gen == generation.get()) {
                             val floats = capture.shortsToFloats(shorts, count)
                             val segment = vad.feed(floats)
-                            if (!speechStartNotified.get() && (vad.hasSpeech || segment != null)) {
+                            if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
                                 if (speechStartNotified.compareAndSet(false, true)) {
                                     main.post { if (gen == generation.get()) onSpeechStartCb() }
                                 }
@@ -244,7 +244,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                 if (capturing.get() && gen == generation.get()) {
                     val floats = capture.shortsToFloats(shorts, count)
                     val segment = vad.feed(floats)
-                    if (!speechStartNotified.get() && (vad.hasSpeech || segment != null)) {
+                    if (!speechStartNotified.get() && (vad.hasSustainedSpeech || segment != null)) {
                         if (speechStartNotified.compareAndSet(false, true)) {
                             main.post { if (gen == generation.get()) onSpeechStartCb() }
                         }

@@ -143,9 +143,12 @@ class SessionSpeechRecognizer internal constructor(
         val candidate = speechCandidateAtClockMs
         val now = clock()
         val at = if (candidate > 0L && now - candidate in 0L..SYSTEM_CANDIDATE_MAX_AGE_MS) candidate else now
+        speechCandidateAtClockMs = 0L
         speechDetectedAtClockMs = at
         _speechStarted.value = true
     }
+
+    private fun clearSpeechCandidate() { speechCandidateAtClockMs = 0L }
 
     /** true quando a sessão atual usa o motor local (sherpa), sem rede. */
     private val _localEngineActive = MutableStateFlow(false)
@@ -200,6 +203,7 @@ class SessionSpeechRecognizer internal constructor(
         if (engine != null) {
             paused = true
             active = false
+            clearSpeechCandidate()
             removeCaptureWatchdog()
             engine.pause()
             _partial.value = ""
@@ -210,6 +214,7 @@ class SessionSpeechRecognizer internal constructor(
         paused = true
         active = false
         stopRequested = false
+        clearSpeechCandidate()
         removeCaptureWatchdog()
         removeRestart()
         finalizeRunnable?.let(poster::remove)
@@ -223,6 +228,7 @@ class SessionSpeechRecognizer internal constructor(
     /** Retoma a escuta do ponto anterior, mantendo o texto acumulado. */
     fun resumeSession() {
         if (!paused && _state.value !is SessionSpeechState.Interrupted) return
+        clearSpeechCandidate()
         val block = micCaptureChecker()
         if (block != null) {
             interruptWith(block.message)
@@ -535,6 +541,7 @@ class SessionSpeechRecognizer internal constructor(
     private fun interruptWith(message: String) {
         active = false
         paused = false
+        clearSpeechCandidate()
         removeCaptureWatchdog()
         removeRestart()
         finalizeRunnable?.let(poster::remove)
@@ -553,6 +560,7 @@ class SessionSpeechRecognizer internal constructor(
         android.util.Log.w("SessionSTT", "interrupted error=$error retries=$retryCount")
         active = false
         paused = false
+        clearSpeechCandidate()
         removeRestart()
         finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
@@ -563,6 +571,8 @@ class SessionSpeechRecognizer internal constructor(
 
     private fun scheduleRestart(delayMs: Long = RESTART_MS) {
         if (!active || paused || stopRequested) return
+        // P40-C.6 (F2): candidato não confirmado não pode vazar para novo segmento/ciclo.
+        clearSpeechCandidate()
         removeRestart()
         // Libera o segmento anterior antes de reutilizar a instância.
         runCatching { recognizer?.cancel() }
@@ -607,6 +617,7 @@ class SessionSpeechRecognizer internal constructor(
         activeEngine = null
         _localEngineActive.value = false
         sessionEngineChoice = SessionEngineChoice.UNSET
+        clearSpeechCandidate()
         removeCaptureWatchdog()
         finalizeRunnable?.let(poster::remove)
         finalizeRunnable = null
@@ -624,6 +635,33 @@ class SessionSpeechRecognizer internal constructor(
         runCatching { recognizer?.cancel() }
         runCatching { recognizer?.destroy() }
         recognizer = null
+    }
+
+    // --- P40-C.6: ganchos internos para teste JVM do caminho system (sem SpeechRecognizer real) ---
+    internal fun testSetSystemListening() {
+        if (active && !paused) _state.value = SessionSpeechState.Listening
+    }
+    internal fun testSimulateSystemBeginningOfSpeech() {
+        if (active && !paused && !_speechStarted.value && speechCandidateAtClockMs == 0L) {
+            speechCandidateAtClockMs = clock()
+        }
+    }
+    internal fun testSimulateSystemPartial(text: String) {
+        _partial.value = text.trim()
+        if (text.any(Char::isLetterOrDigit)) confirmSpeechFromCandidate()
+    }
+    internal fun testSimulateSystemFinal(text: String) {
+        if (text.isNotBlank()) {
+            accumulator.addFinal(text)
+            _transcript.value = accumulator.transcript()
+            confirmSpeechFromCandidate()
+        }
+        _partial.value = ""
+        if (stopRequested) finalizeStopped() else if (active && !paused) scheduleRestart()
+    }
+    internal fun testSimulateSystemError(error: Int) { handleError(error) }
+    internal fun testSimulateSystemEndOfSpeech() {
+        if (stopRequested) _state.value = SessionSpeechState.Processing
     }
 
     companion object {
