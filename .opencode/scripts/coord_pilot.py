@@ -1284,7 +1284,8 @@ class OpenCodeTransport(cc.Transport):
         transport_validator = getattr(self, "transmit_validator", None)
 
         def _is_real_validator(v):
-            return v is not None and bool(getattr(v, "is_p127_boundary", False) or getattr(v, "is_operational_boundary", False))
+            # P12.11/D: apenas fronteira P12.7 real; sem marcadores/atributos substitutos.
+            return v is not None and bool(getattr(v, "is_p127_boundary", False))
 
         real_guard = guard_validator if _is_real_validator(guard_validator) else None
         real_transport = transport_validator if _is_real_validator(transport_validator) else None
@@ -1805,21 +1806,29 @@ class PilotExecutor:
                 payload_sha256=mission.payload_sha256,
                 target_key=tuple(mission.target.key()),
                 store=self.store, reservation=reservation, endpoint=self.endpoint)
-            # P12.7/F3+D: validador operacional/criptográfico na fronteira (sem lambda no-op).
+            # P12.11/D: fronteira operacional única - sem marcador substituto de prova.
             _ex = self
-            def _guard_validator(claim=None, record=None, request=None):
-                _ex._validate(mission, authorization, prompt)
-                store = _ex.store
-                snap = getattr(store, "_snapshot", None)
-                env = getattr(snap, "environment", getattr(store, "_environment", None))
-                if env not in {"FIXTURE", "SYNTHETIC"} and all(hasattr(store, a) for a in ("_envelope", "_signature", "_allowlist", "_snapshot")):
-                    try:
-                        from coord_real_pilot import verify_real_approval_at_boundary
-                        verify_real_approval_at_boundary(store=store, mission=mission, now=_ex.clock())
-                    except Exception:
-                        raise
-            _guard_validator.is_operational_boundary = True
-            guard.transmit_validator = _guard_validator
+            class _ExecBoundaryValidator:
+                is_p127_boundary = True
+                def __call__(self, claim=None, record=None, request=None):
+                    _ex._validate(mission, authorization, prompt)
+                    store = _ex.store
+                    snap = getattr(store, "_snapshot", None)
+                    env = getattr(snap, "environment", getattr(store, "_environment", None))
+                    if env in {"FIXTURE", "SYNTHETIC"}:
+                        return
+                    # Modo real: evidência criptográfica obrigatória na fronteira P12.7.
+                    if not all(hasattr(store, a) for a in ("_envelope", "_signature", "_allowlist", "_snapshot")):
+                        # Legado (PilotOperationStore sem evidência assinada): bloqueado no contexto
+                        # P12.7 supervisionado; preservado somente quando nenhum validador P12.7 de
+                        # transporte está configurado (caminho legado certificado).
+                        if getattr(_ex.transport, "transmit_validator", None) is not None:
+                            raise cc.AuthorizationError(
+                                "transmissão real bloqueada: evidência criptográfica P12.7 ausente na fronteira")
+                        return
+                    from coord_real_pilot import verify_real_approval_at_boundary
+                    verify_real_approval_at_boundary(store=store, mission=mission, now=_ex.clock())
+            guard.transmit_validator = _ExecBoundaryValidator()
             self.transport.bind_operation(guard)
             try:
                 # Revalidação imediata antes da tentativa única.

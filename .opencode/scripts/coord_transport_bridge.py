@@ -973,10 +973,9 @@ class SupervisedTransportBridge:
                 guard_bound = True
             except Exception as exc:
                 raise BridgeError(f"guard de transmissão inválido: {exc}") from exc
-        # F3/P12.7+D: aprovação válida + guards obrigatórios antes de qualquer POST.
+        # F3/P12.7+D/P12.11: aprovação válida + guards obrigatórios antes de qualquer POST.
         if self.transmit_validator is not None:
-            if not (getattr(self.transmit_validator, "is_p127_boundary", False)
-                    or getattr(self.transmit_validator, "is_operational_boundary", False)):
+            if not getattr(self.transmit_validator, "is_p127_boundary", False):
                 raise BridgeError("validador de transmissão não qualificado para fronteira P12.7")
             try:
                 self.transmit_validator(claim=claim, record=record)

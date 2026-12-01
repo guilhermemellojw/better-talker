@@ -631,13 +631,13 @@ def _load_revocations(revocations_file: str, art: dict[str, Any], *, simulation_
         items = data if isinstance(data, list) else data.get("revocations", [])
         source = "external-revocations-file"
     else:
+        if not simulation_isolated:
+            raise RealPilotBlocked("fonte externa de revogação operacional ausente; fail-closed")
         items = art.get("revocations") or []
         if items:
-            source = "artifact-revocations"
-        elif simulation_isolated:
-            source = "simulation-isolated-none"
+            source = "simulation-isolated-artifact-revocations"
         else:
-            raise RealPilotBlocked("fonte obrigatória de revogação indisponível; fail-closed")
+            source = "simulation-isolated-none"
     for r in items:
         st = r.get("statement") or {}
         sig_r = _b64decode_field(r.get("signature_b64"), "revocation.signature_b64")
@@ -679,9 +679,10 @@ def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
     if not args.approval_file:
         raise RealPilotBlocked("aprovação verificável ausente; P9-REAL-APPROVAL textual não é suficiente")
 
-    simulation_isolated = bool(args.simulation_isolated or args.simulate or args.now or args.executed_head_sha)
-    if (args.now or args.executed_head_sha) and not simulation_isolated:
-        raise RealPilotBlocked("overrides de SHA/horário restritos à simulação isolada")
+    explicit_sim = bool(args.simulation_isolated or args.simulate)
+    if (args.now or args.executed_head_sha) and not explicit_sim:
+        raise RealPilotBlocked("overrides de SHA/relógio requerem simulação explícita (--simulation-isolated ou --simulate)")
+    simulation_isolated = explicit_sim
 
     art = _load_approval_artifact(args.approval_file)
     # Rejeita JSON não assinado/estrutural sem evidência criptográfica.
@@ -701,18 +702,37 @@ def guarded_real_entrypoint(argv: list[str] | None = None) -> int:
     else:
         now = datetime.now(timezone.utc)
 
-    # A: trust store independente do artefato.
-    if args.trust_store:
-        trust_store = _load_trust_store(args.trust_store)
-        trust_anchor = "external-trust-store"
+    # A: trust store vinculado à configuração operacional protegida pelo operador.
+    op_trust_store = os.environ.get("COORD_REAL_TRUST_STORE", "")
+    op_revocations = os.environ.get("COORD_REAL_REVOCATIONS", "")
+    if simulation_isolated:
+        if args.trust_store:
+            trust_store = _load_trust_store(args.trust_store)
+            trust_anchor = "simulation-isolated-external-trust-store"
+        elif op_trust_store:
+            trust_store = _load_trust_store(op_trust_store)
+            trust_anchor = "operator-config-trust-store"
+        else:
+            trust_store = _load_trust_store_from_artifact(art)
+            trust_anchor = "simulation-isolated-artifact"
+        # C: em simulação isolada, fonte pode ser arquivo explícito ou config operador; sem fallback operacional.
+        revocations, revocation_source = _load_revocations(
+            args.revocations_file or op_revocations, art, simulation_isolated=True)
     else:
-        if not simulation_isolated:
-            raise RealPilotBlocked("trust store independente obrigatório em modo operacional")
-        trust_store = _load_trust_store_from_artifact(art)
-        trust_anchor = "simulation-isolated-artifact"
-
-    # C: fonte de revogação obrigatória; fail closed se indisponível.
-    revocations, revocation_source = _load_revocations(args.revocations_file, art, simulation_isolated=simulation_isolated)
+        # Operacional: sem fallback para artefato/chamador livre.
+        trust_store_path = op_trust_store or ""
+        if not trust_store_path:
+            raise RealPilotBlocked("trust store operacional protegido ausente (COORD_REAL_TRUST_STORE)")
+        if args.trust_store and args.trust_store != trust_store_path:
+            raise RealPilotBlocked("trust store do chamador não autorizado em modo operacional")
+        trust_store = _load_trust_store(trust_store_path)
+        trust_anchor = "operator-config-trust-store"
+        rev_path = op_revocations or ""
+        if not rev_path:
+            raise RealPilotBlocked("fonte externa de revogação operacional ausente (COORD_REAL_REVOCATIONS)")
+        if args.revocations_file and args.revocations_file != rev_path:
+            raise RealPilotBlocked("fonte de revogação do chamador não autorizada em modo operacional")
+        revocations, revocation_source = _load_revocations(rev_path, art, simulation_isolated=False)
 
     envelope, signature, artifact_allowlist, snapshot, mission, _ = _reconstruct_approval_artifact(art)
     # A: não aceitar allowlist auto-estabelecida como autoridade operacional.
