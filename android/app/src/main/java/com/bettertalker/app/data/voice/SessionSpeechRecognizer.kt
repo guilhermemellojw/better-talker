@@ -190,7 +190,7 @@ class SessionSpeechRecognizer internal constructor(
         if (now - candidate !in 0L..SPEECH_CANDIDATE_MAX_AGE_MS) return
         speechCandidateAtClockMs = 0L
         speechDetectedAtClockMs = candidate
-        speechConfirmationLatencyMs = if (rawCandidate > 0L) (now - rawCandidate).coerceAtLeast(0L) else 0L
+        speechConfirmationLatencyMs = if (rawCandidate > 0L) (now - rawCandidate).coerceAtLeast(0L) else -1L
         _speechStarted.value = true
         android.util.Log.i("SessionSTT", "SpeechConfirmed source=segment atMs=$candidate rawCandidate=$rawCandidate latencyMs=$speechConfirmationLatencyMs")
     }

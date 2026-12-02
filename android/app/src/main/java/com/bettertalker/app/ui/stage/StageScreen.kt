@@ -749,9 +749,13 @@ private fun AnalysisResultSheet(
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
+            val falaLabel = if (metrics.speechTimingAvailable) {
+                formatCoachDuration(metrics.speechDurationSec)
+            } else {
+                "indisponível"
+            }
             Text(
-                "Fala: ${formatCoachDuration(metrics.speechDurationSec)} · " +
-                    "Sessão: ${formatCoachDuration(metrics.sessionDurationSec)}",
+                "Fala: $falaLabel · Sessão: ${formatCoachDuration(metrics.sessionDurationSec)}",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(top = 6.dp),
             )
@@ -760,6 +764,31 @@ private fun AnalysisResultSheet(
                     "${metrics.spokenWords} palavras · ${metrics.wpm} wpm " +
                         "(alvo ${metrics.targetWpm})",
                     style = MaterialTheme.typography.bodyMedium,
+                )
+                Text(
+                    "Cobertura do texto alvo ${metrics.coveragePercent}% · " +
+                        "Muletas ${metrics.fillerTotal}" +
+                        if (metrics.fillerCounts.isNotEmpty()) {
+                            " (" + metrics.fillerCounts.entries.joinToString(", ") {
+                                "${it.key} ${it.value}"
+                            } + ")"
+                        } else "",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                if (metrics.missingTerms.isNotEmpty()) {
+                    Text(
+                        "Termos que faltaram: " +
+                            metrics.missingTerms.joinToString(" · "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                }
+            } else if (!metrics.speechTimingAvailable && metrics.spokenWords > 0) {
+                Text(
+                    "${metrics.spokenWords} palavras · Duração/WPM indisponíveis (evidência temporal insuficiente).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
                 )
                 Text(
                     "Cobertura do texto alvo ${metrics.coveragePercent}% · " +

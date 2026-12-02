@@ -729,15 +729,26 @@ class StageViewModel(
         val sessionSec = sessionTimer.sessionSeconds().toInt()
         val hasRecognitionEvidence = transcript.any { it.isLetterOrDigit() }
         val confirmationLatencyMs = sessionStt.speechConfirmationLatencyMs()
+        val speechConfirmed = sessionStt.speechStarted.value
+        val latencyUnknown = confirmationLatencyMs < 0L
+        // P40-C.17: contrato conservador - Sherpa sem associação temporal comprovada => indisponível.
+        val conservativeUnavailable = analysisUsedLocalEngine
+        val speechTimingAvailable = when {
+            !hasRecognitionEvidence -> false
+            !speechConfirmed -> false
+            conservativeUnavailable -> false
+            latencyUnknown -> false
+            confirmationLatencyMs > 15_000L -> false
+            else -> true
+        }
         val evidenceWarning = when {
             !hasRecognitionEvidence -> {
-                // P40-C.14: sem evidência de reconhecimento, não apresentar métricas de fala confiáveis.
                 speechSec = 0
-                "Sem evidência suficiente de reconhecimento; métricas de fala não foram calculadas."
+                "Sem evidência suficiente de reconhecimento; métricas temporais de fala indisponíveis."
             }
-            confirmationLatencyMs > 15_000L -> {
-                speechSec = 0
-                "Duração da fala indisponível: confirmação de reconhecimento tardia demais para métrica confiável."
+            !speechTimingAvailable -> {
+                // Não transformar ausência de medição em zero segundos medidos; preservar total/transcrição.
+                "Duração/WPM indisponíveis: evidência temporal insuficiente para métrica confiável."
             }
             confirmationLatencyMs > 8_000L -> {
                 "Duração da fala pode ser aproximada (confirmação de reconhecimento tardia)."
@@ -750,6 +761,7 @@ class StageViewModel(
             targetText = target,
             speechDurationSec = speechSec,
             sessionDurationSec = sessionSec,
+            speechTimingAvailable = speechTimingAvailable,
         )
         val feedback = buildCoachFeedback(
             metrics = metrics,
