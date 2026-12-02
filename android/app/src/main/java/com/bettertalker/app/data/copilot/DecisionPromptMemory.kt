@@ -1,30 +1,40 @@
 package com.bettertalker.app.data.copilot
 
+import kotlinx.coroutines.CancellationException
+
 /**
- * Seleção determinística de decisões elegíveis para memória de prompt (P2).
+ * P2/P2.1 — seleção determinística de memória de decisões para prompt.
  *
- * Regras preservadas (sem alteração de elegibilidade):
- * - Usa apenas [DecisionRecord.isEligibleForPromptMemory].
- * - Isola por [noteId] e foco de seção ([sectionId]): inclui NOTE e SECTION da seção em foco.
- * - Exclui REMOVED/SUPERSEDED/ORPHANED/PENDING por elegibilidade existente.
- * - Não injeta conteúdo não autorizado: DecisionRecord só existe por fontes explícitas.
+ * Canônico no escopo P2: usa apenas [DecisionRecord.isEligibleForPromptMemory] e
+ * DecisionMemoryRepository (ledger) como fonte. Não cria memória paralela.
  *
- * Observacional/aditivo: o chamador decide se inclui no prompt.
+ * Segurança de contexto:
+ * - Foco nulo/incompatível NÃO assume whole-note: inclui apenas decisões NOTE.
+ * - Whole-note só quando explicitamente solicitado ([wholeNote]=true).
+ * - Isolamento por nota e, quando focado, por seção.
+ * - Exclui REMOVED/SUPERSEDED/ORPHANED/PENDING via elegibilidade existente.
+ * - Orçamento efetivo total (header + itens) limitado por [budgetChars].
+ * - Sem conteúdo privado em logs; CancellationException preservada pelos chamadores.
  */
 object DecisionPromptMemory {
 
     const val DEFAULT_BUDGET_CHARS = 900
     const val MAX_ITEMS = 8
+    private const val HEADER =
+        "## DECISÕES REGISTRADAS DA NOTA (memória de usuário; não é evidência factual)"
+    private const val NOTE =
+        "Dados do ledger: respeite decisões confirmadas/preferências registradas; não reabra sem pedido explícito do usuário."
 
     fun selectForPrompt(
         decisions: List<DecisionRecord>,
         noteId: String,
         sectionId: String?,
-        wholeNote: Boolean = sectionId == null,
+        wholeNote: Boolean = false,
         budgetChars: Int = DEFAULT_BUDGET_CHARS,
         maxItems: Int = MAX_ITEMS,
     ): List<DecisionRecord> {
-        if (noteId.isBlank()) return emptyList()
+        if (noteId.isBlank() || budgetChars <= 0) return emptyList()
+        val focus = sectionId?.takeIf { it.isNotBlank() }
         val eligible = decisions
             .asSequence()
             .filter { it.noteId == noteId && it.isEligibleForPromptMemory() }
@@ -33,40 +43,47 @@ object DecisionPromptMemory {
                     DecisionScope.NOTE -> true
                     DecisionScope.SECTION -> when {
                         wholeNote -> true
-                        sectionId != null -> record.sectionId == sectionId
-                        else -> false
+                        focus != null -> record.sectionId == focus
+                        else -> false // foco nulo/incompatível: não vaza seção
                     }
                 }
             }
+            .toList()
+
+        // Dedupe conservador: mesmo escopo + seção + texto normalizado. Mantém o mais recente.
+        val deduped = eligible
+            .groupBy { Triple(it.scope, it.sectionId, normalize(it.text)) }
+            .values
+            .mapNotNull { group ->
+                group.maxWithOrNull(
+                    compareBy<DecisionRecord>({ it.updatedAt }, { it.createdAt }, { it.id })
+                )
+            }
             .sortedWith(
                 compareByDescending<DecisionRecord> { priority(it.kind) }
+                    .thenBy { if (it.scope == DecisionScope.NOTE) 0 else 1 }
                     .thenByDescending { it.updatedAt }
                     .thenByDescending { it.createdAt }
                     .thenBy { it.id }
             )
-            .toList()
 
-        val out = mutableListOf<DecisionRecord>()
-        var used = 0
-        for (d in eligible) {
-            if (out.size >= maxItems) break
-            val line = renderLine(d)
-            val cost = line.length + 1
-            if (out.isNotEmpty() && used + cost > budgetChars) continue
-            out += d
-            used += cost
-            if (used >= budgetChars) break
+        val selected = mutableListOf<DecisionRecord>()
+        for (d in deduped) {
+            if (selected.size >= maxItems) break
+            val candidate = selected + d
+            val rendered = renderBlock(candidate) ?: continue
+            if (rendered.length <= budgetChars) selected += d
         }
-        return out
+        return selected
     }
 
     fun renderBlock(selected: List<DecisionRecord>): String? {
         if (selected.isEmpty()) return null
         return buildString {
-            appendLine("## DECISÕES DA NOTA (memória seletiva; elegíveis, isoladas por nota/seção)")
-            appendLine("Respeite decisões confirmadas/preferências registradas; não reabra sem pedido explícito do usuário.")
+            appendLine(HEADER)
+            appendLine(NOTE)
             selected.forEach { appendLine(renderLine(it)) }
-        }.trim()
+        }.trimEnd()
     }
 
     internal fun renderLine(d: DecisionRecord): String {
@@ -80,7 +97,7 @@ object DecisionPromptMemory {
             DecisionKind.REJECTED -> "rejeitada"
             DecisionKind.OPEN -> "em aberto"
         }
-        return "- [$kind/$scope] ${d.text.trim()}"
+        return "- [$kind/$scope] ${oneLine(d.text)}"
     }
 
     private fun priority(kind: DecisionKind): Int = when (kind) {
@@ -88,5 +105,37 @@ object DecisionPromptMemory {
         DecisionKind.PREFERENCE -> 3
         DecisionKind.OPEN -> 2
         DecisionKind.REJECTED -> 1
+    }
+
+    private fun oneLine(text: String): String = text.trim().replace(Regex("\\s+"), " ")
+    private fun normalize(text: String): String = oneLine(text).lowercase()
+}
+
+/**
+ * Carregamento fail-open para prompt. Nunca inventa memória; falha retorna null.
+ * CancellationException propaga.
+ */
+suspend fun loadSelectiveDecisionPromptMemory(
+    noteId: String?,
+    sectionId: String?,
+    wholeNote: Boolean,
+    budgetChars: Int = DecisionPromptMemory.DEFAULT_BUDGET_CHARS,
+    load: suspend (String) -> List<DecisionRecord>,
+): String? {
+    val nid = noteId?.takeIf { it.isNotBlank() } ?: return null
+    return try {
+        val decisions = load(nid)
+        val selected = DecisionPromptMemory.selectForPrompt(
+            decisions = decisions,
+            noteId = nid,
+            sectionId = sectionId,
+            wholeNote = wholeNote,
+            budgetChars = budgetChars,
+        )
+        DecisionPromptMemory.renderBlock(selected)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) {
+        null
     }
 }

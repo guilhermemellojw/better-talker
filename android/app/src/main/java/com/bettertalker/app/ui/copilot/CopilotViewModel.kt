@@ -5137,19 +5137,32 @@ class CopilotViewModel(
     }
 
     /**
-     * P2 eficiência: memória seletiva de decisões elegíveis (domínio), isolada por nota/seção.
-     * Aditiva e fail-open: falha de leitura não impede resposta. Não altera elegibilidade.
+     * P2/P2.1: memória seletiva de decisões elegíveis (ledger canônico), isolada por nota/seção.
+     * Aditiva e fail-open: falha de leitura não impede resposta. Não altera elegibilidade/TRUST.
+     * Segurança: foco nulo/incompatível não assume whole-note; valida nota/foco após leitura async.
      */
-    private suspend fun selectiveDecisionMemoryBlock(focusSectionId: String?): String? {
-        val nid = noteId ?: return null
+    private suspend fun selectiveDecisionMemoryBlock(
+        expectedNoteId: String,
+        focusSectionId: String?,
+        wholeNote: Boolean,
+    ): String? {
+        val nid = expectedNoteId.takeIf { it.isNotBlank() } ?: return null
+        if (noteId != nid) return null
         return try {
             val decisions = decisionMemoryRepository.forNote(nid)
-            val whole = focusSectionId == null
+            // Revalida após leitura assíncrona: evita injetar em nota/foco trocado.
+            if (noteId != nid) return null
+            val currentWhole = _focusMode.value == FocusMode.WHOLE
+            val currentFocus = if (_focusMode.value == FocusMode.SECTION) {
+                _chatScope.value ?: _pushedContext?.sectionId
+            } else null
+            if (currentWhole != wholeNote) return null
+            if (!wholeNote && currentFocus != focusSectionId) return null
             val selected = com.bettertalker.app.data.copilot.DecisionPromptMemory.selectForPrompt(
                 decisions = decisions,
                 noteId = nid,
                 sectionId = focusSectionId,
-                wholeNote = whole,
+                wholeNote = wholeNote,
             )
             com.bettertalker.app.data.copilot.DecisionPromptMemory.renderBlock(selected)
         } catch (e: kotlinx.coroutines.CancellationException) {
@@ -5191,10 +5204,13 @@ class CopilotViewModel(
                 pushedSectionTitle() ?: scopeBlockTitle().orEmpty(),
             )
         )
+        val wholeNoteForMemory = _focusMode.value == FocusMode.WHOLE
         val focusSectionIdForMemory = if (_focusMode.value == FocusMode.SECTION) {
             _chatScope.value ?: _pushedContext?.sectionId
         } else null
-        val decisionMemory = selectiveDecisionMemoryBlock(focusSectionIdForMemory)
+        val decisionMemory = noteId?.let {
+            selectiveDecisionMemoryBlock(it, focusSectionIdForMemory, wholeNoteForMemory)
+        }
         val combinedMemory = listOfNotNull(memory, decisionMemory)
             .joinToString("\n\n").ifBlank { null }
         val messageWithMemory =
@@ -5413,12 +5429,16 @@ class CopilotViewModel(
                 pushedSectionTitle() ?: scopeBlockTitle().orEmpty(),
             )
         )
-        // P2: memória seletiva de decisões elegíveis (DecisionMemory), aditiva.
+        // P2/P2.1: memória seletiva de decisões elegíveis (ledger canônico), aditiva.
         // Filtrada por noteId/sectionId e isEligibleForPromptMemory(); fail-open.
+        // Segurança: foco nulo/incompatível não assume whole-note; revalida após async.
+        val wholeNoteForMemory = _focusMode.value == FocusMode.WHOLE
         val focusSectionIdForMemory = if (_focusMode.value == FocusMode.SECTION) {
             _chatScope.value ?: _pushedContext?.sectionId
         } else null
-        val decisionMemory = selectiveDecisionMemoryBlock(focusSectionIdForMemory)
+        val decisionMemory = noteId?.let {
+            selectiveDecisionMemoryBlock(it, focusSectionIdForMemory, wholeNoteForMemory)
+        }
         // Fase 1 (contexto fiel): inventário COMPLETO das refs da nota, com
         // status do acervo. É metadado (não o texto) e entra no prefixo
         // estável; os trechos citados na pergunta atual vão no user.

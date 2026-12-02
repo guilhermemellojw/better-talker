@@ -1,8 +1,10 @@
 package com.bettertalker.app.data.copilot
 
 import com.bettertalker.app.domain.speech.SectionRole
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
+import kotlin.coroutines.cancellation.CancellationException
 
 class DecisionPromptMemoryTest {
 
@@ -54,6 +56,17 @@ class DecisionPromptMemoryTest {
     }
 
     @Test
+    fun nullOrIncompatibleFocusDoesNotAssumeWholeNote() {
+        val decisions = listOf(
+            noteDecision("n1", "noteA", "nota", updatedAt = 300),
+            sectionDecision("s1", "noteA", "sec1", "sec1", updatedAt = 290),
+            sectionDecision("s2", "noteA", "sec2", "sec2", updatedAt = 280),
+        )
+        val selected = DecisionPromptMemory.selectForPrompt(decisions, "noteA", sectionId = null, wholeNote = false)
+        assertEquals(listOf("n1"), selected.map { it.id }) // sem vazamento de seção
+    }
+
+    @Test
     fun excludesRemovedSupersededOrphanedAndPending() {
         val decisions = listOf(
             sectionDecision("a", "n", "s", "ok"),
@@ -80,19 +93,59 @@ class DecisionPromptMemoryTest {
             sectionDecision("x", "noteB", "sec1", "outra nota"),
         )
         val selected = DecisionPromptMemory.selectForPrompt(decisions, "noteA", null, wholeNote = true)
-        assertEquals(listOf("n1", "s1", "s2"), selected.map { it.id }.sorted())
+        assertEquals(setOf("n1", "s1", "s2"), selected.map { it.id }.toSet())
     }
 
     @Test
-    fun budgetLimitsSelectionButKeepsAtLeastOne() {
+    fun effectiveBudgetIncludesHeaderAndNeverExceedsBudget() {
         val decisions = (1..10).map { i ->
-            noteDecision("d$i", "n", "decisão $i", updatedAt = 100L + i)
+            noteDecision("d$i", "n", "decisão $i sobre o ponto", updatedAt = 100L + i)
         }
-        val selected = DecisionPromptMemory.selectForPrompt(decisions, "n", null, wholeNote = true, budgetChars = 60)
-        assertTrue(selected.isNotEmpty())
+        val budget = 220
+        val selected = DecisionPromptMemory.selectForPrompt(decisions, "n", null, wholeNote = true, budgetChars = budget)
+        val rendered = DecisionPromptMemory.renderBlock(selected)
+        if (rendered != null) assertTrue("rendered=${rendered.length} budget=$budget", rendered.length <= budget)
         assertTrue(selected.size < decisions.size)
-        // first item always allowed; subsequent respect budget
-        assertTrue(selected.size <= 3)
+    }
+
+    @Test
+    fun tooSmallBudgetReturnsEmptyNotPartialHeader() {
+        val decisions = listOf(noteDecision("d1", "n", "decisão", updatedAt = 100L))
+        val selected = DecisionPromptMemory.selectForPrompt(decisions, "n", null, wholeNote = true, budgetChars = 40)
+        assertTrue(selected.isEmpty())
+        assertNull(DecisionPromptMemory.renderBlock(selected))
+    }
+
+    @Test
+    fun dedupeConservativeByScopeSectionNormalizedText() {
+        val decisions = listOf(
+            noteDecision("d1", "n", "  Manter  tom pastoral  ", updatedAt = 100L),
+            noteDecision("d2", "n", "manter tom pastoral", updatedAt = 200L),
+        )
+        val selected = DecisionPromptMemory.selectForPrompt(decisions, "n", null, wholeNote = true)
+        assertEquals(listOf("d2"), selected.map { it.id }) // mais recente
+    }
+
+    @Test
+    fun loadPreservesCancellationException() {
+        try {
+            runBlocking {
+                loadSelectiveDecisionPromptMemory("n", "s", wholeNote = false) {
+                    throw CancellationException("cancelled")
+                }
+            }
+            fail("expected CancellationException")
+        } catch (_: CancellationException) {
+            // ok
+        }
+    }
+
+    @Test
+    fun loadFailureIsFailOpen() = runBlocking {
+        val block = loadSelectiveDecisionPromptMemory("n", "s", wholeNote = false) {
+            error("db down")
+        }
+        assertNull(block)
     }
 
     @Test
