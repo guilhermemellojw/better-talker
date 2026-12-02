@@ -53,9 +53,16 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
     /** Chamado quando o modelo termina de carregar (na main). */
     private var readyCb: (() -> Unit)? = null
 
+    private var onSpeechStartCb: (Long) -> Unit = {}
     private var onPartialCb: (String) -> Unit = {}
     private var onFinalCb: (String) -> Unit = {}
     private var onErrorCb: (String) -> Unit = {}
+    private var onSegmentBoundaryCb: () -> Unit = {}
+    private var onSegmentResultCb: (String, Long, Boolean) -> Unit = { _, _, _ -> }
+    private val speechStartNotified = AtomicBoolean(false)
+    private val releaseEpoch = AtomicInteger(0)
+    @Volatile private var currentSegmentCandidateMs: Long = 0L
+    private val vadLock = Any()
 
     private val transcript = StringBuilder()
 
@@ -76,13 +83,19 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
 
     override fun start(
         onReady: () -> Unit,
+        onSpeechStart: (Long) -> Unit,
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onError: (String) -> Unit,
+        onSegmentBoundary: () -> Unit,
+        onSegmentResult: (String, Long, Boolean) -> Unit,
     ) {
+        onSpeechStartCb = onSpeechStart
         onPartialCb = onPartial
         onFinalCb = onFinal
         onErrorCb = onError
+        onSegmentBoundaryCb = onSegmentBoundary
+        onSegmentResultCb = onSegmentResult
         this.readyCb = onReady
 
         if (!isAvailable()) {
@@ -96,6 +109,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         val gen = generation.incrementAndGet()
         stopped = false
         vad = VadSegmenter()
+        speechStartNotified.set(false)
         synchronized(transcript) { transcript.clear() }
         // Carrega o modelo fora da main (2s) e só então abre o microfone.
         decodeExecutor.execute {
@@ -106,8 +120,38 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                 capture.onAudioChunk = { shorts, count ->
                     if (capturing.get() && gen == generation.get()) {
                         val floats = capture.shortsToFloats(shorts, count)
-                        val segment = vad.feed(floats)
-                        if (segment != null) enqueueDecode(segment, gen)
+                        val toPost = mutableListOf<() -> Unit>()
+                        val segments: List<FloatArray>
+                        val segCandidate: Long
+                        val epoch: Int
+                        synchronized(vadLock) {
+                            segments = vad.feed(floats)
+                            val hasSustained = vad.hasSustainedSpeech
+                            if (!speechStartNotified.get() && hasSustained) {
+                                if (speechStartNotified.compareAndSet(false, true)) {
+                                    val detectedAtMs = System.nanoTime() / 1_000_000L
+                                    currentSegmentCandidateMs = detectedAtMs
+                                    Log.i(tag, "SpeechStart source=vad_sustained gen=$gen")
+                                    toPost.add { onSpeechStartCb(detectedAtMs) }
+                                }
+                            }
+                            segCandidate = currentSegmentCandidateMs
+                            epoch = releaseEpoch.get()
+                            if (segments.isNotEmpty()) {
+                                // P40-C.15: fronteira acústica sempre rearma; novo segmento sustentado ganha novo candidato.
+                                speechStartNotified.set(false)
+                                currentSegmentCandidateMs = 0L
+                                toPost.add { onSegmentBoundaryCb() }
+                                if (vad.hasSustainedSpeech && speechStartNotified.compareAndSet(false, true)) {
+                                    val detectedAtMs = System.nanoTime() / 1_000_000L
+                                    currentSegmentCandidateMs = detectedAtMs
+                                    Log.i(tag, "SpeechStart source=vad_sustained_new_segment gen=$gen")
+                                    toPost.add { onSpeechStartCb(detectedAtMs) }
+                                }
+                            }
+                        }
+                        segments.forEachIndexed { i, seg -> enqueueDecode(seg, gen, epoch, if (i == 0) segCandidate else 0L) }
+                        for (p in toPost) main.post { if (gen == generation.get()) p() }
                     }
                 }
                 capture.start()
@@ -136,7 +180,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         Log.i(tag, "Model loaded: ${modelFile.name}")
     }
 
-    private fun enqueueDecode(segment: FloatArray, gen: Int) {
+    private fun enqueueDecode(segment: FloatArray, gen: Int, relEpoch: Int = releaseEpoch.get(), candidateAtMs: Long = 0L) {
         if (queueDepth.get() >= maxQueueDepth) {
             Log.w(tag, "Decode queue full — dropping segment (${segment.size} samples)")
             return
@@ -145,7 +189,8 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         decodeExecutor.execute {
             try {
                 if (gen != generation.get()) return@execute
-                decodeSegment(segment, gen)
+                if (relEpoch != releaseEpoch.get()) return@execute
+                decodeSegment(segment, gen, relEpoch, candidateAtMs)
             } catch (e: Exception) {
                 Log.e(tag, "Decode failed: ${e.message}")
                 postError("Falha ao transcrever um trecho.")
@@ -155,14 +200,14 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         }
     }
 
-    private fun decodeSegment(samples: FloatArray, gen: Int) {
+    private fun decodeSegment(samples: FloatArray, gen: Int, relEpoch: Int, candidateAtMs: Long) {
         val rec = recognizer ?: return
         val stream = rec.createStream()
         try {
             stream.acceptWaveform(samples, AudioCapture.SAMPLE_RATE)
             rec.decode(stream)
             val text = rec.getResult(stream).text.trim()
-            if (text.isNotBlank() && gen == generation.get()) {
+            if (text.isNotBlank() && gen == generation.get() && relEpoch == releaseEpoch.get()) {
                 synchronized(transcript) {
                     if (transcript.isNotEmpty()) transcript.append(' ')
                     transcript.append(text)
@@ -171,12 +216,14 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                 // onFinal = segmento (o accumulator do Session concatena);
                 // onPartial = acumulado (só para indicador).
                 main.post {
-                    if (gen == generation.get()) {
+                    if (gen == generation.get() && relEpoch == releaseEpoch.get()) {
+                        // P40-C.16: confirmação segmentada antes do fallback textual.
+                        onSegmentResultCb(text, candidateAtMs, true)
                         onFinalCb(text)
                         onPartialCb(full)
                     }
                 }
-                Log.i(tag, "Segment decoded: ${text.length} chars")
+                Log.i(tag, "Segment decoded: ${text.length} chars candidateAtMs=$candidateAtMs")
             }
         } finally {
             stream.release()
@@ -187,8 +234,18 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         capturing.set(false)
         capture.stop()
         val gen = generation.get()
-        val pending = vad.flush()
-        if (pending != null) enqueueDecode(pending, gen)
+        val candidate: Long
+        val pending: FloatArray?
+        val epoch: Int
+        synchronized(vadLock) {
+            candidate = currentSegmentCandidateMs
+            pending = vad.flush()
+            epoch = releaseEpoch.get()
+            currentSegmentCandidateMs = 0L
+            speechStartNotified.set(false)
+        }
+        if (pending != null) enqueueDecode(pending, gen, epoch, candidate)
+        main.post { onSegmentBoundaryCb() }
     }
 
     override fun resume() {
@@ -202,6 +259,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         }
         val gen = generation.get()
         vad = VadSegmenter()
+        speechStartNotified.set(false)
         stopped = false
         if (recognizer == null) {
             decodeExecutor.execute {
@@ -212,8 +270,38 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                     capture.onAudioChunk = { shorts, count ->
                         if (capturing.get() && gen == generation.get()) {
                             val floats = capture.shortsToFloats(shorts, count)
-                            val segment = vad.feed(floats)
-                            if (segment != null) enqueueDecode(segment, gen)
+                            val toPost = mutableListOf<() -> Unit>()
+                            val segments: List<FloatArray>
+                            val segCandidate: Long
+                            val epoch: Int
+                            synchronized(vadLock) {
+                                segments = vad.feed(floats)
+                                val hasSustained = vad.hasSustainedSpeech
+                                if (!speechStartNotified.get() && hasSustained) {
+                                    if (speechStartNotified.compareAndSet(false, true)) {
+                                        val detectedAtMs = System.nanoTime() / 1_000_000L
+                                        currentSegmentCandidateMs = detectedAtMs
+                                        Log.i(tag, "SpeechStart source=vad_sustained gen=$gen")
+                                        toPost.add { onSpeechStartCb(detectedAtMs) }
+                                    }
+                                }
+                                segCandidate = currentSegmentCandidateMs
+                                epoch = releaseEpoch.get()
+                                if (segments.isNotEmpty()) {
+                                    // P40-C.15: fronteira acústica sempre rearma; novo segmento sustentado ganha novo candidato.
+                                    speechStartNotified.set(false)
+                                    currentSegmentCandidateMs = 0L
+                                    toPost.add { onSegmentBoundaryCb() }
+                                    if (vad.hasSustainedSpeech && speechStartNotified.compareAndSet(false, true)) {
+                                        val detectedAtMs = System.nanoTime() / 1_000_000L
+                                        currentSegmentCandidateMs = detectedAtMs
+                                        Log.i(tag, "SpeechStart source=vad_sustained_new_segment gen=$gen")
+                                        toPost.add { onSpeechStartCb(detectedAtMs) }
+                                    }
+                                }
+                            }
+                            segments.forEachIndexed { i, seg -> enqueueDecode(seg, gen, epoch, if (i == 0) segCandidate else 0L) }
+                            for (p in toPost) main.post { if (gen == generation.get()) p() }
                         }
                     }
                     capture.start()
@@ -227,8 +315,38 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
             capture.onAudioChunk = { shorts, count ->
                 if (capturing.get() && gen == generation.get()) {
                     val floats = capture.shortsToFloats(shorts, count)
-                    val segment = vad.feed(floats)
-                    if (segment != null) enqueueDecode(segment, gen)
+                    val toPost = mutableListOf<() -> Unit>()
+                    val segments: List<FloatArray>
+                    val segCandidate: Long
+                    val epoch: Int
+                    synchronized(vadLock) {
+                        segments = vad.feed(floats)
+                        val hasSustained = vad.hasSustainedSpeech
+                        if (!speechStartNotified.get() && hasSustained) {
+                            if (speechStartNotified.compareAndSet(false, true)) {
+                                val detectedAtMs = System.nanoTime() / 1_000_000L
+                                currentSegmentCandidateMs = detectedAtMs
+                                Log.i(tag, "SpeechStart source=vad_sustained gen=$gen")
+                                toPost.add { onSpeechStartCb(detectedAtMs) }
+                            }
+                        }
+                        segCandidate = currentSegmentCandidateMs
+                        epoch = releaseEpoch.get()
+                        if (segments.isNotEmpty()) {
+                            // P40-C.15: fronteira acústica sempre rearma; novo segmento sustentado ganha novo candidato.
+                            speechStartNotified.set(false)
+                            currentSegmentCandidateMs = 0L
+                            toPost.add { onSegmentBoundaryCb() }
+                            if (vad.hasSustainedSpeech && speechStartNotified.compareAndSet(false, true)) {
+                                val detectedAtMs = System.nanoTime() / 1_000_000L
+                                currentSegmentCandidateMs = detectedAtMs
+                                Log.i(tag, "SpeechStart source=vad_sustained_new_segment gen=$gen")
+                                toPost.add { onSpeechStartCb(detectedAtMs) }
+                            }
+                        }
+                    }
+                    segments.forEachIndexed { i, seg -> enqueueDecode(seg, gen, epoch, if (i == 0) segCandidate else 0L) }
+                    for (p in toPost) main.post { if (gen == generation.get()) p() }
                 }
             }
             capture.start()
@@ -245,8 +363,17 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         capturing.set(false)
         capture.stop()
         val gen = generation.get()
-        val pending = vad.flush()
-        if (pending != null) enqueueDecode(pending, gen)
+        val candidate: Long
+        val pending: FloatArray?
+        val epoch: Int
+        synchronized(vadLock) {
+            candidate = currentSegmentCandidateMs
+            pending = vad.flush()
+            epoch = releaseEpoch.get()
+            currentSegmentCandidateMs = 0L
+            speechStartNotified.set(false)
+        }
+        if (pending != null) enqueueDecode(pending, gen, epoch, candidate)
         // Espera a fila esvaziar (última frase) em thread separada, com timeout.
         Thread {
             val deadline = System.currentTimeMillis() + 15_000
@@ -266,6 +393,18 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
         vad.reset()
         synchronized(transcript) { transcript.clear() }
         Log.i(tag, "Cancelled")
+    }
+
+    override fun markCaptureReleased() {
+        // P40-C.14/C.15: descarta áudio/segmentos anteriores à liberação efetiva.
+        synchronized(vadLock) {
+            releaseEpoch.incrementAndGet()
+            vad.reset()
+            speechStartNotified.set(false)
+            currentSegmentCandidateMs = 0L
+        }
+        synchronized(transcript) { transcript.clear() }
+        Log.i(tag, "CaptureReleased: pre-release audio discarded")
     }
 
     override fun release() {

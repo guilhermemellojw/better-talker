@@ -19,15 +19,19 @@ interface SttEngine {
 
     /**
      * Inicia a captura de áudio e reconhecimento.
+     * @param onSpeechStart atividade de fala detectada (antes da primeira transcrição)
      * @param onPartial callback para resultados parciais
      * @param onFinal callback para resultado final
      * @param onError callback para erros
      */
     fun start(
         onReady: () -> Unit = {},
+        onSpeechStart: (Long) -> Unit = {},
         onPartial: (String) -> Unit = {},
         onFinal: (String) -> Unit = {},
         onError: (String) -> Unit = {},
+        onSegmentBoundary: () -> Unit = {},
+        onSegmentResult: (text: String, candidateAtMs: Long, isFinal: Boolean) -> Unit = { _, _, _ -> },
     )
 
     /** Pausa a captura (preserva transcrição). */
@@ -47,4 +51,7 @@ interface SttEngine {
 
     /** Verifica se o motor está disponível. */
     fun isAvailable(): Boolean
+
+    /** P40-C.14: descarta áudio/segmentos capturados antes da liberação efetiva da análise. */
+    fun markCaptureReleased() {}
 }

@@ -27,6 +27,8 @@ data class SpeechMetrics(
     val coveragePercent: Int,
     val missingTerms: List<String> = emptyList(),
     val fillerCounts: Map<String, Int> = emptyMap(),
+    /** P40-C.17: contrato explícito - duração/WPM só quando evidência temporal confiável. */
+    val speechTimingAvailable: Boolean = true,
 ) {
     val fillerTotal: Int get() = fillerCounts.values.sum()
 
@@ -35,7 +37,8 @@ data class SpeechMetrics(
      * deve virar “devagar” nem “cobertura baixa”.
      */
     val hasEnoughSpeech: Boolean
-        get() = spokenWords >= MIN_RELIABLE_WORDS &&
+        get() = speechTimingAvailable &&
+            spokenWords >= MIN_RELIABLE_WORDS &&
             speechDurationSec >= MIN_RELIABLE_SECONDS &&
             wpm >= MIN_RELIABLE_WPM
 
@@ -88,12 +91,13 @@ fun computeSpeechMetrics(
     speechDurationSec: Int,
     sessionDurationSec: Int = speechDurationSec,
     targetWpm: Int = SpeechPacing.WORDS_PER_MINUTE,
+    speechTimingAvailable: Boolean = true,
 ): SpeechMetrics {
     val speechSeconds = speechDurationSec.coerceAtLeast(0)
     val sessionSeconds = sessionDurationSec.coerceAtLeast(speechSeconds)
     val words = countSpokenWords(transcript)
     // Pausas não entram no ritmo: o wpm usa só o tempo de escuta.
-    val wpm = if (speechSeconds > 0) (words * 60.0 / speechSeconds).roundToInt() else 0
+    val wpm = if (speechTimingAvailable && speechSeconds > 0) (words * 60.0 / speechSeconds).roundToInt() else 0
 
     // Mantém a grafia original para o feedback ("Jerusalém", não "jerusalem").
     val targetByNorm = linkedMapOf<String, String>()
@@ -132,5 +136,6 @@ fun computeSpeechMetrics(
         coveragePercent = coverage,
         missingTerms = missing,
         fillerCounts = fillers,
+        speechTimingAvailable = speechTimingAvailable,
     )
 }

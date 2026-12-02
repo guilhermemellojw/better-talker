@@ -95,14 +95,19 @@ class StageViewModel(
     /** Preferência de motor STT observada (sem bloquear a main). */
     private val sttEnginePref: kotlinx.coroutines.flow.StateFlow<String> =
         settings.sttEngine.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.Eagerly, "system")
-    private val sessionStt = SessionSpeechRecognizer(appCtx) {
-        // Motor por sessão: Sherpa (offline) se selecionado e modelo pronto.
-        if (sttEnginePref.value == "sherpa") {
-            SherpaSttEngine(appCtx).takeIf { it.isAvailable() }
-        } else null
-    }
+    private val sessionStt = SessionSpeechRecognizer(
+        context = appCtx,
+        engineProvider = {
+            // Motor por sessão: Sherpa (offline) se selecionado e modelo pronto.
+            if (sttEnginePref.value == "sherpa") {
+                SherpaSttEngine(appCtx).takeIf { it.isAvailable() }
+            } else null
+        },
+    )
     private val _analysisState = MutableStateFlow<AnalysisState>(AnalysisState.Idle)
     val analysisState: StateFlow<AnalysisState> = _analysisState.asStateFlow()
+    /** P40-C.5: identidade efetiva do motor da sessão concluída (sobrevive a finalizeStopped). */
+    private var analysisUsedLocalEngine: Boolean = false
 
     /** true quando o motor local (sherpa) está ativo nesta sessão. */
     val localSttActive: StateFlow<Boolean> = sessionStt.localEngineActive
@@ -220,15 +225,31 @@ class StageViewModel(
                 }
             }
         }
-        // O relógio de fala começa na PRIMEIRA fala, não no toque: evita
-        // penalizar quem demora alguns segundos para começar.
+        // O relógio de fala começa na PRIMEIRA fala detectada (VAD/onBeginning+texto),
+        // não na primeira transcrição: evita inflar WPM por latência de STT.
         viewModelScope.launch {
             sessionStt.speechStarted.collect { started ->
                 if (!started) return@collect
-                if (_analysisState.value is AnalysisState.Listening) {
-                    sessionTimer.beginSpeech()
-                } else {
-                    sessionTimer.markSpeechStarted()
+                val detectedAt = sessionStt.speechDetectedAtClockMs().takeIf { it > 0L }
+                when (_analysisState.value) {
+                    is AnalysisState.Listening -> {
+                        if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+                        else sessionTimer.beginSpeech()
+                    }
+                    is AnalysisState.Processing -> {
+                        // P40-C.7: confirmação tardia — absorve só até limite válido de captura.
+                        if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+                        else sessionTimer.beginSpeech()
+                    }
+                    is AnalysisState.Paused -> {
+                        // P40-C.9: confirma durante pausa sem reiniciar; preserva intervalo pré-pausa.
+                        if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+                        else sessionTimer.beginSpeech()
+                    }
+                    else -> {
+                        if (detectedAt != null) sessionTimer.markSpeechStarted(detectedAt)
+                        else sessionTimer.markSpeechStarted()
+                    }
                 }
             }
         }
@@ -481,8 +502,11 @@ class StageViewModel(
         sessionStt.cancelSession()
         sessionTimer.start()
         _analysisElapsed.value = 0
+        analysisUsedLocalEngine = false
         _analysisState.value = AnalysisState.Preparing
+        sessionStt.setSpeechConfirmationEnabled(false)
         sessionStt.startSession()
+        analysisUsedLocalEngine = sessionStt.localEngineActive.value
         startPrepareFallback()
     }
 
@@ -504,7 +528,9 @@ class StageViewModel(
         _micWarning.value = null
         sessionTimer.resume()
         _analysisState.value = AnalysisState.Preparing
+        sessionStt.setSpeechConfirmationEnabled(false)
         sessionStt.resumeSession()
+        analysisUsedLocalEngine = analysisUsedLocalEngine || sessionStt.localEngineActive.value
         startPrepareFallback()
     }
 
@@ -532,6 +558,9 @@ class StageViewModel(
         if (_readingGate.value) {
             beginPrepareCountdown(warning = null)
         } else {
+            val releaseAt = System.nanoTime() / 1_000_000L
+            sessionStt.setSpeechConfirmationEnabled(true)
+            sessionTimer.beginListeningAfterPrepare(releaseAt)
             _analysisState.value = AnalysisState.Listening
             startAnalysisTicker()
         }
@@ -577,12 +606,16 @@ class StageViewModel(
         prepareCountdownJob?.cancel()
         prepareCountdownJob = null
         _prepareCountdown.value = null
+        val releaseAt = System.nanoTime() / 1_000_000L
         val wasGate = _readingGate.value
         _readingGate.value = false
         if (_analysisState.value is AnalysisState.Preparing) {
-            sessionTimer.beginListeningAfterPrepare()
+            sessionStt.setSpeechConfirmationEnabled(true)
+            sessionTimer.beginListeningAfterPrepare(releaseAt)
             _analysisState.value = AnalysisState.Listening
             startAnalysisTicker()
+        } else {
+            sessionTimer.markAnalysisReleased(releaseAt)
         }
         if (wasGate && _prep.value.timerEnabled) startTimer()
     }
@@ -597,9 +630,12 @@ class StageViewModel(
             current !is AnalysisState.Processing
         ) return
         val warning = (current as? AnalysisState.Interrupted)?.message
+        val speechStopAtMs = System.nanoTime() / 1_000_000L
         if (current is AnalysisState.Preparing || current is AnalysisState.Listening) {
             sessionTimer.pause()
         }
+        sessionTimer.setSpeechStopAt(speechStopAtMs)
+        analysisUsedLocalEngine = analysisUsedLocalEngine || sessionStt.localEngineActive.value
         prepareFallbackJob?.cancel()
         prepareFallbackJob = null
         prepareCountdownJob?.cancel()
@@ -683,14 +719,49 @@ class StageViewModel(
     private fun finishAnalysis(transcript: String, warning: String?) {
         analysisTimerJob?.cancel()
         analysisTimerJob = null
-        val speechSec = sessionTimer.speechSeconds().toInt()
+        // P40-C.7: absorver confirmação tardia que chegou após setSpeechStopAt.
+        if (sessionStt.speechStarted.value) {
+            val detectedAt = sessionStt.speechDetectedAtClockMs().takeIf { it > 0L }
+            if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
+            else sessionTimer.beginSpeech()
+        }
+        var speechSec = sessionTimer.speechSeconds().toInt()
         val sessionSec = sessionTimer.sessionSeconds().toInt()
+        val hasRecognitionEvidence = transcript.any { it.isLetterOrDigit() }
+        val confirmationLatencyMs = sessionStt.speechConfirmationLatencyMs()
+        val speechConfirmed = sessionStt.speechStarted.value
+        val latencyUnknown = confirmationLatencyMs < 0L
+        // P40-C.17: contrato conservador - Sherpa sem associação temporal comprovada => indisponível.
+        val conservativeUnavailable = analysisUsedLocalEngine
+        val speechTimingAvailable = when {
+            !hasRecognitionEvidence -> false
+            !speechConfirmed -> false
+            conservativeUnavailable -> false
+            latencyUnknown -> false
+            confirmationLatencyMs > 15_000L -> false
+            else -> true
+        }
+        val evidenceWarning = when {
+            !hasRecognitionEvidence -> {
+                speechSec = 0
+                "Sem evidência suficiente de reconhecimento; métricas temporais de fala indisponíveis."
+            }
+            !speechTimingAvailable -> {
+                // Não transformar ausência de medição em zero segundos medidos; preservar total/transcrição.
+                "Duração/WPM indisponíveis: evidência temporal insuficiente para métrica confiável."
+            }
+            confirmationLatencyMs > 8_000L -> {
+                "Duração da fala pode ser aproximada (confirmação de reconhecimento tardia)."
+            }
+            else -> null
+        }
         val target = speechText.ifBlank { _content.value }
         val metrics = computeSpeechMetrics(
             transcript = transcript,
             targetText = target,
             speechDurationSec = speechSec,
             sessionDurationSec = sessionSec,
+            speechTimingAvailable = speechTimingAvailable,
         )
         val feedback = buildCoachFeedback(
             metrics = metrics,
@@ -698,13 +769,18 @@ class StageViewModel(
             sectionTitles = sectionTitles,
         )
         val startWarning = _micWarning.value?.takeIf { it.isNotBlank() }
-        val combinedWarning = listOfNotNull(warning, startWarning)
+        val combinedWarning = listOfNotNull(warning, startWarning, evidenceWarning)
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString(" ")
             .ifBlank { null }
         _analysisElapsed.value = speechSec.toLong()
-        _analysisState.value = AnalysisState.Result(metrics, feedback, combinedWarning)
+        _analysisState.value = AnalysisState.Result(
+            metrics = metrics,
+            feedback = feedback,
+            warning = combinedWarning,
+            usedLocalEngine = analysisUsedLocalEngine,
+        )
         // A transcrição não sobrevive ao cálculo: só métricas/feedback ficam.
         sessionStt.clearTranscript()
     }

@@ -33,4 +33,17 @@ class SessionSpeechRecognizerTest {
         acc.addFinal("— ...")
         assertEquals("", acc.transcript())
     }
+
+    // P36D-N1 — silêncio sozinho NÃO é evidência de microfone indisponível.
+    // A indisponibilidade só é declarada com evidência positiva (permissão/appop/privacidade).
+
+    @Test
+    fun silencioSozinhoNaoBloqueiaCaptura() {
+        val block = detectMicCaptureBlock(
+            permissionGranted = true,
+            appOpBlocked = false,
+            micPrivacyEnabled = false,
+        )
+        assertEquals(null, block)
+    }
 }

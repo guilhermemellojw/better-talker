@@ -69,9 +69,12 @@ class SystemSttEngine(
 
     override fun start(
         onReady: () -> Unit,
+        onSpeechStart: (Long) -> Unit,
         onPartial: (String) -> Unit,
         onFinal: (String) -> Unit,
         onError: (String) -> Unit,
+        onSegmentBoundary: () -> Unit,
+        onSegmentResult: (String, Long, Boolean) -> Unit,
     ) {
         readyCb = onReady
         finalCb = onFinal

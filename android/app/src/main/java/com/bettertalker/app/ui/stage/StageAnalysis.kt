@@ -25,6 +25,8 @@ sealed interface AnalysisState {
         val feedback: CoachFeedback,
         /** Aviso quando o STT falhou no meio (feedback parcial). */
         val warning: String? = null,
+        /** P40-C.5: identidade efetiva do motor da sessão concluída. */
+        val usedLocalEngine: Boolean = false,
     ) : AnalysisState
 }
 

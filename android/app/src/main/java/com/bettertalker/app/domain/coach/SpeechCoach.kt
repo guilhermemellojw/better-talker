@@ -36,6 +36,40 @@ fun buildCoachFeedback(
 ): CoachFeedback {
     val target = metrics.targetWpm
     val hasSpeech = metrics.spokenWords > 0
+    // P40-C.17: sem evidência temporal confiável, não julgar ritmo/duração; preservar orientação textual.
+    if (!metrics.speechTimingAvailable) {
+        if (!hasSpeech) {
+            return CoachFeedback(
+                good = listOf("O timer da sessão foi preservado."),
+                adjust = listOf("Nenhuma fala reconhecida. Duração/WPM indisponíveis por falta de evidência temporal."),
+                pattern = "Sem transcrição reconhecida.",
+                exercise = "Verifique o microfone e grave 30 segundos do início.",
+            )
+        }
+        val missing = metrics.missingTerms.take(3).joinToString(", ")
+        val topFiller = metrics.fillerCounts.maxByOrNull { it.value }
+        return CoachFeedback(
+            good = buildList {
+                add("Transcrição capturada (${metrics.spokenWords} palavras).")
+                if (metrics.coveragePercent >= 80) add("Boa cobertura do texto (${metrics.coveragePercent}%).")
+                if (metrics.fillerTotal <= 2) add("Poucas muletas.")
+            },
+            adjust = buildList {
+                add("Duração/WPM indisponíveis: evidência temporal insuficiente.")
+                if (metrics.coveragePercent < 80) {
+                    add("Faltou cobrir ${100 - metrics.coveragePercent}% do texto" +
+                        if (missing.isNotBlank()) "; verifique: $missing." else ".")
+                }
+                if (metrics.fillerTotal > 2 && topFiller != null) {
+                    add("Você repetiu “${topFiller.key}” ${topFiller.value} vezes; tente substituir por uma pausa.")
+                }
+            },
+            pattern = "Transcrição válida, mas sem evidência temporal confiável para ritmo/duração.",
+            exercise = if (metrics.coveragePercent < 80)
+                "Releia o trecho e diga com suas palavras: ${metrics.missingTerms.firstOrNull() ?: "a ideia central"}."
+            else "Grave 1 min de ${sectionRef(sectionTitles)} e mantenha o foco no conteúdo.",
+        )
+    }
     // Amostra curta/STT que perdeu fala: não julgar ritmo nem cobertura.
     if (!metrics.hasEnoughSpeech) {
         return CoachFeedback(
