@@ -20,9 +20,9 @@ class AnalysisStateTest {
 
     private fun feedback() = CoachFeedback(
         good = listOf("Ritmo bom."),
-        adjust = emptyList(),
-        pattern = "Consistente.",
-        exercise = "Grave 1 min.",
+        improveWhat = emptyList(),
+        howToImprove = listOf("Continue assim."),
+        nextPractice = "Grave 1 min.",
     )
 
     @Test
@@ -56,7 +56,7 @@ class AnalysisStateTest {
     fun resultadoCarregaMetricasFeedbackEAvisoOpcional() {
         val result = AnalysisState.Result(metrics(), feedback(), warning = "STT parcial")
         assertEquals(130, result.metrics.wpm)
-        assertEquals("Consistente.", result.feedback.pattern)
+        assertEquals(listOf("Continue assim."), result.feedback.howToImprove)
         assertEquals("STT parcial", result.warning)
     }
 

@@ -3,14 +3,18 @@ package com.bettertalker.app.domain.coach
 import kotlin.math.abs
 
 /**
- * Feedback local do ensaio (T3-A). Quatro blocos, um exercício, sem nota e
- * sem julgamento. Puro/testável.
+ * Feedback local do ensaio. Quatro blocos, linguagem simples, sem nota e
+ * sem julgamento. Determinístico e puro/testável — não usa IA.
  */
 data class CoachFeedback(
+    /** O que você fez bem. */
     val good: List<String>,
-    val adjust: List<String>,
-    val pattern: String,
-    val exercise: String,
+    /** O que pode melhorar. */
+    val improveWhat: List<String>,
+    /** Como melhorar. */
+    val howToImprove: List<String>,
+    /** O que praticar no próximo ensaio. */
+    val nextPractice: String,
 )
 
 /** "1 min 20 s" / "20 s" — rótulo humano de duração. Puro. */
@@ -25,9 +29,24 @@ private fun sectionRef(sectionTitles: List<String>): String {
     return if (title != null) "“$title”" else "do trecho atual"
 }
 
+private fun paceLabel(wpm: Int, targetWpm: Int): String = when {
+    wpm > targetWpm + 20 -> "mais rápido que a referência"
+    wpm < targetWpm - 20 -> "mais devagar que a referência"
+    else -> "próximo da referência"
+}
+
+private fun coverageLabel(percent: Int): String = when {
+    percent >= 80 -> "Você falou boa parte do que tinha planejado."
+    percent >= 60 -> "Você falou parte do que tinha planejado, mas ficou algum conteúdo de fora."
+    else -> "Boa parte do que você tinha planejado não apareceu na fala."
+}
+
 /**
  * Gera o feedback a partir das métricas. A v1 é global (sem dados por
  * seção); [sectionTitles] só escolhe um trecho para o exercício.
+ *
+ * Não inventa avaliações quando os dados são insuficientes ou quando a
+ * transcrição não é confiável ([SpeechMetrics.hasEnoughSpeech]).
  */
 fun buildCoachFeedback(
     metrics: SpeechMetrics,
@@ -37,154 +56,231 @@ fun buildCoachFeedback(
     val target = metrics.targetWpm
     val hasSpeech = metrics.spokenWords > 0
     // Amostra curta/STT que perdeu fala: não julgar ritmo nem cobertura.
-    if (!metrics.hasEnoughSpeech) {
-        return CoachFeedback(
-            good = listOf(
-                if (hasSpeech) "O timer foi preservado enquanto você falava."
-                else "O timer continuou rodando mesmo sem transcrição.",
-            ),
-            adjust = listOf(
-                "Pouca fala capturada (${metrics.spokenWords} palavras em " +
-                    "${formatCoachDuration(metrics.speechDurationSec)}). " +
-                    "Ritmo e cobertura ainda não são confiáveis.",
-            ),
-            pattern = "A amostra foi curta ou o reconhecimento perdeu fala.",
-            exercise = "Grave 30 s do início, perto do microfone, e pare ao terminar.",
-        )
-    }
-    val tooFast = metrics.wpm > target + 20
-    val tooSlow = metrics.wpm > 0 && metrics.wpm < target - 20
-    val targetSec = targetMinutes.coerceAtLeast(0) * 60
-    // Ensaio de um trecho: cobertura do texto completo e “abaixo da meta”
-    // não se aplicam (o usuário parou de propósito).
-    val partial = targetSec > 0 && metrics.speechDurationSec < targetSec / 2
-    val lowCoverage = !partial && metrics.coveragePercent < 80
-    val manyFillers = metrics.fillerTotal > 2
-    val tooLong = hasSpeech && targetSec > 0 && metrics.speechDurationSec > targetSec + 30
-    val tooShort = !partial && hasSpeech && targetSec > 0 &&
+    val reliable = hasSpeech && metrics.hasEnoughSpeech
+    val ref = sectionRef(sectionTitles)
+    val hasTarget = targetMinutes > 0
+    val targetSec = targetMinutes * 60
+    val partial = reliable && hasTarget &&
+        metrics.speechDurationSec < targetSec / 2
+    val tooFast = reliable && metrics.wpm > target + 20
+    val tooSlow = reliable && metrics.wpm < target - 20
+    val lowCoverage = reliable && !partial && metrics.coveragePercent < 80
+    val manyFillers = reliable && metrics.fillerTotal >= 3
+    val tooLong = reliable && hasTarget && metrics.speechDurationSec > targetSec + 30
+    val tooShort = reliable && hasTarget && !partial &&
         metrics.speechDurationSec < targetSec - 30
     val topFiller = metrics.fillerCounts.maxByOrNull { it.value }
-    val ref = sectionRef(sectionTitles)
+
+    if (!reliable) {
+        val what = when {
+            !hasSpeech ->
+                "Não deu para entender sua fala neste ensaio."
+            metrics.spokenWords < SpeechMetrics.MIN_RELIABLE_WORDS ->
+                "Só foi possível captar ${metrics.spokenWords} " +
+                    (if (metrics.spokenWords == 1) "palavra" else "palavras") +
+                    ". É pouco para avaliar ritmo ou conteúdo."
+            metrics.speechDurationSec <= 0 ->
+                "A duração da fala não ficou disponível neste ensaio."
+            metrics.speechDurationSec < SpeechMetrics.MIN_RELIABLE_SECONDS ->
+                "A fala captada foi muito curta (${formatCoachDuration(metrics.speechDurationSec)})."
+            else ->
+                "A fala captada ficou confusa ou incompleta, então não dá para avaliar com segurança."
+        }
+        return CoachFeedback(
+            good = listOf(
+                "Você concluiu o ensaio e o tempo foi registrado.",
+            ),
+            improveWhat = listOf(what),
+            howToImprove = listOf(
+                "Fale perto do microfone, em um lugar mais silencioso e em frases completas.",
+                "Se puder, faça um teste curto antes de começar o ensaio inteiro.",
+            ),
+            nextPractice = "Grave 30 segundos do início de $ref, perto do microfone, e confira o resultado.",
+        )
+    }
 
     val good = buildList {
-        if (hasSpeech && abs(metrics.wpm - target) <= 20) {
-            add(
-                "Ritmo dentro da faixa de referência " +
-                    "(${target - 20}–${target + 20} wpm; você fez ${metrics.wpm})."
-            )
+        add("Você conseguiu praticar por ${formatCoachDuration(metrics.speechDurationSec)}.")
+        when {
+            tooFast -> add("O ritmo medido ficou mais rápido que a referência para esse tipo de fala.")
+            tooSlow -> add("Você falou com calma, em um ritmo mais pausado.")
+            else -> add("Seu ritmo ficou próximo da referência para esse tipo de fala.")
         }
-        if (!partial && hasSpeech && metrics.coveragePercent >= 80) {
-            add("Boa cobertura do texto (${metrics.coveragePercent}%).")
+        if (metrics.coveragePercent >= 80) {
+            add(coverageLabel(metrics.coveragePercent))
         }
-        if (!partial && hasSpeech && targetSec > 0 &&
-            abs(metrics.speechDurationSec - targetSec) <= 30
-        ) {
-            add("Tempo próximo da meta (${formatCoachDuration(metrics.speechDurationSec)}).")
+        if (metrics.fillerTotal == 0) {
+            add("A transcrição não detectou palavras de enchimento comuns como “né”, “tipo” ou “então”.")
+        } else if (!manyFillers) {
+            add("A transcrição detectou poucas palavras de enchimento.")
         }
         if (partial) {
-            add(
-                "Ensaio parcial: ${formatCoachDuration(metrics.speechDurationSec)} " +
-                    "de uma meta de ${formatCoachDuration(targetSec)}."
-            )
+            add("Você fez um ensaio parcial, focado em um trecho.")
         }
-        if (hasSpeech && metrics.fillerTotal <= 2) {
-            add("Poucas muletas.")
-        }
-        if (hasSpeech && metrics.sessionDurationSec > metrics.speechDurationSec + 5) {
-            add("As pausas ficaram fora do ritmo — o wpm considera só o tempo de fala.")
-        }
-        if (isEmpty()) {
-            add(
-                if (hasSpeech) "Você concluiu o ensaio e já tem dados para ajustar."
-                else "O timer continuou rodando mesmo sem transcrição."
-            )
+        if (metrics.sessionDurationSec - metrics.speechDurationSec >= 5) {
+            add("Você fez pausas durante o ensaio — isso é normal ao praticar.")
         }
     }
 
-    val adjust = buildList {
-        if (!hasSpeech) {
-            add("Não recebi fala suficiente para analisar. Verifique o microfone e tente de novo.")
-        }
+    val improveWhat = buildList {
         if (tooFast) {
-            add(
-                "Ritmo acima da faixa de referência (~${metrics.wpm} wpm). " +
-                    "Se estiver confortável, mantenha; para clarear, pause entre os pontos."
-            )
+            add("Seu ritmo ficou mais rápido que a referência para esse tipo de fala.")
         }
         if (tooSlow) {
-            add(
-                "Ritmo abaixo da faixa de referência (~${metrics.wpm} wpm). " +
-                    "Se estiver confortável, mantenha; se quiser, reduza pausas longas."
-            )
+            add("Seu ritmo ficou mais devagar que a referência para esse tipo de fala.")
         }
         if (lowCoverage) {
             val missing = metrics.missingTerms.take(3).joinToString(", ")
             add(
-                "Faltou cobrir ${100 - metrics.coveragePercent}% do texto" +
-                    if (missing.isNotBlank()) "; verifique: $missing." else "."
+                coverageLabel(metrics.coveragePercent) +
+                    if (missing.isNotBlank()) " Faltou mencionar: $missing." else ""
             )
         }
         if (manyFillers && topFiller != null) {
             add(
-                "Você repetiu “${topFiller.key}” ${topFiller.value} vezes; " +
-                    "tente substituir por uma pausa."
+                "A transcrição detectou “${topFiller.key}” ${topFiller.value} " +
+                    (if (topFiller.value == 1) "vez" else "vezes") + "."
             )
         }
         if (tooLong) {
             add(
-                "O ensaio passou da meta em " +
-                    "${formatCoachDuration(metrics.speechDurationSec - targetSec)}; corte repetições."
+                "O ensaio passou do tempo planejado em " +
+                    "${formatCoachDuration(metrics.speechDurationSec - targetSec)}."
             )
         }
-        if (tooShort) {
+        if (tooShort && !partial) {
             add(
                 "O ensaio ficou ${formatCoachDuration(targetSec - metrics.speechDurationSec)} " +
-                    "abaixo da meta; desenvolva melhor o ponto."
+                    "mais curto que o tempo planejado."
             )
         }
     }
 
-    val pattern = when {
-        !hasSpeech -> "O reconhecimento não retornou texto; o timer foi preservado."
-        tooFast -> "No geral, o ritmo ficou acima da faixa de referência."
-        tooSlow -> "No geral, o ritmo ficou abaixo da faixa de referência."
-        lowCoverage -> "No geral, partes do texto não apareceram na fala."
-        manyFillers -> "As muletas aparecem mais nos trechos improvisados."
-        partial -> "Ensaio parcial focado no trecho; a cobertura do texto completo não se aplica."
-        else -> "No geral, ritmo e cobertura ficaram consistentes."
+    val howToImprove = buildList {
+        if (tooFast) {
+            add("Faça uma pausa curta ao fim de cada frase antes de começar a próxima.")
+            add("Respire e conte “um” mentalmente nos pontos importantes.")
+        }
+        if (tooSlow) {
+            add("Tente falar como se estivesse explicando o assunto para alguém conhecido.")
+            add("Se o ritmo estiver confortável para você, não precisa forçar mudança.")
+        }
+        if (lowCoverage) {
+            val missing = metrics.missingTerms.firstOrNull()
+            add("Antes de falar, olhe os pontos principais do trecho e diga um por um.")
+            if (missing != null) {
+                add("No próximo ensaio, tente incluir a ideia de “$missing” com suas palavras.")
+            }
+        }
+        if (manyFillers && topFiller != null) {
+            add("Quando sentir vontade de dizer “${topFiller.key}”, faça silêncio por 1 segundo.")
+        }
+        if (tooLong) {
+            add("Separe as ideias principais e corte repetições ou exemplos extras.")
+        }
+        if (tooShort && !partial) {
+            add("Escolha um ponto do trecho e explique com um exemplo simples.")
+        }
+        if (isEmpty()) {
+            add("Continue com o mesmo cuidado: ritmo, pausas e conteúdo ficaram equilibrados.")
+        }
     }
 
-    val exercise = when {
-        !hasSpeech -> "Verifique o microfone e grave 30 segundos do início."
-        tooFast -> "Grave 1 min de $ref e faça uma pausa curta a cada frase."
-        tooSlow -> "Leia $ref em voz alta uma vez, sem pausas longas; se o ritmo " +
-            "estiver confortável, ele está certo para você."
-        lowCoverage -> "Releia o trecho e diga com suas palavras: " +
-            "${metrics.missingTerms.firstOrNull() ?: "a ideia central"}."
+    val nextPractice = when {
+        tooFast -> "Grave 1 minuto de $ref e faça uma pausa curta ao fim de cada frase."
+        tooSlow -> "Grave 1 minuto de $ref falando como numa conversa natural, sem pausas longas."
+        lowCoverage -> "Grave 1 minuto de $ref e tente incluir: " +
+            "${metrics.missingTerms.take(2).joinToString(", ").ifBlank { "a ideia central do trecho" }}."
         manyFillers && topFiller != null ->
-            "Grave 1 min e troque cada “${topFiller.key}” por uma pausa de 1 segundo."
-        partial -> "Continue do ponto onde parou ou grave 1 min do próximo trecho."
-        else -> "Grave 1 min de $ref e mantenha o mesmo ritmo."
+            "Grave 1 minuto e, quando vier vontade de dizer “${topFiller.key}”, troque por silêncio."
+        tooLong -> "Grave 1 minuto só com as ideias principais de $ref, sem repetir."
+        tooShort && !partial -> "Grave 1 minuto de $ref e acrescente um exemplo simples para completar a ideia."
+        partial -> "Continue do ponto onde parou e grave 1 minuto do próximo trecho."
+        else -> "Grave 1 minuto de $ref e tente manter o mesmo ritmo e clareza."
     }
 
     return CoachFeedback(
         good = good,
-        adjust = adjust,
-        pattern = pattern,
-        exercise = exercise,
+        improveWhat = improveWhat,
+        howToImprove = howToImprove,
+        nextPractice = nextPractice,
     )
+}
+
+/**
+ * Resumo amigável das métricas para pessoas com pouca familiaridade técnica.
+ * Não inventa ritmo/cobertura quando a amostra é insuficiente ou pouco confiável.
+ * Não penaliza ensaio parcial pela cobertura do texto completo.
+ */
+fun buildFriendlyMetricLines(
+    metrics: SpeechMetrics,
+    targetMinutes: Int = 0,
+): List<String> = buildList {
+    val speechDurationLabel = if (metrics.speechDurationSec > 0) {
+        formatCoachDuration(metrics.speechDurationSec)
+    } else {
+        "não disponível"
+    }
+    add(
+        "Tempo falando: $speechDurationLabel" +
+            " · Tempo total do ensaio: ${formatCoachDuration(metrics.sessionDurationSec)}"
+    )
+    if (!metrics.hasEnoughSpeech) {
+        val words = metrics.spokenWords
+        add(
+            "Foi possível entender pouco da fala neste ensaio" +
+                if (words > 0) " ($words " + (if (words == 1) "palavra captada" else "palavras captadas") + ")."
+                else "."
+        )
+        add("Por isso, não dá para avaliar ritmo e conteúdo com segurança agora.")
+        return@buildList
+    }
+
+    val hasTarget = targetMinutes > 0
+    val targetSec = targetMinutes * 60
+    val partial = hasTarget &&
+        metrics.speechDurationSec < targetSec / 2
+
+    val pace = when {
+        metrics.wpm > metrics.targetWpm + 20 -> "mais rápido que a referência"
+        metrics.wpm < metrics.targetWpm - 20 -> "mais devagar que a referência"
+        else -> "próximo da referência"
+    }
+    add("Ritmo: $pace para esse tipo de fala.")
+
+    if (partial) {
+        add("Conteúdo: ensaio parcial — a cobertura do texto completo não foi avaliada.")
+    } else {
+        val coverage = when {
+            metrics.coveragePercent >= 80 -> "você cobriu boa parte do que planejou"
+            else -> "faltou parte do que você planejou"
+        }
+        add("Conteúdo: $coverage.")
+        if (metrics.coveragePercent < 80 && metrics.missingTerms.isNotEmpty()) {
+            add("Pontos que não apareceram na transcrição: ${metrics.missingTerms.joinToString(", ")}.")
+        }
+    }
+
+    if (metrics.fillerTotal > 0) {
+        val detail = metrics.fillerCounts.entries.joinToString(", ") { "${it.key} (${it.value}x)" }
+        add("Palavras de enchimento detectadas na transcrição: ${metrics.fillerTotal} — $detail.")
+    } else {
+        add("Palavras de enchimento detectadas na transcrição: nenhuma.")
+    }
 }
 
 /** Texto corrido para o TTS do feedback (sem markdown). Puro/testável. */
 fun coachFeedbackSpeech(feedback: CoachFeedback): String = buildString {
-    append("O que foi bem. ")
+    append("O que você fez bem. ")
     append(feedback.good.joinToString(" "))
-    if (feedback.adjust.isNotEmpty()) {
-        append(" O que ajustar. ")
-        append(feedback.adjust.joinToString(" "))
+    if (feedback.improveWhat.isNotEmpty()) {
+        append(" O que pode melhorar. ")
+        append(feedback.improveWhat.joinToString(" "))
     }
-    append(" Padrão observado. ")
-    append(feedback.pattern)
-    append(" Exercício. ")
-    append(feedback.exercise)
+    if (feedback.howToImprove.isNotEmpty()) {
+        append(" Como melhorar. ")
+        append(feedback.howToImprove.joinToString(" "))
+    }
+    append(" O que praticar no próximo ensaio. ")
+    append(feedback.nextPractice)
 }

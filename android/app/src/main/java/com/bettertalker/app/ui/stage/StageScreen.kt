@@ -63,7 +63,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.bettertalker.app.domain.coach.formatCoachDuration
+import com.bettertalker.app.domain.coach.buildFriendlyMetricLines
 import com.bettertalker.app.ui.components.NoteImageStrip
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -736,6 +736,7 @@ private fun AnalysisResultSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val metrics = result.metrics
     val feedback = result.feedback
+    var showTechnicalDetails by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onBack, sheetState = sheetState) {
         Column(
             Modifier
@@ -750,44 +751,73 @@ private fun AnalysisResultSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "Fala: ${formatCoachDuration(metrics.speechDurationSec)} · " +
-                    "Sessão: ${formatCoachDuration(metrics.sessionDurationSec)}",
+                "Veja como foi seu ensaio e o que praticar na próxima vez.",
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(top = 6.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
             )
-            if (metrics.hasEnoughSpeech) {
+            buildFriendlyMetricLines(metrics, result.targetMinutes).forEachIndexed { index, line ->
                 Text(
-                    "${metrics.spokenWords} palavras · ${metrics.wpm} wpm " +
-                        "(alvo ${metrics.targetWpm})",
+                    line,
                     style = MaterialTheme.typography.bodyMedium,
+                    color = if (!metrics.hasEnoughSpeech && index > 0) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.padding(top = if (index == 0) 8.dp else 2.dp),
                 )
+            }
+            TextButton(
+                onClick = { showTechnicalDetails = !showTechnicalDetails },
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
                 Text(
-                    "Cobertura do texto alvo ${metrics.coveragePercent}% · " +
-                        "Muletas ${metrics.fillerTotal}" +
-                        if (metrics.fillerCounts.isNotEmpty()) {
-                            " (" + metrics.fillerCounts.entries.joinToString(", ") {
-                                "${it.key} ${it.value}"
-                            } + ")"
-                        } else "",
-                    style = MaterialTheme.typography.bodyMedium,
+                    if (showTechnicalDetails) "Ocultar detalhes técnicos"
+                    else "Ver detalhes técnicos",
+                    style = MaterialTheme.typography.labelMedium,
                 )
-                if (metrics.missingTerms.isNotEmpty()) {
+            }
+            if (showTechnicalDetails) {
+                val details = buildList {
+                    add("Palavras captadas: ${metrics.spokenWords}")
+                    val speechSecLabel = if (metrics.speechDurationSec > 0) {
+                        "${metrics.speechDurationSec}s"
+                    } else {
+                        "não disponível"
+                    }
+                    add("Duração da fala: $speechSecLabel · Sessão: ${metrics.sessionDurationSec}s")
+                    if (metrics.hasEnoughSpeech) {
+                        add("Ritmo medido: ${metrics.wpm} wpm (referência: ${metrics.targetWpm} wpm)")
+                        add("Cobertura medida do texto alvo: ${metrics.coveragePercent}%")
+                    } else {
+                        add("Ritmo e cobertura: amostra insuficiente para avaliação confiável.")
+                    }
+                    add(
+                        "Palavras de enchimento detectadas na transcrição: ${metrics.fillerTotal}" +
+                            if (metrics.fillerCounts.isNotEmpty()) {
+                                " (" + metrics.fillerCounts.entries.joinToString(", ") {
+                                    "${it.key}: ${it.value}"
+                                } + ")"
+                            } else ""
+                    )
+                    if (metrics.hasEnoughSpeech && metrics.missingTerms.isNotEmpty()) {
+                        add("Termos não detectados na transcrição: ${metrics.missingTerms.joinToString(", ")}")
+                    }
+                    if (result.targetMinutes > 0) {
+                        add("Meta de duração: ${result.targetMinutes} min")
+                    } else {
+                        add("Meta de duração: não informada")
+                    }
+                }
+                details.forEach { detail ->
                     Text(
-                        "Termos que faltaram: " +
-                            metrics.missingTerms.joinToString(" · "),
+                        detail,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
+                        modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-            } else {
-                // Não inventar ritmo/cobertura quando o STT perdeu fala.
-                Text(
-                    "Pouca fala capturada (${metrics.spokenWords} palavras) — " +
-                        "ritmo e cobertura não são confiáveis.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.tertiary,
-                )
             }
             result.warning?.takeIf { it.isNotBlank() }?.let {
                 Text(
@@ -798,13 +828,15 @@ private fun AnalysisResultSheet(
                 )
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            FeedbackBlock("O que foi bem", feedback.good)
+            FeedbackBlock("O que você fez bem", feedback.good)
             FeedbackBlock(
-                "O que ajustar",
-                feedback.adjust.ifEmpty { listOf("Nada a ajustar — mantenha o padrão.") },
+                "O que pode melhorar",
+                feedback.improveWhat.ifEmpty {
+                    listOf("Nada importante para mudar agora. Continue praticando do mesmo jeito.")
+                },
             )
-            FeedbackBlock("Padrão observado", listOf(feedback.pattern))
-            FeedbackBlock("Exercício", listOf(feedback.exercise))
+            FeedbackBlock("Como melhorar", feedback.howToImprove)
+            FeedbackBlock("O que praticar no próximo ensaio", listOf(feedback.nextPractice))
             Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth(),

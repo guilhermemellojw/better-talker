@@ -27,6 +27,8 @@ sealed interface AnalysisState {
         val warning: String? = null,
         /** P40-C.5: identidade efetiva do motor da sessão concluída. */
         val usedLocalEngine: Boolean = false,
+        /** Meta de duração usada para o feedback (0 = sem meta). */
+        val targetMinutes: Int = 0,
     ) : AnalysisState
 }
 

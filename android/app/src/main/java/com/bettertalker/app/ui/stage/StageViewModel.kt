@@ -768,6 +768,7 @@ class StageViewModel(
             feedback = feedback,
             warning = combinedWarning,
             usedLocalEngine = analysisUsedLocalEngine,
+            targetMinutes = _totalMinutes.value,
         )
         // A transcrição não sobrevive ao cálculo: só métricas/feedback ficam.
         sessionStt.clearTranscript()
