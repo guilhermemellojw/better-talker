@@ -189,4 +189,97 @@ class SpeechCoachTest {
         assertFalse(lines.any { it.contains("Ritmo: bom") })
         assertFalse(lines.any { it.contains("Conteúdo: você cobriu") })
     }
+
+    @Test
+    fun ritmoNaoInfereFluenciaOuCompreensaoDoPublico() {
+        val fast = buildCoachFeedback(metrics(wpm = 160), targetMinutes = 1)
+        val slow = buildCoachFeedback(metrics(wpm = 100), targetMinutes = 1)
+        val ok = buildCoachFeedback(metrics(wpm = 130), targetMinutes = 1)
+        val allText = (fast.good + fast.improveWhat + fast.howToImprove + listOf(fast.nextPractice) +
+            slow.good + slow.improveWhat + slow.howToImprove + listOf(slow.nextPractice) +
+            ok.good + ok.improveWhat + ok.howToImprove + listOf(ok.nextPractice))
+            .joinToString(" ")
+        assertFalse(allText.contains("dá para entender"))
+        assertFalse(allText.contains("Quem ouve pode perder"))
+        assertFalse(allText.contains("ajudar a ser entendido"))
+        assertFalse(allText.contains("fluente", ignoreCase = true))
+
+        val summary = buildFriendlyMetricLines(metrics(wpm = 160)).joinToString(" ")
+        assertFalse(summary.contains("dá para entender"))
+    }
+
+    @Test
+    fun palavrasDeEnchimentoSaoApresentadasComoDetectadasNaTranscricao() {
+        val semMuletas = buildCoachFeedback(metrics(fillers = emptyMap()), targetMinutes = 1)
+        assertTrue(semMuletas.good.any { it.contains("transcrição não detectou", ignoreCase = true) })
+        assertFalse(semMuletas.good.any { it.contains("Você não usou palavras de enchimento") })
+
+        val comMuletas = buildCoachFeedback(metrics(fillers = mapOf("né" to 3)), targetMinutes = 1)
+        assertTrue(comMuletas.improveWhat.any { it.contains("transcrição detectou", ignoreCase = true) })
+        assertFalse(comMuletas.improveWhat.any { it.contains("Você repetiu") })
+
+        val summarySem = buildFriendlyMetricLines(metrics(fillers = emptyMap())).joinToString(" ")
+        assertTrue(summarySem.contains("detectadas na transcrição"))
+        assertFalse(summarySem.contains("nenhuma percebida"))
+
+        val summaryCom = buildFriendlyMetricLines(metrics(fillers = mapOf("né" to 2))).joinToString(" ")
+        assertTrue(summaryCom.contains("detectadas na transcrição"))
+    }
+
+    @Test
+    fun resumoAmigavelNaoPenalizaEnsaioParcial() {
+        val partialMetrics = metrics(
+            speechSec = 45,
+            spokenWords = 80,
+            wpm = 120,
+            coverage = 5,
+            missing = listOf("vida", "eterna"),
+        )
+        val lines = buildFriendlyMetricLines(partialMetrics, targetMinutes = 32)
+        val text = lines.joinToString(" ")
+        assertTrue(text.contains("ensaio parcial", ignoreCase = true))
+        assertFalse(text.contains("faltou cobrir parte importante"))
+        assertFalse(text.contains("Pontos que não apareceram"))
+        assertFalse(text.contains("você cobriu parte do que planejou"))
+    }
+
+    @Test
+    fun ausenciaDeMetaDeDuracaoNaoGeraPenalidadeDeTempo() {
+        val semMetaCurto = buildCoachFeedback(
+            metrics(speechSec = 30, spokenWords = 80, wpm = 120, coverage = 90),
+            targetMinutes = 0,
+        )
+        assertFalse(semMetaCurto.improveWhat.any { it.contains("mais curto") || it.contains("passou do tempo") })
+        assertFalse(semMetaCurto.nextPractice.contains("Continue do ponto"))
+
+        val semMetaLongo = buildCoachFeedback(
+            metrics(speechSec = 600, spokenWords = 900, wpm = 120, coverage = 90),
+            targetMinutes = 0,
+        )
+        assertFalse(semMetaLongo.improveWhat.any { it.contains("passou do tempo") })
+        assertFalse(semMetaLongo.howToImprove.any { it.contains("corte repetições") })
+    }
+
+    @Test
+    fun criteriosDeCoberturaDuracaoEParcialPreservados() {
+        val lowCoverage = buildCoachFeedback(
+            metrics(coverage = 50, missing = listOf("caminho")),
+            targetMinutes = 1,
+        )
+        assertTrue(lowCoverage.improveWhat.any { it.contains("caminho") })
+        assertTrue(lowCoverage.howToImprove.isNotEmpty())
+
+        val tooLong = buildCoachFeedback(metrics(speechSec = 340), targetMinutes = 5)
+        assertTrue(tooLong.improveWhat.any { it.contains("passou do tempo planejado") })
+
+        val tooShort = buildCoachFeedback(metrics(speechSec = 240), targetMinutes = 5)
+        assertTrue(tooShort.improveWhat.any { it.contains("mais curto que o tempo planejado") })
+
+        val partial = buildCoachFeedback(
+            metrics(speechSec = 45, spokenWords = 80, wpm = 120, coverage = 5, missing = listOf("vida")),
+            targetMinutes = 32,
+        )
+        assertTrue(partial.good.any { it.contains("parcial", ignoreCase = true) })
+        assertTrue(partial.nextPractice.contains("Continue do ponto"))
+    }
 }

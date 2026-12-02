@@ -30,9 +30,9 @@ private fun sectionRef(sectionTitles: List<String>): String {
 }
 
 private fun paceLabel(wpm: Int, targetWpm: Int): String = when {
-    wpm > targetWpm + 20 -> "um pouco rápido"
-    wpm < targetWpm - 20 -> "um pouco devagar"
-    else -> "num ritmo bom"
+    wpm > targetWpm + 20 -> "mais rápido que a referência"
+    wpm < targetWpm - 20 -> "mais devagar que a referência"
+    else -> "próximo da referência"
 }
 
 private fun coverageLabel(percent: Int): String = when {
@@ -58,14 +58,17 @@ fun buildCoachFeedback(
     // Amostra curta/STT que perdeu fala: não julgar ritmo nem cobertura.
     val reliable = hasSpeech && metrics.hasEnoughSpeech
     val ref = sectionRef(sectionTitles)
+    val hasTarget = targetMinutes > 0
     val targetSec = targetMinutes * 60
-    val partial = reliable && metrics.speechDurationSec < (targetSec * 0.75).toInt()
+    val partial = reliable && hasTarget &&
+        metrics.speechDurationSec < (targetSec * 0.75).toInt()
     val tooFast = reliable && metrics.wpm > target + 20
     val tooSlow = reliable && metrics.wpm < target - 20
     val lowCoverage = reliable && !partial && metrics.coveragePercent < 60
     val manyFillers = reliable && metrics.fillerTotal >= 3
-    val tooLong = reliable && metrics.speechDurationSec > targetSec + 30
-    val tooShort = reliable && !partial && metrics.speechDurationSec < targetSec - 30
+    val tooLong = reliable && hasTarget && metrics.speechDurationSec > targetSec + 30
+    val tooShort = reliable && hasTarget && !partial &&
+        metrics.speechDurationSec < targetSec - 30
     val topFiller = metrics.fillerCounts.maxByOrNull { it.value }
 
     if (!reliable) {
@@ -98,16 +101,16 @@ fun buildCoachFeedback(
         add("Você conseguiu praticar por ${formatCoachDuration(metrics.speechDurationSec)}.")
         when {
             tooFast -> add("Você manteve o assunto andando, sem travar.")
-            tooSlow -> add("Você falou com calma, o que pode ajudar a ser entendido.")
-            else -> add("Seu ritmo ficou ${paceLabel(metrics.wpm, target)} para esse tipo de fala.")
+            tooSlow -> add("Você falou com calma, em um ritmo mais pausado.")
+            else -> add("Seu ritmo ficou próximo da referência para esse tipo de fala.")
         }
         if (metrics.coveragePercent >= 80) {
             add(coverageLabel(metrics.coveragePercent))
         }
         if (metrics.fillerTotal == 0) {
-            add("Você não usou palavras de enchimento como “né”, “tipo” ou “então”.")
+            add("A transcrição não detectou palavras de enchimento comuns como “né”, “tipo” ou “então”.")
         } else if (!manyFillers) {
-            add("Você usou poucas palavras de enchimento na fala.")
+            add("A transcrição detectou poucas palavras de enchimento.")
         }
         if (partial) {
             add("Você fez um ensaio parcial, focado em um trecho.")
@@ -119,10 +122,10 @@ fun buildCoachFeedback(
 
     val improveWhat = buildList {
         if (tooFast) {
-            add("Você falou ${paceLabel(metrics.wpm, target)}. Quem ouve pode perder alguma parte.")
+            add("Seu ritmo ficou mais rápido que a referência para esse tipo de fala.")
         }
         if (tooSlow) {
-            add("Você falou ${paceLabel(metrics.wpm, target)}. Em alguns trechos, a mensagem pode demorar a avançar.")
+            add("Seu ritmo ficou mais devagar que a referência para esse tipo de fala.")
         }
         if (lowCoverage) {
             val missing = metrics.missingTerms.take(3).joinToString(", ")
@@ -133,7 +136,7 @@ fun buildCoachFeedback(
         }
         if (manyFillers && topFiller != null) {
             add(
-                "Você repetiu “${topFiller.key}” ${topFiller.value} " +
+                "A transcrição detectou “${topFiller.key}” ${topFiller.value} " +
                     (if (topFiller.value == 1) "vez" else "vezes") + "."
             )
         }
@@ -205,8 +208,12 @@ fun buildCoachFeedback(
 /**
  * Resumo amigável das métricas para pessoas com pouca familiaridade técnica.
  * Não inventa ritmo/cobertura quando a amostra é insuficiente ou pouco confiável.
+ * Não penaliza ensaio parcial pela cobertura do texto completo.
  */
-fun buildFriendlyMetricLines(metrics: SpeechMetrics): List<String> = buildList {
+fun buildFriendlyMetricLines(
+    metrics: SpeechMetrics,
+    targetMinutes: Int = 0,
+): List<String> = buildList {
     add(
         "Tempo falando: ${formatCoachDuration(metrics.speechDurationSec)}" +
             " · Tempo total do ensaio: ${formatCoachDuration(metrics.sessionDurationSec)}"
@@ -222,29 +229,37 @@ fun buildFriendlyMetricLines(metrics: SpeechMetrics): List<String> = buildList {
         return@buildList
     }
 
-    val pace = when {
-        metrics.wpm > metrics.targetWpm + 20 -> "um pouco rápido"
-        metrics.wpm < metrics.targetWpm - 20 -> "um pouco devagar"
-        else -> "bom"
-    }
-    add("Ritmo: $pace — dá para entender sem precisar olhar números técnicos.")
+    val hasTarget = targetMinutes > 0
+    val targetSec = targetMinutes * 60
+    val partial = hasTarget &&
+        metrics.speechDurationSec < (targetSec * 0.75).toInt()
 
-    val coverage = when {
-        metrics.coveragePercent >= 80 -> "você cobriu boa parte do que planejou"
-        metrics.coveragePercent >= 60 -> "você cobriu parte do que planejou"
-        else -> "faltou cobrir parte importante do que planejou"
+    val pace = when {
+        metrics.wpm > metrics.targetWpm + 20 -> "mais rápido que a referência"
+        metrics.wpm < metrics.targetWpm - 20 -> "mais devagar que a referência"
+        else -> "próximo da referência"
     }
-    add("Conteúdo: $coverage.")
+    add("Ritmo: $pace para esse tipo de fala.")
+
+    if (partial) {
+        add("Conteúdo: ensaio parcial — a cobertura do texto completo não foi avaliada.")
+    } else {
+        val coverage = when {
+            metrics.coveragePercent >= 80 -> "você cobriu boa parte do que planejou"
+            metrics.coveragePercent >= 60 -> "você cobriu parte do que planejou"
+            else -> "faltou cobrir parte importante do que planejou"
+        }
+        add("Conteúdo: $coverage.")
+        if (metrics.missingTerms.isNotEmpty()) {
+            add("Pontos que não apareceram na transcrição: ${metrics.missingTerms.joinToString(", ")}.")
+        }
+    }
 
     if (metrics.fillerTotal > 0) {
         val detail = metrics.fillerCounts.entries.joinToString(", ") { "${it.key} (${it.value}x)" }
-        add("Palavras de enchimento: ${metrics.fillerTotal} — $detail.")
+        add("Palavras de enchimento detectadas na transcrição: ${metrics.fillerTotal} — $detail.")
     } else {
-        add("Palavras de enchimento: nenhuma percebida.")
-    }
-
-    if (metrics.missingTerms.isNotEmpty()) {
-        add("Pontos que não apareceram: ${metrics.missingTerms.joinToString(", ")}.")
+        add("Palavras de enchimento detectadas na transcrição: nenhuma.")
     }
 }
 

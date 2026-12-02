@@ -736,6 +736,7 @@ private fun AnalysisResultSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val metrics = result.metrics
     val feedback = result.feedback
+    var showTechnicalDetails by remember { mutableStateOf(false) }
     ModalBottomSheet(onDismissRequest = onBack, sheetState = sheetState) {
         Column(
             Modifier
@@ -755,7 +756,7 @@ private fun AnalysisResultSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),
             )
-            buildFriendlyMetricLines(metrics).forEachIndexed { index, line ->
+            buildFriendlyMetricLines(metrics, result.targetMinutes).forEachIndexed { index, line ->
                 Text(
                     line,
                     style = MaterialTheme.typography.bodyMedium,
@@ -766,6 +767,48 @@ private fun AnalysisResultSheet(
                     },
                     modifier = Modifier.padding(top = if (index == 0) 8.dp else 2.dp),
                 )
+            }
+            TextButton(
+                onClick = { showTechnicalDetails = !showTechnicalDetails },
+                modifier = Modifier.padding(top = 2.dp),
+            ) {
+                Text(
+                    if (showTechnicalDetails) "Ocultar detalhes técnicos"
+                    else "Ver detalhes técnicos",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+            if (showTechnicalDetails) {
+                val details = buildList {
+                    add("Palavras captadas: ${metrics.spokenWords}")
+                    add("Duração da fala: ${metrics.speechDurationSec}s · Sessão: ${metrics.sessionDurationSec}s")
+                    add("Ritmo medido: ${metrics.wpm} wpm (referência: ${metrics.targetWpm} wpm)")
+                    add("Cobertura medida do texto alvo: ${metrics.coveragePercent}%")
+                    add(
+                        "Palavras de enchimento detectadas na transcrição: ${metrics.fillerTotal}" +
+                            if (metrics.fillerCounts.isNotEmpty()) {
+                                " (" + metrics.fillerCounts.entries.joinToString(", ") {
+                                    "${it.key}: ${it.value}"
+                                } + ")"
+                            } else ""
+                    )
+                    if (metrics.missingTerms.isNotEmpty()) {
+                        add("Termos não detectados na transcrição: ${metrics.missingTerms.joinToString(", ")}")
+                    }
+                    if (result.targetMinutes > 0) {
+                        add("Meta de duração: ${result.targetMinutes} min")
+                    } else {
+                        add("Meta de duração: não informada")
+                    }
+                }
+                details.forEach { detail ->
+                    Text(
+                        detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                }
             }
             result.warning?.takeIf { it.isNotBlank() }?.let {
                 Text(
