@@ -148,9 +148,14 @@ class SessionSpeechRecognizer internal constructor(
             speechCandidateAtClockMs = 0L
             speechConfirmationEnabledAtMs = 0L
         } else if (!was) {
-            // P40-C.14/C.15: liberação efetiva - descarta áudio capturado antes da liberação.
+            // P40-C.14/C.15/C.16: liberação efetiva - descarta áudio/transcrição pré-liberação.
             speechCandidateAtClockMs = 0L
             speechConfirmationEnabledAtMs = clock()
+            if (!_speechStarted.value) {
+                accumulator.clear()
+                _transcript.value = ""
+                _partial.value = ""
+            }
             activeEngine?.markCaptureReleased()
         }
     }
@@ -355,6 +360,7 @@ class SessionSpeechRecognizer internal constructor(
         val gen = ++localCaptureGeneration
         activeEngine = engine
         _localEngineActive.value = true
+        var segmentResultSeen = false
         engine.start(
             onReady = {
                 if (gen != localCaptureGeneration) return@start
@@ -373,19 +379,21 @@ class SessionSpeechRecognizer internal constructor(
             },
             onPartial = { text ->
                 if (gen != localCaptureGeneration) return@start
+                if (!speechConfirmationEnabled) return@start
                 _partial.value = text
-                // Fallback para engines sem onSegmentResult.
-                if (hasSpeechRecognitionEvidence(text) && !_speechStarted.value && speechCandidateAtClockMs > 0L) {
+                // Fallback para engines sem onSegmentResult (P40-C.16: não preempta segmento vinculado).
+                if (!segmentResultSeen && hasSpeechRecognitionEvidence(text) && !_speechStarted.value && speechCandidateAtClockMs > 0L) {
                     confirmSpeechFromSegmentCandidate(speechCandidateAtClockMs)
                 }
             },
             onFinal = { text ->
                 if (gen != localCaptureGeneration) return@start
+                if (!speechConfirmationEnabled) return@start
                 if (text.isNotBlank()) {
                     accumulator.addFinal(text)
                     _transcript.value = accumulator.transcript()
                 }
-                if (hasSpeechRecognitionEvidence(text) && !_speechStarted.value && speechCandidateAtClockMs > 0L) {
+                if (!segmentResultSeen && hasSpeechRecognitionEvidence(text) && !_speechStarted.value && speechCandidateAtClockMs > 0L) {
                     confirmSpeechFromSegmentCandidate(speechCandidateAtClockMs)
                 }
             },
@@ -400,6 +408,7 @@ class SessionSpeechRecognizer internal constructor(
             },
             onSegmentResult = { text, candidateAtMs, _isFinal ->
                 if (gen != localCaptureGeneration) return@start
+                segmentResultSeen = true
                 if (hasSpeechRecognitionEvidence(text)) {
                     if (candidateAtMs > 0L) confirmSpeechFromSegmentCandidate(candidateAtMs)
                     else if (speechCandidateAtClockMs > 0L) confirmSpeechFromCandidate()

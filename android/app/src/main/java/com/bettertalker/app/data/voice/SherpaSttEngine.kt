@@ -150,7 +150,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                                 }
                             }
                         }
-                        for (seg in segments) enqueueDecode(seg, gen, epoch, segCandidate)
+                        segments.forEachIndexed { i, seg -> enqueueDecode(seg, gen, epoch, if (i == 0) segCandidate else 0L) }
                         for (p in toPost) main.post { if (gen == generation.get()) p() }
                     }
                 }
@@ -217,9 +217,10 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                 // onPartial = acumulado (só para indicador).
                 main.post {
                     if (gen == generation.get() && relEpoch == releaseEpoch.get()) {
+                        // P40-C.16: confirmação segmentada antes do fallback textual.
+                        onSegmentResultCb(text, candidateAtMs, true)
                         onFinalCb(text)
                         onPartialCb(full)
-                        onSegmentResultCb(text, candidateAtMs, true)
                     }
                 }
                 Log.i(tag, "Segment decoded: ${text.length} chars candidateAtMs=$candidateAtMs")
@@ -299,7 +300,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                                     }
                                 }
                             }
-                            for (seg in segments) enqueueDecode(seg, gen, epoch, segCandidate)
+                            segments.forEachIndexed { i, seg -> enqueueDecode(seg, gen, epoch, if (i == 0) segCandidate else 0L) }
                             for (p in toPost) main.post { if (gen == generation.get()) p() }
                         }
                     }
@@ -344,7 +345,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
                             }
                         }
                     }
-                    for (seg in segments) enqueueDecode(seg, gen, epoch, segCandidate)
+                    segments.forEachIndexed { i, seg -> enqueueDecode(seg, gen, epoch, if (i == 0) segCandidate else 0L) }
                     for (p in toPost) main.post { if (gen == generation.get()) p() }
                 }
             }
