@@ -131,6 +131,7 @@ class SessionSpeechRecognizer internal constructor(
     /** Candidato (onBeginningOfSpeech no sistema) aguardando confirmação por texto. */
     @Volatile private var speechCandidateAtClockMs: Long = 0L
     @Volatile private var speechConfirmationEnabled: Boolean = true
+    @Volatile private var speechConfirmationEnabledAtMs: Long = 0L
     @Volatile private var speechConfirmationLatencyMs: Long = -1L
     fun speechDetectedAtClockMs(): Long = speechDetectedAtClockMs
     fun speechConfirmationLatencyMs(): Long = speechConfirmationLatencyMs
@@ -145,9 +146,11 @@ class SessionSpeechRecognizer internal constructor(
         if (!enabled) {
             // Limpa apenas candidato; fala já confirmada é preservada.
             speechCandidateAtClockMs = 0L
+            speechConfirmationEnabledAtMs = 0L
         } else if (!was) {
-            // P40-C.14: liberação efetiva - descarta áudio capturado antes da liberação.
+            // P40-C.14/C.15: liberação efetiva - descarta áudio capturado antes da liberação.
             speechCandidateAtClockMs = 0L
+            speechConfirmationEnabledAtMs = clock()
             activeEngine?.markCaptureReleased()
         }
     }
@@ -162,19 +165,29 @@ class SessionSpeechRecognizer internal constructor(
     }
 
     private fun confirmSpeechFromCandidate() {
-        if (!speechConfirmationEnabled) {
-            speechCandidateAtClockMs = 0L
-            return
-        }
+        confirmSpeechFromSegmentCandidate(speechCandidateAtClockMs)
+    }
+
+    // P40-C.15: confirmação vinculada ao segmento acústico correspondente.
+    private fun confirmSpeechFromSegmentCandidate(segmentCandidateAtMs: Long) {
+        if (!speechConfirmationEnabled) return
         if (_speechStarted.value) return
-        val candidate = speechCandidateAtClockMs
         val now = clock()
-        val at = if (candidate > 0L && now - candidate in 0L..SPEECH_CANDIDATE_MAX_AGE_MS) candidate else now
+        val enabledAt = speechConfirmationEnabledAtMs
+        val rawCandidate = segmentCandidateAtMs
+        val candidate = when {
+            rawCandidate > 0L -> rawCandidate
+            enabledAt > 0L -> now // sem candidato: confirma no tempo atual (pós-liberação)
+            else -> now
+        }
+        // Rejeita candidato anterior à liberação ou fora da janela.
+        if (enabledAt > 0L && candidate < enabledAt) return
+        if (now - candidate !in 0L..SPEECH_CANDIDATE_MAX_AGE_MS) return
         speechCandidateAtClockMs = 0L
-        speechDetectedAtClockMs = at
-        speechConfirmationLatencyMs = if (candidate > 0L) (now - candidate).coerceAtLeast(0L) else 0L
+        speechDetectedAtClockMs = candidate
+        speechConfirmationLatencyMs = if (rawCandidate > 0L) (now - rawCandidate).coerceAtLeast(0L) else 0L
         _speechStarted.value = true
-        android.util.Log.i("SessionSTT", "SpeechConfirmed source=candidate atMs=$at candidate=$candidate latencyMs=$speechConfirmationLatencyMs")
+        android.util.Log.i("SessionSTT", "SpeechConfirmed source=segment atMs=$candidate rawCandidate=$rawCandidate latencyMs=$speechConfirmationLatencyMs")
     }
 
     // P40-C.14: evidência de reconhecimento - evita fragmento espúrio de 1 char, preserva palavras curtas legítimas.
@@ -229,6 +242,7 @@ class SessionSpeechRecognizer internal constructor(
         _speechStarted.value = false
         speechDetectedAtClockMs = 0L
         speechCandidateAtClockMs = 0L
+        speechConfirmationEnabledAtMs = 0L
         speechConfirmationLatencyMs = -1L
         // Preparing até onReadyForSpeech: o início da fala não deve ser
         // consumido enquanto o serviço ainda está abrindo o microfone.
@@ -360,8 +374,9 @@ class SessionSpeechRecognizer internal constructor(
             onPartial = { text ->
                 if (gen != localCaptureGeneration) return@start
                 _partial.value = text
-                if (hasSpeechRecognitionEvidence(text)) {
-                    if (speechCandidateAtClockMs > 0L) confirmSpeechFromCandidate() else confirmSpeechDetected(clock())
+                // Fallback para engines sem onSegmentResult.
+                if (hasSpeechRecognitionEvidence(text) && !_speechStarted.value && speechCandidateAtClockMs > 0L) {
+                    confirmSpeechFromSegmentCandidate(speechCandidateAtClockMs)
                 }
             },
             onFinal = { text ->
@@ -369,9 +384,9 @@ class SessionSpeechRecognizer internal constructor(
                 if (text.isNotBlank()) {
                     accumulator.addFinal(text)
                     _transcript.value = accumulator.transcript()
-                    if (hasSpeechRecognitionEvidence(text)) {
-                        if (speechCandidateAtClockMs > 0L) confirmSpeechFromCandidate() else confirmSpeechDetected(clock())
-                    }
+                }
+                if (hasSpeechRecognitionEvidence(text) && !_speechStarted.value && speechCandidateAtClockMs > 0L) {
+                    confirmSpeechFromSegmentCandidate(speechCandidateAtClockMs)
                 }
             },
             onError = { msg ->
@@ -382,6 +397,13 @@ class SessionSpeechRecognizer internal constructor(
                 if (gen != localCaptureGeneration) return@start
                 // P40-C.14: fim de intervalo acústico sem confirmação -> candidato não pode vazar.
                 if (!_speechStarted.value) speechCandidateAtClockMs = 0L
+            },
+            onSegmentResult = { text, candidateAtMs, _isFinal ->
+                if (gen != localCaptureGeneration) return@start
+                if (hasSpeechRecognitionEvidence(text)) {
+                    if (candidateAtMs > 0L) confirmSpeechFromSegmentCandidate(candidateAtMs)
+                    else if (speechCandidateAtClockMs > 0L) confirmSpeechFromCandidate()
+                }
             },
         )
     }
@@ -438,6 +460,7 @@ class SessionSpeechRecognizer internal constructor(
         _speechStarted.value = false
         speechDetectedAtClockMs = 0L
         speechCandidateAtClockMs = 0L
+        speechConfirmationEnabledAtMs = 0L
         speechConfirmationLatencyMs = -1L
         _state.value = SessionSpeechState.Idle
     }
@@ -503,7 +526,7 @@ class SessionSpeechRecognizer internal constructor(
                 if (text.isNotBlank()) {
                     accumulator.addFinal(text)
                     _transcript.value = accumulator.transcript()
-                    confirmSpeechFromCandidate()
+                    if (hasSpeechRecognitionEvidence(text)) confirmSpeechFromCandidate()
                     retryCount = 0
                 }
                 _partial.value = ""
@@ -709,7 +732,7 @@ class SessionSpeechRecognizer internal constructor(
         if (text.isNotBlank()) {
             accumulator.addFinal(text)
             _transcript.value = accumulator.transcript()
-            confirmSpeechFromCandidate()
+            if (hasSpeechRecognitionEvidence(text)) confirmSpeechFromCandidate()
         }
         _partial.value = ""
         if (stopRequested) finalizeStopped() else if (active && !paused) scheduleRestart()

@@ -26,7 +26,7 @@ class P40C14SpeechConfirmationTest {
         var errorCb: ((String) -> Unit)? = null
         var segmentBoundaryCb: (() -> Unit)? = null
         var stopDone: (() -> Unit)? = null
-        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit, onSegmentBoundary: () -> Unit) {
+        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit, onSegmentBoundary: () -> Unit, onSegmentResult: (String, Long, Boolean) -> Unit) {
             starts++; readyCb = onReady; speechStartCb = onSpeechStart; partialCb = onPartial; finalCb = onFinal; errorCb = onError; segmentBoundaryCb = onSegmentBoundary; onReady()
         }
         override fun pause() {}

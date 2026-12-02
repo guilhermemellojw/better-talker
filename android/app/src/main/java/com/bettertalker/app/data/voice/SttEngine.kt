@@ -31,6 +31,7 @@ interface SttEngine {
         onFinal: (String) -> Unit = {},
         onError: (String) -> Unit = {},
         onSegmentBoundary: () -> Unit = {},
+        onSegmentResult: (text: String, candidateAtMs: Long, isFinal: Boolean) -> Unit = { _, _, _ -> },
     )
 
     /** Pausa a captura (preserva transcrição). */

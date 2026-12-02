@@ -74,6 +74,7 @@ class SystemSttEngine(
         onFinal: (String) -> Unit,
         onError: (String) -> Unit,
         onSegmentBoundary: () -> Unit,
+        onSegmentResult: (String, Long, Boolean) -> Unit,
     ) {
         readyCb = onReady
         finalCb = onFinal

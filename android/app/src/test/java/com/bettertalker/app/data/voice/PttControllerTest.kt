@@ -28,6 +28,7 @@ class PttControllerTest {
             onFinal: (String) -> Unit,
             onError: (String) -> Unit,
             onSegmentBoundary: () -> Unit,
+            onSegmentResult: (String, Long, Boolean) -> Unit,
         ) {
             starts++
             ready = onReady
