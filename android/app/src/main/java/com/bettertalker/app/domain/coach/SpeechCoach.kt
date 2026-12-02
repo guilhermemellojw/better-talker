@@ -102,7 +102,7 @@ fun buildCoachFeedback(
     val good = buildList {
         add("Você conseguiu praticar por ${formatCoachDuration(metrics.speechDurationSec)}.")
         when {
-            tooFast -> add("Você se manteve falando durante todo o ensaio.")
+            tooFast -> add("O ritmo medido ficou mais rápido que a referência para esse tipo de fala.")
             tooSlow -> add("Você falou com calma, em um ritmo mais pausado.")
             else -> add("Seu ritmo ficou próximo da referência para esse tipo de fala.")
         }
