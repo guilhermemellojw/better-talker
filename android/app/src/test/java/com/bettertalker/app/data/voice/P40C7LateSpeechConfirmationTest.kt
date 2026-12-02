@@ -25,7 +25,7 @@ class P40C7LateSpeechConfirmationTest {
         var finalCb: ((String) -> Unit)? = null
         var errorCb: ((String) -> Unit)? = null
         var stopDone: (() -> Unit)? = null
-        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit) {
+        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit, onSegmentBoundary: () -> Unit) {
             starts++; readyCb = onReady; speechStartCb = onSpeechStart; partialCb = onPartial; finalCb = onFinal; errorCb = onError; onReady()
         }
         override fun pause() {}
@@ -83,9 +83,9 @@ class P40C7LateSpeechConfirmationTest {
         r.stopSession()
         assertTrue(r.state.value is SessionSpeechState.Processing)
         now = 10_000L
-        e.speechStartCb?.invoke(3_000L) // confirmação tardia, timestamp de detecção preservado
+        e.speechStartCb?.invoke(3_000L) // candidato tardio, timestamp de detecção preservado
+        e.finalCb?.invoke("fala") // confirmação por evidência de reconhecimento
         timer.beginSpeech(r.speechDetectedAtClockMs())
-        e.finalCb?.invoke("fala")
         e.stopDone?.invoke()
         assertEquals(SessionSpeechState.Idle, r.state.value)
         assertEquals(5L, timer.speechSeconds())

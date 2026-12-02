@@ -24,7 +24,7 @@ class P40C5SpeechTimingTest {
         var finalCb: ((String) -> Unit)? = null
         var errorCb: ((String) -> Unit)? = null
         var stopDone: (() -> Unit)? = null
-        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit) {
+        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit, onSegmentBoundary: () -> Unit) {
             starts++; readyCb = onReady; speechStartCb = onSpeechStart; partialCb = onPartial; finalCb = onFinal; errorCb = onError; onReady()
         }
         override fun pause() {}
@@ -75,14 +75,14 @@ class P40C5SpeechTimingTest {
         r.startSession()
         val e = engines[0]
         now = 2_000L
-        e.speechStartCb?.invoke(now) // VAD detectou fala
-        assertTrue(r.speechStarted.value)
-        assertEquals(2_000L, r.speechDetectedAtClockMs())
-        assertEquals("", r.transcript.value) // sem transcrição ainda
+        e.speechStartCb?.invoke(now) // VAD detectou fala (candidato, P40-C.14)
+        assertFalse("VAD sozinho não confirma sem evidência de reconhecimento", r.speechStarted.value)
+        assertEquals("", r.transcript.value)
         now = 22_000L
-        e.finalCb?.invoke("olá mundo") // transcrição atrasou 20s
+        e.finalCb?.invoke("olá mundo") // transcrição atrasou 20s confirma e retrodata
+        assertTrue(r.speechStarted.value)
         assertEquals("olá mundo", r.transcript.value)
-        assertEquals(2_000L, r.speechDetectedAtClockMs()) // início não mudou para 22s
+        assertEquals(2_000L, r.speechDetectedAtClockMs()) // início retrodatado ao candidato VAD
     }
 
     @Test
@@ -93,9 +93,10 @@ class P40C5SpeechTimingTest {
         r.startSession()
         val e = engines[0]
         now = 3_000L
-        e.speechStartCb?.invoke(now)
+        e.speechStartCb?.invoke(now) // candidato
+        assertFalse(r.speechStarted.value)
         now = 28_000L
-        e.finalCb?.invoke("segmento atrasado")
+        e.finalCb?.invoke("segmento atrasado") // confirma com evidência de reconhecimento
         assertEquals(3_000L, r.speechDetectedAtClockMs())
         assertTrue(r.speechStarted.value)
     }
@@ -107,11 +108,13 @@ class P40C5SpeechTimingTest {
         val r = rec(engines = engines, clockMs = { now })
         r.startSession()
         val e = engines[0]
-        // fala contínua: VAD detecta cedo, segmentos chegam depois
+        // fala contínua: VAD detecta cedo, confirmação vem com texto reconhecido
         now = 1_000L
         e.speechStartCb?.invoke(now)
+        assertFalse(r.speechStarted.value)
         now = 10_000L
         e.finalCb?.invoke("primeira parte")
+        assertTrue(r.speechStarted.value)
         now = 20_000L
         e.finalCb?.invoke("segunda parte")
         assertEquals(1_000L, r.speechDetectedAtClockMs())
@@ -147,6 +150,9 @@ class P40C5SpeechTimingTest {
         val e = engines[0]
         now = 2_000L
         e.speechStartCb?.invoke(now)
+        now = 3_000L
+        e.partialCb?.invoke("ola") // confirma por evidência de reconhecimento
+        assertTrue(r.speechStarted.value)
         assertEquals(2_000L, r.speechDetectedAtClockMs())
         r.pauseSession()
         assertEquals(2_000L, r.speechDetectedAtClockMs())
@@ -174,6 +180,8 @@ class P40C5SpeechTimingTest {
         assertEquals("", r.transcript.value)
         now = 11_000L
         eB.speechStartCb?.invoke(now)
+        now = 12_000L
+        eB.partialCb?.invoke("fala nova")
         assertTrue(r.speechStarted.value)
         assertEquals(11_000L, r.speechDetectedAtClockMs())
     }

@@ -29,7 +29,7 @@ class P40C6TimingPrecisionTest {
         var finalCb: ((String) -> Unit)? = null
         var errorCb: ((String) -> Unit)? = null
         var stopDone: (() -> Unit)? = null
-        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit) {
+        override fun start(onReady: () -> Unit, onSpeechStart: (Long) -> Unit, onPartial: (String) -> Unit, onFinal: (String) -> Unit, onError: (String) -> Unit, onSegmentBoundary: () -> Unit) {
             starts++; readyCb = onReady; speechStartCb = onSpeechStart; partialCb = onPartial; finalCb = onFinal; errorCb = onError; onReady()
         }
         override fun pause() {}
@@ -90,18 +90,19 @@ class P40C6TimingPrecisionTest {
 
     @Test
     fun sherpaNaoDisparaSpeechStartComRuidoCurto() {
-        // Simula contrato do engine: só dispara quando sustained ou segmento.
+        // P40-C.14: onset VAD é candidato; confirmação exige evidência de reconhecimento.
         var now = 1_000L
         val engines = mutableListOf<FakeEngine>()
         val r = localRec(engines = engines, clockMs = { now })
         r.startSession()
         val e = engines[0]
-        // nenhum onSpeechStart do engine
         now = 5_000L
         assertFalse(r.speechStarted.value)
-        // fala sustentada chega como onSpeechStart explícito
         now = 6_000L
-        e.speechStartCb?.invoke(now)
+        e.speechStartCb?.invoke(now) // candidato VAD
+        assertFalse("VAD sem texto não confirma fala", r.speechStarted.value)
+        now = 7_000L
+        e.partialCb?.invoke("fala real")
         assertTrue(r.speechStarted.value)
         assertEquals(6_000L, r.speechDetectedAtClockMs())
     }
@@ -167,6 +168,9 @@ class P40C6TimingPrecisionTest {
         val e = engines[0]
         now = 2_000L
         e.speechStartCb?.invoke(now)
+        now = 3_000L
+        e.partialCb?.invoke("fala")
+        assertTrue(r.speechStarted.value)
         assertEquals(2_000L, r.speechDetectedAtClockMs())
         r.pauseSession()
         now = 20_000L
@@ -187,6 +191,7 @@ class P40C6TimingPrecisionTest {
         val e = engines[0]
         now = 1_000L
         e.speechStartCb?.invoke(now)
+        assertFalse(r.speechStarted.value)
         now = 25_000L
         e.finalCb?.invoke("fim tardio")
         assertEquals(1_000L, r.speechDetectedAtClockMs())

@@ -504,6 +504,7 @@ class StageViewModel(
         _analysisElapsed.value = 0
         analysisUsedLocalEngine = false
         _analysisState.value = AnalysisState.Preparing
+        sessionStt.setSpeechConfirmationEnabled(false)
         sessionStt.startSession()
         analysisUsedLocalEngine = sessionStt.localEngineActive.value
         startPrepareFallback()
@@ -527,6 +528,7 @@ class StageViewModel(
         _micWarning.value = null
         sessionTimer.resume()
         _analysisState.value = AnalysisState.Preparing
+        sessionStt.setSpeechConfirmationEnabled(false)
         sessionStt.resumeSession()
         analysisUsedLocalEngine = analysisUsedLocalEngine || sessionStt.localEngineActive.value
         startPrepareFallback()
@@ -557,6 +559,7 @@ class StageViewModel(
             beginPrepareCountdown(warning = null)
         } else {
             val releaseAt = System.nanoTime() / 1_000_000L
+            sessionStt.setSpeechConfirmationEnabled(true)
             sessionTimer.beginListeningAfterPrepare(releaseAt)
             _analysisState.value = AnalysisState.Listening
             startAnalysisTicker()
@@ -607,6 +610,7 @@ class StageViewModel(
         val wasGate = _readingGate.value
         _readingGate.value = false
         if (_analysisState.value is AnalysisState.Preparing) {
+            sessionStt.setSpeechConfirmationEnabled(true)
             sessionTimer.beginListeningAfterPrepare(releaseAt)
             _analysisState.value = AnalysisState.Listening
             startAnalysisTicker()
@@ -721,8 +725,25 @@ class StageViewModel(
             if (detectedAt != null) sessionTimer.beginSpeech(detectedAt)
             else sessionTimer.beginSpeech()
         }
-        val speechSec = sessionTimer.speechSeconds().toInt()
+        var speechSec = sessionTimer.speechSeconds().toInt()
         val sessionSec = sessionTimer.sessionSeconds().toInt()
+        val hasRecognitionEvidence = transcript.any { it.isLetterOrDigit() }
+        val confirmationLatencyMs = sessionStt.speechConfirmationLatencyMs()
+        val evidenceWarning = when {
+            !hasRecognitionEvidence -> {
+                // P40-C.14: sem evidência de reconhecimento, não apresentar métricas de fala confiáveis.
+                speechSec = 0
+                "Sem evidência suficiente de reconhecimento; métricas de fala não foram calculadas."
+            }
+            confirmationLatencyMs > 15_000L -> {
+                speechSec = 0
+                "Duração da fala indisponível: confirmação de reconhecimento tardia demais para métrica confiável."
+            }
+            confirmationLatencyMs > 8_000L -> {
+                "Duração da fala pode ser aproximada (confirmação de reconhecimento tardia)."
+            }
+            else -> null
+        }
         val target = speechText.ifBlank { _content.value }
         val metrics = computeSpeechMetrics(
             transcript = transcript,
@@ -736,7 +757,7 @@ class StageViewModel(
             sectionTitles = sectionTitles,
         )
         val startWarning = _micWarning.value?.takeIf { it.isNotBlank() }
-        val combinedWarning = listOfNotNull(warning, startWarning)
+        val combinedWarning = listOfNotNull(warning, startWarning, evidenceWarning)
             .filter { it.isNotBlank() }
             .distinct()
             .joinToString(" ")

@@ -30,6 +30,7 @@ interface SttEngine {
         onPartial: (String) -> Unit = {},
         onFinal: (String) -> Unit = {},
         onError: (String) -> Unit = {},
+        onSegmentBoundary: () -> Unit = {},
     )
 
     /** Pausa a captura (preserva transcrição). */
@@ -49,4 +50,7 @@ interface SttEngine {
 
     /** Verifica se o motor está disponível. */
     fun isAvailable(): Boolean
+
+    /** P40-C.14: descarta áudio/segmentos capturados antes da liberação efetiva da análise. */
+    fun markCaptureReleased() {}
 }
