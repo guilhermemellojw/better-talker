@@ -438,6 +438,9 @@ class SignedOperationStore(p14a.LedgerOperationStore):
         self._envelope = envelope
         self._envelope_mapping = envelope.canonical_material() if hasattr(envelope, "canonical_material") else dict(envelope)
         self._signature = signature
+        self.store_dir = os.path.abspath(store_dir)
+        # P12.29/B1: diretório canônico para âncoras duráveis de F4.
+        self._f4_anchor_dir = self.cache_dir or os.path.dirname(str(self.db.db_path)) or self.store_dir
         self._digest = cas.authorization_digest(envelope)
         self._lease_id: Optional[str] = None
 

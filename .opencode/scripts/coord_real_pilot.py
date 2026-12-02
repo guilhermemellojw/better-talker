@@ -1173,13 +1173,35 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
         prev_service = getattr(store, "_p127_last_service_epoch", None)
         prev_checked = getattr(store, "_p127_last_revocation_checked_at", None)
         db = getattr(store, "db", None)
+        _rp_real_capable = bool(getattr(store, "_p127_real_capable", False))
+        _rp_syn = bool(getattr(store, "_p127_synthetic_transport", False))
+        _rp_euid_sim = bool(getattr(store, "_p127_allow_euid_owned_sim", False))
+        _operational_profile = bool(_rp_real_capable or (_rp_syn and not _rp_euid_sim))
+        # B2: em perfil operacional, mecanismo durável é obrigatório (sem fallback volátil-only).
+        if _operational_profile and (db is None or not hasattr(db, "advance_revocation_observation")):
+            raise RealPilotBlocked("mecanismo durável de observação de revogação indisponível em perfil operacional; fail-closed")
         anchor_path = None
+        anchor_dir = None
         try:
-            sd = getattr(store, "store_dir", None)
-            if isinstance(sd, str) and sd:
-                anchor_path = os.path.join(sd, f"revobs_anchor_{digest[:16]}.json")
+            for cand in (
+                getattr(store, "_f4_anchor_dir", None),
+                getattr(store, "store_dir", None),
+                getattr(store, "cache_dir", None),
+            ):
+                if isinstance(cand, str) and cand:
+                    anchor_dir = cand
+                    break
+            if anchor_dir is None:
+                dbp = getattr(db, "db_path", None) or getattr(db, "path", None)
+                if dbp is not None:
+                    anchor_dir = os.path.dirname(str(dbp))
+            if isinstance(anchor_dir, str) and anchor_dir:
+                anchor_path = os.path.join(os.path.abspath(anchor_dir), f"revobs_anchor_{digest[:16]}.json")
         except Exception:
             anchor_path = None
+        # B1: em perfil operacional, âncora deve ser resolvível e persistível.
+        if _operational_profile and anchor_path is None:
+            raise RealPilotBlocked("caminho de âncora de revogação não resolvível em perfil operacional; fail-closed")
         # Ler âncora secundária (fail-closed em corrupção; rollback detectado se acima do db).
         anchor_obs = None
         if anchor_path and os.path.exists(anchor_path):
@@ -1192,8 +1214,33 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
                 raise
             except Exception as exc:
                 raise RealPilotBlocked(f"âncora de observação de revogação ilegível: {exc}") from exc
+        elif anchor_path and not os.path.exists(anchor_path):
+            # B1: distinguir inicialização legítima de desaparecimento de estado comprometido.
+            # Se o ledger já tem revobs para este digest, a âncora ausente é inesperada (rollback/delete/crash parcial) => fail-closed.
+            try:
+                if db is not None and hasattr(db, "get_meta"):
+                    existing = db.get_meta(f"revobs:{digest}")
+                    if isinstance(existing, str) and existing.strip():
+                        raise RealPilotBlocked("âncora secundária de revogação ausente com estado comprometido no ledger; fail-closed")
+            except RealPilotBlocked:
+                raise
+            except Exception as exc:
+                raise RealPilotBlocked(f"não foi possível verificar âncora/ledger de revogação: {exc}") from exc
         if isinstance(anchor_obs, dict):
+            ad = anchor_obs.get("authorization_digest")
+            if isinstance(ad, str) and ad and ad != digest:
+                raise RealPilotBlocked("âncora de revogação vinculada a digest divergente; fail-closed")
+            om = anchor_obs.get("mission_id"); oo = anchor_obs.get("operation_id")
+            if isinstance(om, str) and om and om != getattr(mission, "mission_id", om):
+                raise RealPilotBlocked("âncora de revogação vinculada a missão divergente; fail-closed")
+            if isinstance(oo, str) and oo and oo != getattr(mission, "operation_id", oo):
+                raise RealPilotBlocked("âncora de revogação vinculada a operação divergente; fail-closed")
             aa = anchor_obs.get("anchor_epoch"); asv = anchor_obs.get("service_epoch"); ac = anchor_obs.get("checked_at")
+            for _k, _v in (("anchor_epoch", aa), ("service_epoch", asv)):
+                if _v is not None and (not isinstance(_v, int) or isinstance(_v, bool) or _v < 0):
+                    raise RealPilotBlocked(f"âncora de revogação com {_k} inválido; fail-closed")
+            if ac is not None and not isinstance(ac, str):
+                raise RealPilotBlocked("âncora de revogação com checked_at inválido; fail-closed")
             if isinstance(aa, int) and (not isinstance(prev_anchor, int) or aa > prev_anchor):
                 prev_anchor = aa
             if isinstance(asv, int) and (not isinstance(prev_service, int) or asv > prev_service):
@@ -1216,9 +1263,36 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
         if db is not None and hasattr(db, "advance_revocation_observation"):
             try:
                 _res = store.read_reservation() if hasattr(store, "read_reservation") else None
-            except Exception:
+            except Exception as exc:
+                if _operational_profile:
+                    raise RealPilotBlocked(f"não foi possível ler reserva para vínculo F6: {exc}") from exc
                 _res = None
             mk = list(getattr(mission, "target", mission).key()) if hasattr(getattr(mission, "target", mission), "key") else None
+            _mid = getattr(mission, "mission_id", None)
+            _oid = getattr(mission, "operation_id", None)
+            # F6: vínculo obrigatório da tentativa.
+            # Pré-reserva: digest, mission_id, operation_id, target_key obrigatórios.
+            # Pós-reserva/lease: reservation_id e lease_id também obrigatórios e vinculados.
+            if _operational_profile:
+                if not isinstance(digest, str) or not digest:
+                    raise RealPilotBlocked("digest de autorização ausente para vínculo F6; fail-closed")
+                if not isinstance(_mid, str) or not _mid:
+                    raise RealPilotBlocked("mission_id ausente para vínculo F6; fail-closed")
+                if not isinstance(_oid, str) or not _oid:
+                    raise RealPilotBlocked("operation_id ausente para vínculo F6; fail-closed")
+                if not isinstance(mk, list) or not mk:
+                    raise RealPilotBlocked("target_key ausente para vínculo F6; fail-closed")
+                if _res is not None:
+                    _rid = getattr(_res, "reservation_id", None) if not isinstance(_res, dict) else _res.get("reservation_id")
+                    _lid = getattr(_res, "lease_id", None) if not isinstance(_res, dict) else _res.get("lease_id")
+                    _has_res_ids = (isinstance(_rid, str) and _rid) or (isinstance(_lid, str) and _lid)
+                    _has_res_fields = isinstance(_res, dict) and ("reservation_id" in _res or "lease_id" in _res)
+                    # F6: após emissão de reserva/lease, identificadores obrigatórios.
+                    if _has_res_ids or _has_res_fields:
+                        if not isinstance(_rid, str) or not _rid:
+                            raise RealPilotBlocked("reservation_id ausente após emissão de reserva; fail-closed")
+                        if not isinstance(_lid, str) or not _lid:
+                            raise RealPilotBlocked("lease_id ausente após emissão de reserva; fail-closed")
             # Passar piso da âncora para avanço atômico: nunca regredir abaixo da âncora.
             adv_anchor = max(int(res["anchor_epoch"]), int(prev_anchor)) if isinstance(prev_anchor, int) else int(res["anchor_epoch"])
             adv_service = max(int(res["service_epoch"]), int(prev_service)) if isinstance(prev_service, int) else int(res["service_epoch"])
@@ -1230,14 +1304,16 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
                 except Exception:
                     pass
             try:
+                _rid = getattr(_res, "reservation_id", None) if not isinstance(_res, dict) else (_res.get("reservation_id") if isinstance(_res, dict) else None)
+                _lid = getattr(_res, "lease_id", None) if not isinstance(_res, dict) else (_res.get("lease_id") if isinstance(_res, dict) else None)
                 payload = db.advance_revocation_observation(
                     f"revobs:{digest}",
                     authorization_digest=digest,
-                    mission_id=getattr(mission, "mission_id", None),
-                    operation_id=getattr(mission, "operation_id", None),
+                    mission_id=_mid,
+                    operation_id=_oid,
                     target_key=mk,
-                    reservation_id=getattr(_res, "reservation_id", None),
-                    lease_id=getattr(_res, "lease_id", None),
+                    reservation_id=_rid,
+                    lease_id=_lid,
                     anchor_epoch=adv_anchor,
                     service_epoch=adv_service,
                     checked_at=adv_checked,

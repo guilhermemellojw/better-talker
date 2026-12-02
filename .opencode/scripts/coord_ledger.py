@@ -594,6 +594,20 @@ class Ledger:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(timezone.utc)
+        # F6: vínculos obrigatórios mínimos.
+        if not isinstance(authorization_digest, str) or not authorization_digest:
+            raise LedgerStateError("authorization_digest obrigatório para observação de revogação")
+        if not isinstance(mission_id, str) or not mission_id:
+            raise LedgerStateError("mission_id obrigatório para observação de revogação")
+        if not isinstance(operation_id, str) or not operation_id:
+            raise LedgerStateError("operation_id obrigatório para observação de revogação")
+        if not isinstance(target_key, (list, tuple)) or not list(target_key):
+            raise LedgerStateError("target_key obrigatório para observação de revogação")
+        target_key = list(target_key)
+        if reservation_id is not None and (not isinstance(reservation_id, str) or not reservation_id):
+            raise LedgerStateError("reservation_id inválido para observação de revogação")
+        if lease_id is not None and (not isinstance(lease_id, str) or not lease_id):
+            raise LedgerStateError("lease_id inválido para observação de revogação")
         with self._write() as conn:
             row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
             prev = None
@@ -609,17 +623,27 @@ class Ledger:
                     raise LedgerStorageError(f"observação de revogação inválida: {key}")
             if isinstance(prev, dict):
                 om = prev.get("mission_id"); oo = prev.get("operation_id")
-                if isinstance(om, str) and om and isinstance(mission_id, str) and om != mission_id:
+                if isinstance(om, str) and om and om != mission_id:
                     raise LedgerStateError("observação de revogação vinculada a missão divergente")
-                if isinstance(oo, str) and oo and isinstance(operation_id, str) and oo != operation_id:
+                if isinstance(oo, str) and oo and oo != operation_id:
                     raise LedgerStateError("observação de revogação vinculada a operação divergente")
                 ot = prev.get("target_key")
-                if isinstance(ot, list) and target_key is not None and list(ot) != list(target_key):
+                if isinstance(ot, list) and ot and ot != target_key:
                     raise LedgerStateError("observação de revogação vinculada a destinatário divergente")
+                od = prev.get("authorization_digest")
+                if isinstance(od, str) and od and od != authorization_digest:
+                    raise LedgerStateError("observação de revogação vinculada a digest divergente")
                 orid = prev.get("reservation_id"); olid = prev.get("lease_id")
-                if isinstance(orid, str) and orid and isinstance(reservation_id, str) and orid != reservation_id:
+                # F6: não permitir perda/substituição silenciosa.
+                if isinstance(orid, str) and orid:
+                    if reservation_id != orid:
+                        raise LedgerStateError("observação de revogação vinculada a reserva divergente/ausente")
+                if isinstance(olid, str) and olid:
+                    if lease_id != olid:
+                        raise LedgerStateError("observação de revogação vinculada a lease divergente/ausente")
+                if reservation_id is not None and isinstance(orid, str) and orid and reservation_id != orid:
                     raise LedgerStateError("observação de revogação vinculada a reserva divergente")
-                if isinstance(olid, str) and olid and isinstance(lease_id, str) and olid != lease_id:
+                if lease_id is not None and isinstance(olid, str) and olid and lease_id != olid:
                     raise LedgerStateError("observação de revogação vinculada a lease divergente")
                 pa = prev.get("anchor_epoch"); ps = prev.get("service_epoch"); pc = prev.get("checked_at")
                 if isinstance(pa, int) and anchor_epoch < pa:
