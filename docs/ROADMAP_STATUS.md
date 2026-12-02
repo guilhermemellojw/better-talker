@@ -4,7 +4,7 @@
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
-- Checks da `main` consultada: **Pendente**
+- Checks da `main` consultada: **Verde (com ignorados)**
 - PRs encontrados na janela de consulta: **113** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-02.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
@@ -25,7 +25,7 @@
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
 | [#116 — test(mentor): P2.3 canonical benchmark + block metrics (stacked on #109) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/116) | Mentor | `cc59da765e3f` | Verde (com ignorados) |
-| [#115 — feat(stage): TRAINING-UX/P1 feedback acionável para leigos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/115) | Referências e UX | `fc01e44b626b` | Pendente |
+| [#115 — feat(stage): TRAINING-UX/P1 feedback acionável para leigos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/115) | Referências e UX | `65742477f441` | Pendente |
 | [#114 — VOICE-FIRST/P1: comandos globais de voz (rotas + restrições) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/114) | Outros | `b71f1bea0f13` | Verde |
 | [#113 — feat(mentor): P2 selective decision memory + prompt block metrics (Draft)](https://github.com/guilhermemellojw/better-talker/pull/113) | Mentor | `d61921639a67` | Verde |
 | [#112 — VOICE-FIRST/P2: conversational voice turn in walkie PTT (Draft)](https://github.com/guilhermemellojw/better-talker/pull/112) | Outros | `3e9e058b0b85` | Verde |
