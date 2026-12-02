@@ -98,7 +98,6 @@ class GlobalIntentRouterTest {
 
     @Test
     fun treinarComPontoEDiscurso_abreNota() {
-        // Fluxo Alexa: “Quero treinar o Ponto 1 do discurso sobre esperança.”
         val r = GlobalIntentRouter.route(
             "Quero treinar o Ponto 1 do discurso sobre esperança",
             notes,
@@ -171,26 +170,29 @@ class GlobalIntentRouterTest {
 
     @Test
     fun comandosVozP11_restricoes() {
-        // negação não abre biblioteca
         val negLib = GlobalIntentRouter.route("não abra a biblioteca", notes)
         assertTrue(negLib !is GlobalRoute.OpenLibrary)
-        // pergunta não deve forçar OpenLibrary de navegação
         val perg = GlobalIntentRouter.route("você tem a biblioteca?", notes)
         assertTrue(perg !is GlobalRoute.OpenLibrary)
-        // título contendo "biblioteca": tentar abrir nota com esse nome não vira OpenLibrary
         val comBiblioteca = listOf(GlobalNote("n5", "Biblioteca de ideias")) + notes
         val openNoteLib = GlobalIntentRouter.route("abrir o esboço Biblioteca de ideias", comBiblioteca)
         assertTrue(openNoteLib is GlobalRoute.OpenNote || openNoteLib is GlobalRoute.AskWhichNote)
-        // negação meus esboços
         val negMeus = GlobalIntentRouter.route("não abra meus esboços", notes)
         assertTrue(negMeus !is GlobalRoute.OpenMyOutlines)
-        // revisão não deve abrir meus esboços
         val revise = GlobalIntentRouter.route("Revise meus esboços", notes)
         assertTrue(revise !is GlobalRoute.OpenMyOutlines)
-        // negações de leitura/repetição não devem acionar comandos
         val negRep = GlobalIntentRouter.route("não repita", notes)
         assertTrue(negRep !is GlobalRoute.RepeatLast)
         val negLeia = GlobalIntentRouter.route("não leia o texto", notes)
         assertTrue(negLeia !is GlobalRoute.ReadLast)
+    }
+
+    @Test
+    fun comandosVozP3_leitura() {
+        assertEquals(GlobalRoute.ReadLast, GlobalIntentRouter.route("ler a última resposta", notes))
+        assertEquals(GlobalRoute.ReadLast, GlobalIntentRouter.route("Leia o texto", notes))
+        assertEquals(GlobalRoute.ReadSpeech, GlobalIntentRouter.route("ler o discurso", notes))
+        assertEquals(GlobalRoute.ReadSpeech, GlobalIntentRouter.route("ler texto do discurso", notes))
+        assertEquals(GlobalRoute.ReadTopic, GlobalIntentRouter.route("ler o tópico selecionado", notes))
     }
 }

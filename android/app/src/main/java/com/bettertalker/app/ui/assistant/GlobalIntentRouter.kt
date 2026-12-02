@@ -46,6 +46,10 @@ sealed interface GlobalRoute {
     data object ReadLast : GlobalRoute
     /** Voz-first P1: repetir a última leitura/última resposta lida. */
     data object RepeatLast : GlobalRoute
+    /** P3: ler o discurso (nota vinculada). */
+    data object ReadSpeech : GlobalRoute
+    /** P3: ler o tópico selecionado (se não houver, VM pede escolha). */
+    data object ReadTopic : GlobalRoute
     data class Chat(val text: String) : GlobalRoute
     data class Confirm(val pending: GlobalPending) : GlobalRoute
     data object Cancel : GlobalRoute
@@ -106,6 +110,10 @@ object GlobalIntentRouter {
         "apresentar", "iniciar apresentacao", "ir para o palco", "abrir o palco",
         "abrir palco", "quero apresentar",
     )
+    private val OPEN_HINTS = listOf(
+        "abrir", "abre", "abra", "mostrar", "mostra", "ir para o esboco",
+        "abrir o esboco", "abrir a nota", "quero o esboco",
+    )
     private val READ_LAST_HINTS = listOf(
         "ler o texto", "leia o texto", "ler texto", "leia texto",
         "ler isso", "leia isso",
@@ -115,9 +123,15 @@ object GlobalIntentRouter {
     private val REPEAT_HINTS = listOf(
         "repita", "repete", "pode repetir", "repetir", "repete por favor",
     )
-    private val OPEN_HINTS = listOf(
-        "abrir", "abre", "abra", "mostrar", "mostra", "ir para o esboco",
-        "abrir o esboco", "abrir a nota", "quero o esboco",
+    private val READ_SPEECH_HINTS = listOf(
+        "ler o discurso", "leia o discurso", "ler meu discurso",
+        "ler o texto do discurso", "leia o texto do discurso",
+        "ler texto do discurso", "leia texto do discurso",
+        "ler discurso",
+    )
+    private val READ_TOPIC_HINTS = listOf(
+        "ler o topico", "leia o topico", "ler o topico selecionado",
+        "leia o topico selecionado", "ler topico selecionado",
     )
 
     fun route(
@@ -145,7 +159,12 @@ object GlobalIntentRouter {
         val isNegation = norm.startsWith("nao") || " nao " in " $norm "
         if (!isNegation) {
             if (REPEAT_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.RepeatLast
+            if (READ_SPEECH_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadSpeech
+            if (READ_TOPIC_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadTopic
             if (READ_LAST_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.ReadLast
+        }
+
+        if (!isNegation) {
             // Biblioteca: só navegação explícita.
             if (norm.contains("biblioteca") && !norm.contains("esboc") && !norm.contains("nota")) {
                 if (norm == "biblioteca" ||
@@ -172,8 +191,6 @@ object GlobalIntentRouter {
 
         if (wantsTrain || wantsPresent) {
             val action = if (wantsTrain) GlobalNoteAction.TRAIN else GlobalNoteAction.PRESENT
-            // "treinar o Ponto 1 do discurso sobre esperança" é pedido para
-            // abrir/fixar a nota; o treino em si começa depois, no walkie.
             val bindOnly = wantsTrain &&
                 (norm.contains("ponto ") || norm.contains("discurso"))
             val effective = if (bindOnly) GlobalNoteAction.OPEN else action
