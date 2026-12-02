@@ -31,7 +31,7 @@
 | [#112 — VOICE-FIRST/P2: conversational voice turn in walkie PTT (Draft)](https://github.com/guilhermemellojw/better-talker/pull/112) | Outros | `3e9e058b0b85` | Verde |
 | [#111 — docs(coord): planejar continuidade mensal, qualidade e Free First adaptativo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/111) | Documentação | `dcc5a718d799` | Verde (com ignorados) |
 | [#110 — COORD-REAL/P12.2: candidato integrado real supervisionado mínimo (draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/110) | Outros | `7d45d08c712c` | Verde (com ignorados) |
-| [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `02d4f639636e` | Pendente |
+| [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `e9d0dd02efb9` | Pendente |
 | [#108 — DEBUG-FIRST/P38-B — consolidated debug candidate (Draft)](https://github.com/guilhermemellojw/better-talker/pull/108) | Outros | `b7a4240adc33` | Verde (com ignorados) |
 | [#107 — DEBUG-FIRST/P36-A — rótulos do Palco completos em landscape (Draft)](https://github.com/guilhermemellojw/better-talker/pull/107) | Outros | `a86d94d9c599` | Verde |
 | [#106 — DEBUG-FIRST/P36-C — mensagem coerente quando provider indisponível (P35-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/106) | Outros | `c1e2243bf872` | Verde (com ignorados) |
