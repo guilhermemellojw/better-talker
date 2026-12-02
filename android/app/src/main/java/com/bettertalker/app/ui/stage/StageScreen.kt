@@ -63,7 +63,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import com.bettertalker.app.domain.coach.formatCoachDuration
+import com.bettertalker.app.domain.coach.buildFriendlyMetricLines
 import com.bettertalker.app.ui.components.NoteImageStrip
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -750,43 +750,21 @@ private fun AnalysisResultSheet(
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                "Fala: ${formatCoachDuration(metrics.speechDurationSec)} · " +
-                    "Sessão: ${formatCoachDuration(metrics.sessionDurationSec)}",
+                "Veja como foi seu ensaio e o que praticar na próxima vez.",
                 style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(top = 6.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
             )
-            if (metrics.hasEnoughSpeech) {
+            buildFriendlyMetricLines(metrics).forEachIndexed { index, line ->
                 Text(
-                    "${metrics.spokenWords} palavras · ${metrics.wpm} wpm " +
-                        "(alvo ${metrics.targetWpm})",
+                    line,
                     style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "Cobertura do texto alvo ${metrics.coveragePercent}% · " +
-                        "Muletas ${metrics.fillerTotal}" +
-                        if (metrics.fillerCounts.isNotEmpty()) {
-                            " (" + metrics.fillerCounts.entries.joinToString(", ") {
-                                "${it.key} ${it.value}"
-                            } + ")"
-                        } else "",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                if (metrics.missingTerms.isNotEmpty()) {
-                    Text(
-                        "Termos que faltaram: " +
-                            metrics.missingTerms.joinToString(" · "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-            } else {
-                // Não inventar ritmo/cobertura quando o STT perdeu fala.
-                Text(
-                    "Pouca fala capturada (${metrics.spokenWords} palavras) — " +
-                        "ritmo e cobertura não são confiáveis.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.tertiary,
+                    color = if (!metrics.hasEnoughSpeech && index > 0) {
+                        MaterialTheme.colorScheme.tertiary
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.padding(top = if (index == 0) 8.dp else 2.dp),
                 )
             }
             result.warning?.takeIf { it.isNotBlank() }?.let {
@@ -798,13 +776,15 @@ private fun AnalysisResultSheet(
                 )
             }
             HorizontalDivider(Modifier.padding(vertical = 12.dp))
-            FeedbackBlock("O que foi bem", feedback.good)
+            FeedbackBlock("O que você fez bem", feedback.good)
             FeedbackBlock(
-                "O que ajustar",
-                feedback.adjust.ifEmpty { listOf("Nada a ajustar — mantenha o padrão.") },
+                "O que pode melhorar",
+                feedback.improveWhat.ifEmpty {
+                    listOf("Nada importante para mudar agora. Continue praticando do mesmo jeito.")
+                },
             )
-            FeedbackBlock("Padrão observado", listOf(feedback.pattern))
-            FeedbackBlock("Exercício", listOf(feedback.exercise))
+            FeedbackBlock("Como melhorar", feedback.howToImprove)
+            FeedbackBlock("O que praticar no próximo ensaio", listOf(feedback.nextPractice))
             Spacer(Modifier.height(12.dp))
             Row(
                 Modifier.fillMaxWidth(),
