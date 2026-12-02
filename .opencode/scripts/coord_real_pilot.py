@@ -1227,20 +1227,33 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
             except Exception as exc:
                 raise RealPilotBlocked(f"não foi possível verificar âncora/ledger de revogação: {exc}") from exc
         if isinstance(anchor_obs, dict):
+            # F1: validação estrita - arquivo existente não é inicialização legítima.
+            if anchor_obs.get("schema") != "BT-COORD-REVOBS-ANCHOR-V1":
+                raise RealPilotBlocked("âncora de revogação com schema inválido; fail-closed")
             ad = anchor_obs.get("authorization_digest")
-            if isinstance(ad, str) and ad and ad != digest:
+            if not isinstance(ad, str) or not ad:
+                raise RealPilotBlocked("âncora de revogação sem authorization_digest; fail-closed")
+            if ad != digest:
                 raise RealPilotBlocked("âncora de revogação vinculada a digest divergente; fail-closed")
             om = anchor_obs.get("mission_id"); oo = anchor_obs.get("operation_id")
-            if isinstance(om, str) and om and om != getattr(mission, "mission_id", om):
+            if not isinstance(om, str) or not om:
+                raise RealPilotBlocked("âncora de revogação sem mission_id; fail-closed")
+            if om != getattr(mission, "mission_id", om):
                 raise RealPilotBlocked("âncora de revogação vinculada a missão divergente; fail-closed")
-            if isinstance(oo, str) and oo and oo != getattr(mission, "operation_id", oo):
+            if not isinstance(oo, str) or not oo:
+                raise RealPilotBlocked("âncora de revogação sem operation_id; fail-closed")
+            if oo != getattr(mission, "operation_id", oo):
                 raise RealPilotBlocked("âncora de revogação vinculada a operação divergente; fail-closed")
             aa = anchor_obs.get("anchor_epoch"); asv = anchor_obs.get("service_epoch"); ac = anchor_obs.get("checked_at")
             for _k, _v in (("anchor_epoch", aa), ("service_epoch", asv)):
-                if _v is not None and (not isinstance(_v, int) or isinstance(_v, bool) or _v < 0):
+                if not isinstance(_v, int) or isinstance(_v, bool) or _v < 0:
                     raise RealPilotBlocked(f"âncora de revogação com {_k} inválido; fail-closed")
-            if ac is not None and not isinstance(ac, str):
-                raise RealPilotBlocked("âncora de revogação com checked_at inválido; fail-closed")
+            if not isinstance(ac, str) or not ac:
+                raise RealPilotBlocked("âncora de revogação com checked_at ausente/inválido; fail-closed")
+            try:
+                _ac_dt = _parse_checked_at(ac)
+            except Exception as exc:
+                raise RealPilotBlocked(f"âncora de revogação com checked_at inválido: {exc}") from exc
             if isinstance(aa, int) and (not isinstance(prev_anchor, int) or aa > prev_anchor):
                 prev_anchor = aa
             if isinstance(asv, int) and (not isinstance(prev_service, int) or asv > prev_service):
@@ -1282,17 +1295,49 @@ def _query_revocation_provider(provider: Any, store: Any, mission: cc.MissionEnv
                     raise RealPilotBlocked("operation_id ausente para vínculo F6; fail-closed")
                 if not isinstance(mk, list) or not mk:
                     raise RealPilotBlocked("target_key ausente para vínculo F6; fail-closed")
+                # F2/F6: confrontar com compromisso autoritativo no ledger (não confiar só em read_reservation).
+                _auth_lease = None
+                _auth_reservation_id = None
+                try:
+                    with db._read() as conn:
+                        row = conn.execute("SELECT lease_id, authorization_digest FROM reservations WHERE mission_id=?", (getattr(mission, "mission_id", ""),)).fetchone()
+                        if row is not None:
+                            _auth_lease = row["lease_id"] if isinstance(row["lease_id"], str) and row["lease_id"] else None
+                except Exception as exc:
+                    if _operational_profile:
+                        raise RealPilotBlocked(f"não foi possível ler reserva autoritativa do ledger: {exc}") from exc
+                if _auth_lease is not None:
+                    _auth_reservation_id = _auth_lease  # ledger não tem reservation_id separado; lease_id é compromisso autoritativo
                 if _res is not None:
                     _rid = getattr(_res, "reservation_id", None) if not isinstance(_res, dict) else _res.get("reservation_id")
                     _lid = getattr(_res, "lease_id", None) if not isinstance(_res, dict) else _res.get("lease_id")
                     _has_res_ids = (isinstance(_rid, str) and _rid) or (isinstance(_lid, str) and _lid)
                     _has_res_fields = isinstance(_res, dict) and ("reservation_id" in _res or "lease_id" in _res)
-                    # F6: após emissão de reserva/lease, identificadores obrigatórios.
-                    if _has_res_ids or _has_res_fields:
+                    # Pós-reserva/lease emitidos no ledger: compromisso autoritativo vence.
+                    if _auth_lease is not None:
+                        _lid_present = isinstance(_res, dict) and ("lease_id" in _res)
+                        _rid_present = isinstance(_res, dict) and ("reservation_id" in _res)
+                        if _lid_present and (not isinstance(_lid, str) or not _lid):
+                            raise RealPilotBlocked("lease_id ausente após emissão de reserva; fail-closed")
+                        if _rid_present and (not isinstance(_rid, str) or not _rid):
+                            raise RealPilotBlocked("reservation_id ausente após emissão de reserva; fail-closed")
+                        if isinstance(_lid, str) and _lid and _lid != _auth_lease:
+                            raise RealPilotBlocked("lease_id divergente do compromisso autoritativo do ledger; fail-closed")
+                        if isinstance(_rid, str) and _rid and _rid != _auth_reservation_id:
+                            raise RealPilotBlocked("reservation_id divergente do compromisso autoritativo do ledger; fail-closed")
+                        # preencher ausentes pelo compromisso autoritativo (não confiar só em read_reservation)
+                        _lid = _auth_lease
+                        _rid = _auth_reservation_id
+                        _res = {"reservation_id": _rid, "lease_id": _lid}
+                    elif _has_res_ids or _has_res_fields:
+                        # pré-reserva/sem compromisso autoritativo: não aceitar ids inventados como autoridade
                         if not isinstance(_rid, str) or not _rid:
                             raise RealPilotBlocked("reservation_id ausente após emissão de reserva; fail-closed")
                         if not isinstance(_lid, str) or not _lid:
                             raise RealPilotBlocked("lease_id ausente após emissão de reserva; fail-closed")
+                elif _auth_lease is not None and _operational_profile:
+                    # ledger tem reserva, mas read_reservation não retornou - não confiar em ausência
+                    _res = {"reservation_id": _auth_reservation_id, "lease_id": _auth_lease}
             # Passar piso da âncora para avanço atômico: nunca regredir abaixo da âncora.
             adv_anchor = max(int(res["anchor_epoch"]), int(prev_anchor)) if isinstance(prev_anchor, int) else int(res["anchor_epoch"])
             adv_service = max(int(res["service_epoch"]), int(prev_service)) if isinstance(prev_service, int) else int(res["service_epoch"])

@@ -622,18 +622,43 @@ class Ledger:
                 if not isinstance(prev, dict):
                     raise LedgerStorageError(f"observação de revogação inválida: {key}")
             if isinstance(prev, dict):
+                # F1: não completar silenciosamente registros persistidos inválidos.
+                if prev.get("schema") != "BT-COORD-REVOBS-V1":
+                    raise LedgerStorageError(f"observação de revogação com schema inválido: {key}")
+                od = prev.get("authorization_digest")
+                if not isinstance(od, str) or not od:
+                    raise LedgerStorageError(f"observação de revogação sem authorization_digest: {key}")
+                if od != authorization_digest:
+                    raise LedgerStateError("observação de revogação vinculada a digest divergente")
                 om = prev.get("mission_id"); oo = prev.get("operation_id")
-                if isinstance(om, str) and om and om != mission_id:
+                if not isinstance(om, str) or not om:
+                    raise LedgerStorageError(f"observação de revogação sem mission_id: {key}")
+                if om != mission_id:
                     raise LedgerStateError("observação de revogação vinculada a missão divergente")
-                if isinstance(oo, str) and oo and oo != operation_id:
+                if not isinstance(oo, str) or not oo:
+                    raise LedgerStorageError(f"observação de revogação sem operation_id: {key}")
+                if oo != operation_id:
                     raise LedgerStateError("observação de revogação vinculada a operação divergente")
                 ot = prev.get("target_key")
-                if isinstance(ot, list) and ot and ot != target_key:
+                if not isinstance(ot, list) or not ot:
+                    raise LedgerStorageError(f"observação de revogação sem target_key: {key}")
+                if ot != target_key:
                     raise LedgerStateError("observação de revogação vinculada a destinatário divergente")
-                od = prev.get("authorization_digest")
-                if isinstance(od, str) and od and od != authorization_digest:
-                    raise LedgerStateError("observação de revogação vinculada a digest divergente")
+                pa = prev.get("anchor_epoch"); ps = prev.get("service_epoch"); pc = prev.get("checked_at")
+                for _k, _v in (("anchor_epoch", pa), ("service_epoch", ps)):
+                    if not isinstance(_v, int) or isinstance(_v, bool) or _v < 0:
+                        raise LedgerStorageError(f"observação de revogação com {_k} inválido: {key}")
+                if not isinstance(pc, str) or not pc:
+                    raise LedgerStorageError(f"observação de revogação com checked_at inválido: {key}")
+                try:
+                    _pc_dt = _parse(pc)
+                except Exception as exc:
+                    raise LedgerStorageError(f"observação de revogação com checked_at inválido: {key}") from exc
                 orid = prev.get("reservation_id"); olid = prev.get("lease_id")
+                if orid is not None and (not isinstance(orid, str) or not orid):
+                    raise LedgerStorageError(f"observação de revogação com reservation_id inválido: {key}")
+                if olid is not None and (not isinstance(olid, str) or not olid):
+                    raise LedgerStorageError(f"observação de revogação com lease_id inválido: {key}")
                 # F6: não permitir perda/substituição silenciosa.
                 if isinstance(orid, str) and orid:
                     if reservation_id != orid:
@@ -641,34 +666,25 @@ class Ledger:
                 if isinstance(olid, str) and olid:
                     if lease_id != olid:
                         raise LedgerStateError("observação de revogação vinculada a lease divergente/ausente")
-                if reservation_id is not None and isinstance(orid, str) and orid and reservation_id != orid:
-                    raise LedgerStateError("observação de revogação vinculada a reserva divergente")
-                if lease_id is not None and isinstance(olid, str) and olid and lease_id != olid:
-                    raise LedgerStateError("observação de revogação vinculada a lease divergente")
-                pa = prev.get("anchor_epoch"); ps = prev.get("service_epoch"); pc = prev.get("checked_at")
                 if isinstance(pa, int) and anchor_epoch < pa:
                     raise LedgerStateError("rollback de anchor_epoch detectado; fail-closed")
                 if isinstance(ps, int) and service_epoch < ps:
                     raise LedgerStateError("rollback de service_epoch detectado; fail-closed")
-                if isinstance(pc, str):
-                    try:
-                        if _parse(checked_at) < _parse(pc):
-                            raise LedgerStateError("replay de checked_at detectado; fail-closed")
-                    except LedgerStateError:
-                        raise
-                    except Exception as exc:
-                        raise LedgerStorageError(f"checked_at inválido na observação: {exc}") from exc
+                try:
+                    if _parse(checked_at) < _pc_dt:
+                        raise LedgerStateError("replay de checked_at detectado; fail-closed")
+                except LedgerStateError:
+                    raise
+                except Exception as exc:
+                    raise LedgerStorageError(f"checked_at inválido na observação: {exc}") from exc
                 # advance only
-                if isinstance(pa, int):
-                    anchor_epoch = max(anchor_epoch, pa)
-                if isinstance(ps, int):
-                    service_epoch = max(service_epoch, ps)
-                if isinstance(pc, str):
-                    try:
-                        if _parse(pc) > _parse(checked_at):
-                            checked_at = pc
-                    except Exception:
-                        pass
+                anchor_epoch = max(anchor_epoch, pa)
+                service_epoch = max(service_epoch, ps)
+                try:
+                    if _pc_dt > _parse(checked_at):
+                        checked_at = pc
+                except Exception:
+                    pass
             payload = {
                 "schema": "BT-COORD-REVOBS-V1",
                 "authorization_digest": authorization_digest,
