@@ -61,10 +61,10 @@ fun buildCoachFeedback(
     val hasTarget = targetMinutes > 0
     val targetSec = targetMinutes * 60
     val partial = reliable && hasTarget &&
-        metrics.speechDurationSec < (targetSec * 0.75).toInt()
+        metrics.speechDurationSec < targetSec / 2
     val tooFast = reliable && metrics.wpm > target + 20
     val tooSlow = reliable && metrics.wpm < target - 20
-    val lowCoverage = reliable && !partial && metrics.coveragePercent < 60
+    val lowCoverage = reliable && !partial && metrics.coveragePercent < 80
     val manyFillers = reliable && metrics.fillerTotal >= 3
     val tooLong = reliable && hasTarget && metrics.speechDurationSec > targetSec + 30
     val tooShort = reliable && hasTarget && !partial &&
@@ -79,6 +79,8 @@ fun buildCoachFeedback(
                 "Só foi possível captar ${metrics.spokenWords} " +
                     (if (metrics.spokenWords == 1) "palavra" else "palavras") +
                     ". É pouco para avaliar ritmo ou conteúdo."
+            metrics.speechDurationSec <= 0 ->
+                "A duração da fala não ficou disponível neste ensaio."
             metrics.speechDurationSec < SpeechMetrics.MIN_RELIABLE_SECONDS ->
                 "A fala captada foi muito curta (${formatCoachDuration(metrics.speechDurationSec)})."
             else ->
@@ -100,7 +102,7 @@ fun buildCoachFeedback(
     val good = buildList {
         add("Você conseguiu praticar por ${formatCoachDuration(metrics.speechDurationSec)}.")
         when {
-            tooFast -> add("Você manteve o assunto andando, sem travar.")
+            tooFast -> add("Você se manteve falando durante todo o ensaio.")
             tooSlow -> add("Você falou com calma, em um ritmo mais pausado.")
             else -> add("Seu ritmo ficou próximo da referência para esse tipo de fala.")
         }
@@ -214,8 +216,13 @@ fun buildFriendlyMetricLines(
     metrics: SpeechMetrics,
     targetMinutes: Int = 0,
 ): List<String> = buildList {
+    val speechDurationLabel = if (metrics.speechDurationSec > 0) {
+        formatCoachDuration(metrics.speechDurationSec)
+    } else {
+        "não disponível"
+    }
     add(
-        "Tempo falando: ${formatCoachDuration(metrics.speechDurationSec)}" +
+        "Tempo falando: $speechDurationLabel" +
             " · Tempo total do ensaio: ${formatCoachDuration(metrics.sessionDurationSec)}"
     )
     if (!metrics.hasEnoughSpeech) {
@@ -232,7 +239,7 @@ fun buildFriendlyMetricLines(
     val hasTarget = targetMinutes > 0
     val targetSec = targetMinutes * 60
     val partial = hasTarget &&
-        metrics.speechDurationSec < (targetSec * 0.75).toInt()
+        metrics.speechDurationSec < targetSec / 2
 
     val pace = when {
         metrics.wpm > metrics.targetWpm + 20 -> "mais rápido que a referência"
@@ -246,11 +253,10 @@ fun buildFriendlyMetricLines(
     } else {
         val coverage = when {
             metrics.coveragePercent >= 80 -> "você cobriu boa parte do que planejou"
-            metrics.coveragePercent >= 60 -> "você cobriu parte do que planejou"
-            else -> "faltou cobrir parte importante do que planejou"
+            else -> "faltou parte do que você planejou"
         }
         add("Conteúdo: $coverage.")
-        if (metrics.missingTerms.isNotEmpty()) {
+        if (metrics.coveragePercent < 80 && metrics.missingTerms.isNotEmpty()) {
             add("Pontos que não apareceram na transcrição: ${metrics.missingTerms.joinToString(", ")}.")
         }
     }

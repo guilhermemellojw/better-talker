@@ -781,9 +781,18 @@ private fun AnalysisResultSheet(
             if (showTechnicalDetails) {
                 val details = buildList {
                     add("Palavras captadas: ${metrics.spokenWords}")
-                    add("Duração da fala: ${metrics.speechDurationSec}s · Sessão: ${metrics.sessionDurationSec}s")
-                    add("Ritmo medido: ${metrics.wpm} wpm (referência: ${metrics.targetWpm} wpm)")
-                    add("Cobertura medida do texto alvo: ${metrics.coveragePercent}%")
+                    val speechSecLabel = if (metrics.speechDurationSec > 0) {
+                        "${metrics.speechDurationSec}s"
+                    } else {
+                        "não disponível"
+                    }
+                    add("Duração da fala: $speechSecLabel · Sessão: ${metrics.sessionDurationSec}s")
+                    if (metrics.hasEnoughSpeech) {
+                        add("Ritmo medido: ${metrics.wpm} wpm (referência: ${metrics.targetWpm} wpm)")
+                        add("Cobertura medida do texto alvo: ${metrics.coveragePercent}%")
+                    } else {
+                        add("Ritmo e cobertura: amostra insuficiente para avaliação confiável.")
+                    }
                     add(
                         "Palavras de enchimento detectadas na transcrição: ${metrics.fillerTotal}" +
                             if (metrics.fillerCounts.isNotEmpty()) {
@@ -792,7 +801,7 @@ private fun AnalysisResultSheet(
                                 } + ")"
                             } else ""
                     )
-                    if (metrics.missingTerms.isNotEmpty()) {
+                    if (metrics.hasEnoughSpeech && metrics.missingTerms.isNotEmpty()) {
                         add("Termos não detectados na transcrição: ${metrics.missingTerms.joinToString(", ")}")
                     }
                     if (result.targetMinutes > 0) {

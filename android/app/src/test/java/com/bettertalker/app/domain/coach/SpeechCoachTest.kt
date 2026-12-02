@@ -282,4 +282,67 @@ class SpeechCoachTest {
         assertTrue(partial.good.any { it.contains("parcial", ignoreCase = true) })
         assertTrue(partial.nextPractice.contains("Continue do ponto"))
     }
+
+    @Test
+    fun ritmoRapidoNaoInfereFluenciaSemTravar() {
+        val f = buildCoachFeedback(metrics(wpm = 160), targetMinutes = 1)
+        val allText = (f.good + f.improveWhat + f.howToImprove + listOf(f.nextPractice))
+            .joinToString(" ")
+        assertFalse(allText.contains("sem travar"))
+        assertFalse(allText.contains("fluente", ignoreCase = true))
+    }
+
+    @Test
+    fun coberturaUsaCriterioOriginalAbaixoDe80() {
+        val at79 = buildCoachFeedback(
+            metrics(coverage = 79, missing = listOf("ponto")),
+            targetMinutes = 1,
+        )
+        assertTrue(at79.improveWhat.any { it.contains("ponto") || it.contains("planejou") })
+
+        val at80 = buildCoachFeedback(
+            metrics(coverage = 80),
+            targetMinutes = 1,
+        )
+        assertFalse(at80.improveWhat.any { it.contains("Faltou mencionar") || it.contains("faltou parte") })
+        assertTrue(at80.good.any { it.contains("boa parte do que tinha planejado") })
+    }
+
+    @Test
+    fun parcialUsaCriterioOriginalAbaixoDaMetade() {
+        // 5 min = 300s; metade = 150s. 149s é parcial, 150s não é.
+        val belowHalf = buildCoachFeedback(
+            metrics(speechSec = 149, spokenWords = 80, wpm = 120, coverage = 5, missing = listOf("vida")),
+            targetMinutes = 5,
+        )
+        assertTrue(belowHalf.good.any { it.contains("parcial", ignoreCase = true) })
+        assertFalse(belowHalf.improveWhat.any { it.contains("mais curto que o tempo planejado") })
+
+        val atHalf = buildCoachFeedback(
+            metrics(speechSec = 150, spokenWords = 80, wpm = 120, coverage = 90),
+            targetMinutes = 5,
+        )
+        assertFalse(atHalf.good.any { it.contains("parcial", ignoreCase = true) })
+    }
+
+    @Test
+    fun resumoAmigavelNaoMostraRitmoOuCoberturaValidosQuandoInsuficiente() {
+        val lines = buildFriendlyMetricLines(metrics(spokenWords = 5, wpm = 30, coverage = 10))
+        val text = lines.joinToString(" | ")
+        assertTrue(text.contains("não dá para avaliar ritmo e conteúdo com segurança"))
+        assertFalse(text.contains("Ritmo:"))
+        assertFalse(text.contains("Conteúdo: você"))
+        assertFalse(text.contains("Conteúdo: faltou"))
+    }
+
+    @Test
+    fun duracaoDeFalaIndisponivelTemCompatibilidade() {
+        val m = metrics(speechSec = 0, sessionSec = 60, spokenWords = 20, wpm = 0, coverage = 50)
+        val lines = buildFriendlyMetricLines(m)
+        assertTrue(lines.any { it.contains("Tempo falando: não disponível") })
+
+        val f = buildCoachFeedback(m, targetMinutes = 1)
+        assertTrue(f.improveWhat.any { it.contains("não ficou disponível") || it.contains("não dá para avaliar") })
+        assertFalse(f.good.any { it.contains("0 s") && it.contains("praticar por") })
+    }
 }
