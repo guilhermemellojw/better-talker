@@ -4,7 +4,7 @@
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
-- Checks da `main` consultada: **Pendente**
+- Checks da `main` consultada: **Verde (com ignorados)**
 - PRs encontrados na janela de consulta: **113** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-02.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
@@ -26,7 +26,7 @@
 | --- | --- | --- | --- |
 | [#116 — test(mentor): P2.3 canonical benchmark + block metrics (stacked on #109) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/116) | Mentor | `cc59da765e3f` | Verde (com ignorados) |
 | [#115 — feat(stage): TRAINING-UX/P1 feedback acionável para leigos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/115) | Referências e UX | `65742477f441` | Pendente |
-| [#114 — VOICE-FIRST/P1: comandos globais de voz (rotas + restrições) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/114) | Outros | `b71f1bea0f13` | Verde |
+| [#114 — VOICE-FIRST/P1: comandos globais de voz (rotas + restrições) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/114) | Outros | `b5c8b3feda7a` | Pendente |
 | [#113 — feat(mentor): P2 selective decision memory + prompt block metrics (Draft)](https://github.com/guilhermemellojw/better-talker/pull/113) | Mentor | `d61921639a67` | Verde |
 | [#112 — VOICE-FIRST/P2: conversational voice turn in walkie PTT (Draft)](https://github.com/guilhermemellojw/better-talker/pull/112) | Outros | `3e9e058b0b85` | Verde |
 | [#111 — docs(coord): planejar continuidade mensal, qualidade e Free First adaptativo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/111) | Documentação | `dcc5a718d799` | Verde (com ignorados) |
@@ -101,7 +101,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 2.8 dias (referência fixa: 2026-12-02).
-- Estados de check dos PRs abertos: Falhou=1, Pendente=2, Verde=12, Verde (com ignorados)=17.
+- Estados de check dos PRs abertos: Falhou=1, Pendente=3, Verde=11, Verde (com ignorados)=17.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
