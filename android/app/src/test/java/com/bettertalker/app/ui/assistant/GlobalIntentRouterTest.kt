@@ -187,5 +187,10 @@ class GlobalIntentRouterTest {
         // revisão não deve abrir meus esboços
         val revise = GlobalIntentRouter.route("Revise meus esboços", notes)
         assertTrue(revise !is GlobalRoute.OpenMyOutlines)
+        // negações de leitura/repetição não devem acionar comandos
+        val negRep = GlobalIntentRouter.route("não repita", notes)
+        assertTrue(negRep !is GlobalRoute.RepeatLast)
+        val negLeia = GlobalIntentRouter.route("não leia o texto", notes)
+        assertTrue(negLeia !is GlobalRoute.ReadLast)
     }
 }

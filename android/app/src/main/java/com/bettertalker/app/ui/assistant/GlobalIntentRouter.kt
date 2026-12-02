@@ -108,8 +108,9 @@ object GlobalIntentRouter {
     )
     private val READ_LAST_HINTS = listOf(
         "ler o texto", "leia o texto", "ler texto", "leia texto",
-        "leia isso", "ler isso", "leia a resposta", "ler resposta",
-        "leia a ultima resposta", "ler a ultima resposta", "leia",
+        "ler isso", "leia isso",
+        "ler a resposta", "leia a resposta",
+        "ler a ultima resposta", "leia a ultima resposta",
     )
     private val REPEAT_HINTS = listOf(
         "repita", "repete", "pode repetir", "repetir", "repete por favor",
@@ -140,11 +141,11 @@ object GlobalIntentRouter {
         if (HELP_HINTS.any { norm.contains(it) }) return GlobalRoute.Help
         if (LIST_HINTS.any { norm.contains(it) }) return GlobalRoute.ListNotes
         if (CONFIG_AI_HINTS.any { norm.contains(it) }) return GlobalRoute.ConfigureAi
-        if (REPEAT_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.RepeatLast
-        if (READ_LAST_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.ReadLast
 
         val isNegation = norm.startsWith("nao") || " nao " in " $norm "
         if (!isNegation) {
+            if (REPEAT_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.RepeatLast
+            if (READ_LAST_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.ReadLast
             // Biblioteca: só navegação explícita.
             if (norm.contains("biblioteca") && !norm.contains("esboc") && !norm.contains("nota")) {
                 if (norm == "biblioteca" ||
