@@ -42,6 +42,10 @@ sealed interface GlobalRoute {
     data class AskNoteForAction(val action: GlobalNoteAction) : GlobalRoute
     data object ConfigureAi : GlobalRoute
     data object Help : GlobalRoute
+    /** Voz-first P1: ler a última resposta do assistente. */
+    data object ReadLast : GlobalRoute
+    /** Voz-first P1: repetir a última leitura/última resposta lida. */
+    data object RepeatLast : GlobalRoute
     data class Chat(val text: String) : GlobalRoute
     data class Confirm(val pending: GlobalPending) : GlobalRoute
     data object Cancel : GlobalRoute
@@ -102,6 +106,14 @@ object GlobalIntentRouter {
         "apresentar", "iniciar apresentacao", "ir para o palco", "abrir o palco",
         "abrir palco", "quero apresentar",
     )
+    private val READ_LAST_HINTS = listOf(
+        "ler o texto", "leia o texto", "ler texto", "leia texto",
+        "leia isso", "ler isso", "leia a resposta", "ler resposta",
+        "leia a ultima resposta", "ler a ultima resposta", "leia",
+    )
+    private val REPEAT_HINTS = listOf(
+        "repita", "repete", "pode repetir", "repetir", "repete por favor",
+    )
     private val OPEN_HINTS = listOf(
         "abrir", "abre", "abra", "mostrar", "mostra", "ir para o esboco",
         "abrir o esboco", "abrir a nota", "quero o esboco",
@@ -128,8 +140,28 @@ object GlobalIntentRouter {
         if (HELP_HINTS.any { norm.contains(it) }) return GlobalRoute.Help
         if (LIST_HINTS.any { norm.contains(it) }) return GlobalRoute.ListNotes
         if (CONFIG_AI_HINTS.any { norm.contains(it) }) return GlobalRoute.ConfigureAi
-        if (LIBRARY_HINTS.any { norm.contains(it) }) return GlobalRoute.OpenLibrary
-        if (MY_OUTLINES_HINTS.any { norm.contains(it) }) return GlobalRoute.OpenMyOutlines
+        if (REPEAT_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.RepeatLast
+        if (READ_LAST_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.ReadLast
+
+        val isNegation = norm.startsWith("nao") || " nao " in " $norm "
+        if (!isNegation) {
+            // Biblioteca: só navegação explícita.
+            if (norm.contains("biblioteca") && !norm.contains("esboc") && !norm.contains("nota")) {
+                if (norm == "biblioteca" ||
+                    norm.contains("abrir") || norm.contains("abre") || norm.contains("abra") ||
+                    norm.contains("ir para") || norm.startsWith("ir ") ||
+                    norm.contains("quero") || norm.contains("mostrar") || norm.contains("mostra")
+                ) {
+                    return GlobalRoute.OpenLibrary
+                }
+            }
+            // Meus esboços: se fala de "meus esboc(os)" como alvo de navegação/lista
+            val hasMeusEsboc = norm.contains("meus esboc") || (norm.contains("esboc") && norm.contains("meus"))
+            if (hasMeusEsboc && !norm.contains("abrir o esboc") && !norm.contains("abrir a nota") && !norm.contains("revis")) {
+                return GlobalRoute.OpenMyOutlines
+            }
+        }
+
         if (PREPARE_HINTS.any { norm.contains(it) }) return GlobalRoute.OpenPrepare
         if (CREATE_HINTS.any { norm.contains(it) }) return GlobalRoute.CreateNote
 

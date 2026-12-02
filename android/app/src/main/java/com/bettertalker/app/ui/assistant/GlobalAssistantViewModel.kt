@@ -110,6 +110,8 @@ class GlobalAssistantViewModel(
     private val _reader = MutableStateFlow<GlobalReaderState?>(null)
     val reader: StateFlow<GlobalReaderState?> = _reader.asStateFlow()
 
+    private var lastSpokenAssistantText: String? = null
+
     val notes: StateFlow<List<GlobalNote>> = db.noteDao().observe(null, "")
         .map { rows ->
             rows.map { note ->
@@ -167,7 +169,9 @@ class GlobalAssistantViewModel(
     }
 
     fun speak(text: String) {
-        voiceRouter.speak(prepareForSpeech(text))
+        val prepared = prepareForSpeech(text)
+        if (prepared.isNotBlank()) lastSpokenAssistantText = prepared
+        voiceRouter.speak(prepared)
     }
 
     fun stopSpeaking() = voiceRouter.stop()
@@ -239,6 +243,24 @@ class GlobalAssistantViewModel(
                 action = GlobalTurnAction.CONFIGURE_AI,
             )
             GlobalRoute.Help -> reply(HELP_REPLY)
+            GlobalRoute.ReadLast -> {
+                val last = _turns.value.lastOrNull { !it.fromMe && it.text.isNotBlank() }?.text
+                if (last.isNullOrBlank()) {
+                    reply("Não há texto para ler agora.")
+                } else {
+                    speak(last)
+                    lastSpokenAssistantText = prepareForSpeech(last)
+                }
+            }
+            GlobalRoute.RepeatLast -> {
+                val text = lastSpokenAssistantText?.takeIf { it.isNotBlank() }
+                    ?: _turns.value.lastOrNull { !it.fromMe && it.text.isNotBlank() }?.text?.let { prepareForSpeech(it) }
+                if (text.isNullOrBlank()) {
+                    reply("Ainda não há nada para repetir.")
+                } else {
+                    voiceRouter.speak(text)
+                }
+            }
             is GlobalRoute.Chat -> chat(route.text)
             is GlobalRoute.Confirm -> execute(route.pending)
             GlobalRoute.Cancel -> reply("Tudo bem.")
@@ -528,9 +550,12 @@ class GlobalAssistantViewModel(
         const val ERROR_REPLY =
             "Não consegui falar com a IA agora. Verifique a conexão e tente novamente."
         const val HELP_REPLY =
-            "Posso listar e abrir esboços, criar um esboço novo, iniciar Treino/Palco " +
-                "e tirar dúvidas de oratória. Fale ou digite, por exemplo: " +
-                "“quais esboços tenho?”, “abrir o esboço Esperança” ou “iniciar treino”."
+            "Posso listar e abrir esboços, criar um esboço novo, iniciar Treino/Palco, " +
+                "abrir a Biblioteca e o Preparo, e tirar dúvidas de oratória. " +
+                "Comandos de voz: “Abra meus esboços”, “Abra a biblioteca”, " +
+                "“Quero preparar meu discurso”, “Quero treinar”, “Leia o texto”, " +
+                "“Repita”. Fale ou digite também: “quais esboços tenho?”, " +
+                "“abrir o esboço Esperança” ou “iniciar treino”."
     }
 
     class Factory(

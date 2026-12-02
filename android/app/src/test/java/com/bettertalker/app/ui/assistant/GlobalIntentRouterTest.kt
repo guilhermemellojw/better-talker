@@ -90,6 +90,13 @@ class GlobalIntentRouterTest {
     }
 
     @Test
+    fun queroTreinar_semNota_pedeQualDestinoReal() {
+        val r = GlobalIntentRouter.route("Quero treinar", notes)
+        assertTrue("destino real deve ser AskNoteForAction(TRAIN), foi: $r", r is GlobalRoute.AskNoteForAction)
+        assertEquals(GlobalNoteAction.TRAIN, (r as GlobalRoute.AskNoteForAction).action)
+    }
+
+    @Test
     fun treinarComPontoEDiscurso_abreNota() {
         // Fluxo Alexa: “Quero treinar o Ponto 1 do discurso sobre esperança.”
         val r = GlobalIntentRouter.route(
@@ -148,5 +155,37 @@ class GlobalIntentRouterTest {
     fun perguntaGeral_vaiParaChat() {
         val r = GlobalIntentRouter.route("O que é uma boa introdução?", notes)
         assertTrue(r is GlobalRoute.Chat)
+    }
+
+    @Test
+    fun comandosVozP1_basicos() {
+        assertEquals(GlobalRoute.OpenMyOutlines, GlobalIntentRouter.route("Abra meus esboços", notes))
+        assertEquals(GlobalRoute.OpenMyOutlines, GlobalIntentRouter.route("Abrir meus esboços", notes))
+        assertEquals(GlobalRoute.OpenLibrary, GlobalIntentRouter.route("Abra a biblioteca", notes))
+        assertEquals(GlobalRoute.OpenPrepare, GlobalIntentRouter.route("Quero preparar meu discurso", notes))
+        assertEquals(GlobalRoute.ReadLast, GlobalIntentRouter.route("Leia o texto", notes))
+        assertEquals(GlobalRoute.ReadLast, GlobalIntentRouter.route("Ler texto", notes))
+        assertEquals(GlobalRoute.RepeatLast, GlobalIntentRouter.route("Repita", notes))
+        assertEquals(GlobalRoute.RepeatLast, GlobalIntentRouter.route("Pode repetir", notes))
+    }
+
+    @Test
+    fun comandosVozP11_restricoes() {
+        // negação não abre biblioteca
+        val negLib = GlobalIntentRouter.route("não abra a biblioteca", notes)
+        assertTrue(negLib !is GlobalRoute.OpenLibrary)
+        // pergunta não deve forçar OpenLibrary de navegação
+        val perg = GlobalIntentRouter.route("você tem a biblioteca?", notes)
+        assertTrue(perg !is GlobalRoute.OpenLibrary)
+        // título contendo "biblioteca": tentar abrir nota com esse nome não vira OpenLibrary
+        val comBiblioteca = listOf(GlobalNote("n5", "Biblioteca de ideias")) + notes
+        val openNoteLib = GlobalIntentRouter.route("abrir o esboço Biblioteca de ideias", comBiblioteca)
+        assertTrue(openNoteLib is GlobalRoute.OpenNote || openNoteLib is GlobalRoute.AskWhichNote)
+        // negação meus esboços
+        val negMeus = GlobalIntentRouter.route("não abra meus esboços", notes)
+        assertTrue(negMeus !is GlobalRoute.OpenMyOutlines)
+        // revisão não deve abrir meus esboços
+        val revise = GlobalIntentRouter.route("Revise meus esboços", notes)
+        assertTrue(revise !is GlobalRoute.OpenMyOutlines)
     }
 }
