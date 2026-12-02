@@ -251,6 +251,15 @@ class GlobalAssistantViewModel(
                     speak(last)
                 }
             }
+            GlobalRoute.RepeatLast -> {
+                val text = lastSpokenAssistantText?.takeIf { it.isNotBlank() }
+                    ?: _turns.value.lastOrNull { !it.fromMe && it.text.isNotBlank() }?.text?.let { prepareForSpeech(it) }
+                if (text.isNullOrBlank()) {
+                    reply("Ainda não há nada para repetir.")
+                } else {
+                    voiceRouter.speak(text)
+                }
+            }
             GlobalRoute.ReadSpeech -> readSpeech()
             GlobalRoute.ReadTopic -> reply("Informe qual tópico você quer ouvir (abra o Preparo e escolha o tópico) ou diga o nome do tópico.")
             is GlobalRoute.Chat -> chat(route.text)
