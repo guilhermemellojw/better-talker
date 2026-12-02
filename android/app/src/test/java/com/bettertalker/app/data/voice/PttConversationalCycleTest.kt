@@ -107,8 +107,10 @@ class PttConversationalCycleTest {
         stt.readyNow()
         assertEquals(PttState.Listening, c.state.value)
 
-        // max listen fires with no speech
+        // max listen fires with no speech: finaliza para drenar, depois cancela limpo.
         sched.fireAllDue()
+        assertEquals(PttState.Transcribing, c.state.value)
+        stt.doneNow()
         assertEquals(PttState.Idle, c.state.value)
         assertEquals("", transcript)
         assertEquals("", error)
@@ -153,5 +155,45 @@ class PttConversationalCycleTest {
         c.release()
         stt.doneNow()
         assertEquals(PttState.Thinking, c.state.value)
+    }
+
+    @Test
+    fun maxListenRecoversPendingFinalDeliveredDuringStop() {
+        val (stt, sched, c) = setup()
+        var transcript = ""
+        c.onTranscript = { transcript = it }
+
+        c.pressAuto(silenceMs = 5000, maxListenMs = 10000)
+        stt.readyNow()
+        assertEquals(PttState.Listening, c.state.value)
+        // No partial/final yet; max listen fires.
+        sched.tasks.filter { !it.cancelled && it.ms == 10000L }.forEach {
+            it.cancelled = true; it.action()
+        }
+        assertEquals(PttState.Transcribing, c.state.value)
+        // Engine drains a pending final before done.
+        stt.finalNow("fala tardia")
+        stt.doneNow()
+        assertEquals("fala tardia", transcript)
+        assertEquals(PttState.Thinking, c.state.value)
+    }
+
+    @Test
+    fun startNeverReadyCancelsOnMaxListen() {
+        val (stt, sched, c) = setup()
+        var transcript = ""
+        var error = ""
+        c.onTranscript = { transcript = it }
+        c.onError = { error = it }
+
+        c.pressAuto(silenceMs = 2000, maxListenMs = 10000)
+        assertEquals(PttState.Starting, c.state.value)
+        // Engine never signals ready; max listen fires.
+        sched.tasks.filter { !it.cancelled && it.ms == 10000L }.forEach {
+            it.cancelled = true; it.action()
+        }
+        assertEquals(PttState.Idle, c.state.value)
+        assertEquals("", transcript)
+        assertEquals("", error)
     }
 }

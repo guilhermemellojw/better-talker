@@ -1702,6 +1702,8 @@ private fun NoteChatHost(
             },
             onOpenChat = {
                 pttConversational = false
+                ptt.cancel()
+                copilotVm.stopSpeaking()
                 walkie = false
                 fullFocusRequest = false
             },
@@ -1724,22 +1726,30 @@ private fun NoteChatHost(
                 onGeneralChat()
             },
             onOpenMyOutlines = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onOpenMyOutlines()
             },
             onCreateNote = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onCreateNote()
             },
             onOpenSettings = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onOpenSettings()
             },
             onOpenHelp = onOpenHelp,
-            onConfigureAi = { nav.navigate(Routes.MODEL) },
+            onConfigureAi = {
+                pttConversational = false
+                ptt.cancel()
+                copilotVm.stopSpeaking()
+                nav.navigate(Routes.MODEL)
+            },
             onRetry = { copilotVm.retry() },
             conversationalEnabled = conversationalModeEnabled,
             onToggleConversational = {

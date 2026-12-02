@@ -94,12 +94,12 @@ class PttController(
             return
         }
         engine = eng
+        if (autoListen) armMaxListenTimer()
         eng.start(
             onReady = {
                 if (!disposed && machine.state == PttState.Starting) {
                     machine.engineReady()
                     sync()
-                    if (autoListen) armMaxListenTimer()
                 }
             },
             onPartial = { text ->
@@ -225,11 +225,8 @@ class PttController(
         val sched = schedule ?: return
         cancelSilenceTimer = sched(autoSilenceMs) {
             if (disposed || !autoListen || machine.state != PttState.Listening) return@sched
-            if (transcript.isNotBlank() || _partial.value.trim().isNotBlank()) {
-                release()
-            } else {
-                cancelAutoListenNoSpeech()
-            }
+            // Finaliza para drenar resultados pendentes antes de decidir vazio.
+            release()
         }
     }
 
@@ -237,11 +234,11 @@ class PttController(
         cancelMaxListenTimer?.invoke()
         val sched = schedule ?: return
         cancelMaxListenTimer = sched(autoMaxListenMs) {
-            if (disposed || !autoListen || machine.state != PttState.Listening) return@sched
-            if (transcript.isNotBlank() || _partial.value.trim().isNotBlank()) {
-                release()
-            } else {
-                cancelAutoListenNoSpeech()
+            if (disposed || !autoListen) return@sched
+            when (machine.state) {
+                PttState.Listening -> release() // drena pendentes antes de decidir
+                PttState.Starting -> cancelAutoListenNoSpeech()
+                else -> Unit
             }
         }
     }
