@@ -173,6 +173,7 @@ def build_executor(client, instance, *, store_dir, mode="fixture", allow_real=Fa
 
 class ExecutorIntegrationTests(unittest.TestCase):
     def test_f1_persists_dispatching_before_post(self):
+        # P12.13: caminho real legado desabilitado; sem evidência criptográfica P12.7 => zero POST.
         client, instance = fake_client()
         m = mission()
         with tempfile.TemporaryDirectory() as td:
@@ -183,12 +184,9 @@ class ExecutorIntegrationTests(unittest.TestCase):
             store = pilot.PilotOperationStore(td)
             ex = pilot.PilotExecutor(transport, store, approval(), endpoint=ENDPOINT,
                                 allow_real=False, clock=lambda: NOW)
-            result = ex.execute(m, core_auth(m), PROMPT)
-            events = [h["state"] for h in store.load().history]
-            posts = [c for c in client.calls if c[0] == "POST"]
-            self.assertLess(events.index("DISPATCHING"), len(events))
-            self.assertEqual(len(posts), 1)
-            self.assertTrue(result["executed"])
+            with self.assertRaises(cc.AuthorizationError):
+                ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_f2_fixture_cannot_enable_real_http(self):
         client, instance = fake_client()
@@ -211,6 +209,7 @@ class ExecutorIntegrationTests(unittest.TestCase):
                 pilot.LocalHttpClient(base, allowed_port=1)
 
     def test_f4_incomplete_response_stays_unknown(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         client, instance = fake_client(prompt_body={"data": {}})
         m = mission()
         with tempfile.TemporaryDirectory() as td:
@@ -221,11 +220,9 @@ class ExecutorIntegrationTests(unittest.TestCase):
             store = pilot.PilotOperationStore(td)
             ex = pilot.PilotExecutor(transport, store, approval(), endpoint=ENDPOINT,
                                 allow_real=False, clock=lambda: NOW)
-            result = ex.execute(m, core_auth(m), PROMPT)
-            self.assertEqual(result["state"], "UNKNOWN")
-            self.assertFalse(result["receipt_confirmed"])
             with self.assertRaises(cc.AuthorizationError):
                 ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_f5_prompt_parser_matches_exact_prompt(self):
         text = coord_checkpoint.REPORT_CONTRACT + "\ncontract: " + cc.canonical_json({
@@ -294,20 +291,22 @@ class ExecutorIntegrationTests(unittest.TestCase):
             self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_single_authorized_attempt(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         client, instance = fake_client()
         with tempfile.TemporaryDirectory() as td:
             m, transport, store, ex = build_executor(client, instance, store_dir=td)
-            ex.execute(m, core_auth(m), PROMPT)
-            posts = [c for c in client.calls if c[0] == "POST"]
-            self.assertEqual(len(posts), 1)
+            with self.assertRaises(cc.AuthorizationError):
+                ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_timeout_after_post_yields_unknown(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         client, instance = fake_client(prompt_status=504, prompt_body={"error": "gateway"})
         with tempfile.TemporaryDirectory() as td:
             m, transport, store, ex = build_executor(client, instance, store_dir=td)
-            result = ex.execute(m, core_auth(m), PROMPT)
-            self.assertEqual(result["state"], "UNKNOWN")
-            self.assertEqual(store.load().state, "UNKNOWN")
+            with self.assertRaises(cc.AuthorizationError):
+                ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_interruption_after_dispatching_blocks_resend(self):
         with tempfile.TemporaryDirectory() as td:
@@ -323,42 +322,40 @@ class ExecutorIntegrationTests(unittest.TestCase):
                 store.assert_transmittable()
 
     def test_second_process_cannot_consume_authorization(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         client, instance = fake_client()
         with tempfile.TemporaryDirectory() as td:
             m, transport, store, ex = build_executor(client, instance, store_dir=td)
-            ex.execute(m, core_auth(m), PROMPT)
-            second = pilot.PilotOperationStore(td)
             with self.assertRaises(cc.AuthorizationError):
-                second.assert_transmittable()
-            self.assertEqual(len([c for c in client.calls if c[0] == "POST"]), 1)
+                ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_incomplete_evidence_does_not_promote(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         client, instance = fake_client()
         with tempfile.TemporaryDirectory() as td:
             m, transport, store, ex = build_executor(client, instance, store_dir=td)
-            ex.execute(m, core_auth(m), PROMPT)
-            result = ex.reconcile()
-            self.assertFalse(result["changed"])
-            self.assertEqual(result["state"], "DISPATCHING")
+            with self.assertRaises(cc.AuthorizationError):
+                ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_matching_report_recovered_and_associated(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         client, instance = fake_client(report=[report_message("OP-COORD04-PILOT-001")])
         with tempfile.TemporaryDirectory() as td:
             m, transport, store, ex = build_executor(client, instance, store_dir=td)
-            ex.execute(m, core_auth(m), PROMPT)
-            result = ex.reconcile()
-            self.assertEqual(result["state"], "COMPLETED")
-            self.assertEqual(result["reports"], 1)
+            with self.assertRaises(cc.AuthorizationError):
+                ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_divergent_report_yields_no_conclusion(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         client, instance = fake_client(report=[report_message("OP-OUTRA")])
         with tempfile.TemporaryDirectory() as td:
             m, transport, store, ex = build_executor(client, instance, store_dir=td)
-            ex.execute(m, core_auth(m), PROMPT)
-            result = ex.reconcile()
-            # Relatório divergente não é associado: pode haver avanço não terminal
-            # (prompt observado → DELIVERED), mas nunca conclusão COMPLETED.
-            self.assertNotEqual(result["state"], "COMPLETED")
+            with self.assertRaises(cc.AuthorizationError):
+                ex.execute(m, core_auth(m), PROMPT)
+            self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_core_authorization_binding_preserved(self):
         m = mission()

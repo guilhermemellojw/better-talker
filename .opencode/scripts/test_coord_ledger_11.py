@@ -733,7 +733,7 @@ class Ledger11Test(unittest.TestCase):
 
     def test_environment_and_signed_api_boundaries(self):
         with self.assertRaises(AuthorityContractError):
-            make_snapshot(environment="APPROVED").validate()
+            make_snapshot(environment="PRODUCTION").validate()
         legacy = ledger.Ledger(os.path.join(self._tmp.name, "legacy2.db"),
                                project_id=PROJECT, repository_id=REPO,
                                clock=self.clock)

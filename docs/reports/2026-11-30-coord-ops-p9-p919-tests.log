@@ -1,0 +1,18 @@
+# COORD-OPS/P9.19 — log de testes versionados
+# data: 2026-11-30T15:54:57Z
+# comando: python3 test_coord_ops_p9_verification.py
+
+test_01_identity_survives_cleanup (__main__.SequenceTest.test_01_identity_survives_cleanup) ... ok
+test_02_reparented_descendant (__main__.SequenceTest.test_02_reparented_descendant) ... ok
+test_03_process_changing_session (__main__.SequenceTest.test_03_process_changing_session) ... ok
+test_04_insufficient_evidence (__main__.SequenceTest.test_04_insufficient_evidence) ... ok
+test_05_verifier_excluded (__main__.SequenceTest.test_05_verifier_excluded) ... ok
+test_06_real_survivor_detected (__main__.SequenceTest.test_06_real_survivor_detected) ... ok
+test_07_legitimate_absence (__main__.SequenceTest.test_07_legitimate_absence) ... ok
+test_08_identity_missing (__main__.SequenceTest.test_08_identity_missing) ... ok
+test_09_identity_adulterated (__main__.SequenceTest.test_09_identity_adulterated) ... ok
+
+----------------------------------------------------------------------
+Ran 9 tests in 0.231s
+
+OK
