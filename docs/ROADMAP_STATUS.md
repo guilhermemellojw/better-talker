@@ -5,7 +5,7 @@
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
 - Checks da `main` consultada: **Pendente**
-- PRs encontrados na janela de consulta: **113** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-02.
+- PRs encontrados na janela de consulta: **113** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-03.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -96,11 +96,11 @@
 
 ## Métricas operacionais observáveis
 
-- Janela efetiva da coleta: 2026-11-16 a 2026-12-02 (até 300 PRs, ordenados por `updated_at`).
+- Janela efetiva da coleta: 2026-11-16 a 2026-12-03 (até 300 PRs, ordenados por `updated_at`).
 - PRs abertos: **32**; desses, Drafts: **31**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
-- Mediana de idade dos PRs abertos: 3.0 dias (referência fixa: 2026-12-02).
+- Mediana de idade dos PRs abertos: 3.8 dias (referência fixa: 2026-12-03).
 - Estados de check dos PRs abertos: Falhou=1, Verde=14, Verde (com ignorados)=17.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
