@@ -3,9 +3,9 @@
 **Relatório gerado automaticamente com dados verificáveis da API do GitHub.** As alterações são propostas por PR; o planejamento estratégico não é modificado automaticamente.
 
 - Repositório: https://github.com/guilhermemellojw/better-talker
-- `main` consultada: `bb8872aa3b815ca76b4bb4b49f858ec5294fa01e`
+- `main` consultada: `797f04f4a8a8e11579c7b79fd03b26e6b825355b`
 - Checks da `main` consultada: **Pendente**
-- PRs encontrados na janela de consulta: **113** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-03.
+- PRs encontrados na janela de consulta: **114** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-07.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -17,7 +17,7 @@
 | Referências e UX | 2 | 12 | 0 |
 | TRUST | 2 | 14 | 0 |
 | Beta e infraestrutura | 9 | 11 | 0 |
-| Documentação | 4 | 9 | 0 |
+| Documentação | 4 | 10 | 0 |
 | Outros | 13 | 13 | 0 |
 
 ## PRs abertos
@@ -61,6 +61,7 @@
 
 | PR | Frente inferida | Data UTC |
 | --- | --- | --- |
+| [#118 — docs(coord): D-012 — reaproveitamento seletivo Open Source na automação](https://github.com/guilhermemellojw/better-talker/pull/118) | Documentação | 2026-12-07 11:15 |
 | [#103 — COORD-OPS/P9.8 — habilitar dispatch P9 na main (documental/operacional)](https://github.com/guilhermemellojw/better-talker/pull/103) | Outros | 2026-11-30 09:59 |
 | [#100 — DEBUG-FIRST/P21 — STALE e referente AI-09](https://github.com/guilhermemellojw/better-talker/pull/100) | Outros | 2026-11-29 20:18 |
 | [#84 — BETA-TRUST/P1 — fidelidade obrigatória às fontes](https://github.com/guilhermemellojw/better-talker/pull/84) | TRUST | 2026-11-28 15:17 |
@@ -85,7 +86,6 @@
 | [#66 — fix(beta-a11y): rótulos acessíveis na jornada beta](https://github.com/guilhermemellojw/better-talker/pull/66) | Beta e infraestrutura | 2026-11-25 19:50 |
 | [#65 — docs(coord): ACTIVE_TASKS R07 — reconciliação operacional pós-#60](https://github.com/guilhermemellojw/better-talker/pull/65) | Documentação | 2026-11-25 19:17 |
 | [#63 — feat(coord): paginate supervisor context snapshot (COORD-03/OP-2)](https://github.com/guilhermemellojw/better-talker/pull/63) | Outros | 2026-11-25 17:45 |
-| [#60 — feat(trust): protecao factual minima do chat — citacao sem apoio e aviso deterministico (P0A-2 P1)](https://github.com/guilhermemellojw/better-talker/pull/60) | TRUST | 2026-11-25 17:23 |
 
 ## Interpretação e próximos gates
 
@@ -96,11 +96,11 @@
 
 ## Métricas operacionais observáveis
 
-- Janela efetiva da coleta: 2026-11-16 a 2026-12-03 (até 300 PRs, ordenados por `updated_at`).
+- Janela efetiva da coleta: 2026-11-16 a 2026-12-07 (até 300 PRs, ordenados por `updated_at`).
 - PRs abertos: **32**; desses, Drafts: **31**.
-- Integrações por período (mês UTC, somente períodos presentes na janela): 2026-11=81.
+- Integrações por período (mês UTC, somente períodos presentes na janela): 2026-12=1, 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
-- Mediana de idade dos PRs abertos: 3.8 dias (referência fixa: 2026-12-03).
+- Mediana de idade dos PRs abertos: 7.7 dias (referência fixa: 2026-12-07).
 - Estados de check dos PRs abertos: Falhou=1, Verde=14, Verde (com ignorados)=17.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
