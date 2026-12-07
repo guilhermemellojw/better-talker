@@ -86,3 +86,7 @@ A retomada **deve começar verificando GitHub e lendo os arquivos**, mesmo quand
 Na foto de 17/11/2026, `main=5bc0a66`, PR #8 da 1C.2.0 e PR #9 da UX-2.2 estavam abertos. A tarefa pendente do PR #8 é evitar confirmação parcial truncada; do PR #9, confirmar se `thread-empty` em discurso inteiro está contado. TRUST-0 é somente Discovery, sem implementação. **A foto ficará desatualizada — consulte estado real antes de agir.**
 
 **Sucesso do projeto:** a pessoa deve pensar “entendi melhor como preparar e apresentar o discurso”, não “a IA fez tudo por mim”.
+
+## 8. Diretriz de reaproveitamento Open Source para missões de automação (07/12/2026)
+
+Ao receber missão pertinente à automação P52–P55, consultar [D-012 / Política Open Source](operations/AUTOMATION_OPEN_SOURCE_POLICY.md). Antes de desenvolver funcionalidade complexa, verificar mecanismos internos e avaliar alternativas externas apenas quando houver oportunidade concreta (máximo de duas horas de avaliação acumulada por missão, somando todas as soluções e agentes participantes, com encerramento antecipado; ampliação somente mediante autorização expressa e prévia do mantenedor). Registrar decisão, evidência, esforço total e impacto na certificação no handoff. Se não demonstrar vantagem, seguir desenvolvimento próprio. Não alterar dependências, autorizações ou trabalhos ativos por iniciativa própria. Preservar Free First, custo adicional zero e proibição de fallback automático na P52. Não criar missão extra de pesquisa. Vigência documental condicionada à revisão e merge autorizados.

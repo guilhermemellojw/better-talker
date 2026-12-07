@@ -28,6 +28,8 @@
 | D-007 | 2026-11-24 | Estratégia de modelos e custos — três categorias (F4) | PROPOSTA (substitui D-003) |
 | D-008 | 2026-11-24 | Permissões efetivas: política × configuração × controle testado (F5) | PROPOSTA |
 | D-009 | 2026-11-24 | Estratégia Free First de coordenação; identidade ≠ modelo (evolução de D-007) | PROPOSTA |
+| D-011 | 2026-12-01 | Continuidade mensal, Free First qualificado e coordenação adaptativa (adendo P54 em 07/12/2026) | PROPOSTA |
+| D-012 | 2026-12-07 | Reaproveitamento seletivo de soluções Open Source na automação | PROPOSTA |
 
 ---
 
@@ -130,8 +132,7 @@
 - **Escopo:** estratégia de consumo e configuração do supervisor; sem alteração de modelos de sessões existentes, sem custo adicional, sem modificação de D-007.
 - **Condições para revisão:** deliberação do mantenedor sobre a discrepância de modelo e sobre Free First; baseline de tokens e avaliação de qualidade nos próximos ciclos; disponibilidade dos modelos gratuitos; autorização para escalonamento a GLM-5.3/DeepSeek Pro.
 
-
-## D-010 — Continuidade mensal, Free First qualificado e coordenação adaptativa
+## D-011 — Continuidade mensal, Free First qualificado e coordenação adaptativa
 
 - **Data:** 2026-12-01 (UTC) · **Autoridade:** mantenedor, em conversa de planejamento com a coordenação técnica em 01/12/2026 (aprovação expressa do objetivo, da avaliação contínua e do registro documental; nenhuma autorização de execução) · **Estado:** PROPOSTA de extensão do roadmap, para revisão e merge explicitamente autorizados. Não modifica D-007/D-009 nem os contratos vigentes.
 - **Contexto:** manter uma única assinatura OpenCode Go para Better Talker e HealthAgentForms, sem ficar impossibilitado de trabalhar antes da renovação. Relatório fornecido pelo mantenedor: últimos 7 dias, todos os projetos, 15 sessões, 37 subagentes, 616 prompts, ~17 mil etapas, ~6,3 bilhões de tokens; Better Talker: ~161,8 milhões de entrada, 6,2 milhões de saída, 6,9 milhões de reasoning, 6,1 bilhões de cache read, 97,4% de entrada em cache, custo registrado US$ 0,00. Valores arredondados e relatados pelo mantenedor, não verificação independente; custo registrado zero e tokens em cache não provam ausência de consumo da franquia.
@@ -143,3 +144,16 @@
 - **Escopo e autoridade:** documentação da automação de desenvolvimento do Better Talker; orçamento compartilhado como requisito de interoperabilidade futura com HealthAgentForms, sem alterar esse repositório. Não altera roadmap de produto/beta, missões manuais A–E, permissões, modelos atuais, sessões, código, configuração de conta, CI, despacho, transporte, release ou regras de integração. Nenhuma autorização de uso pago, troca/interrupção de sessão, acesso a credenciais ou delegação decorre desta decisão. O mantenedor conserva a autoridade final; todo avanço respeita os gates já vigentes.
 - **Adendo de planejamento (07/12/2026) — P54, recuperação de agentes congelados:** tornar requisito obrigatório de homologação da operação contínua a detecção de sessões aparentemente ativas sem progresso verificável e a recuperação autônoma segura, limitada e auditável, sem depender de intervenção humana rotineira. Preferir vigilância determinística de baixo custo, independente da sessão supervisionada; distinguir trabalho demorado legítimo, espera autorizada e indisponibilidade de estagnação; preservar checkpoints, contexto e trabalho; nunca duplicar efeitos ou reenviar estado UNKNOWN sem reconciliação e autoridade. Ação automática somente dentro de mecanismo certificado e autorização prévia de escopo; esgotamento de tentativas ou incerteza implica espera segura/quarentena e alerta. Critérios e testes no adendo P54 de ROADMAP.md. Não autoriza execução agora nem amplia P52/P53, custo ou permissões.
 - **Condições para revisão:** concluir/certificar o piloto supervisionado e obter autorização para cada gate futuro; verificar telemetria de franquia e eventos disponíveis; validar limites sob concorrência e falhas; estabelecer baseline por categoria/risco, medir qualidade e consumo por entrega aceita, reavaliar metas após ciclos reais. Nenhum item é considerado implementado ou certificado por este registro.
+
+## D-012 — Reaproveitamento seletivo de soluções Open Source na automação
+
+- **Data (UTC):** 2026-12-07.
+- **Contexto:** preservar a arquitetura e o caminho crítico P52–P55, visando a meta de 26/12/2026, sem substituir mecanismos certificados por conveniência.
+- **Decisão:** avaliação preliminar proporcional de alternativas maduras para funcionalidades complexas, limitada a duas horas acumuladas por missão, somando todas as soluções e agentes participantes; ampliação somente mediante autorização expressa e prévia do mantenedor; adotar somente com vantagem técnica e economia de tempo demonstráveis. Sem vantagem demonstrada, desenvolver internamente. Aplicar as regras por fase em [Política Open Source](operations/AUTOMATION_OPEN_SOURCE_POLICY.md).
+- **Fundamentação:** reduzir esforço total, dependências e retrabalho, preservar segurança, qualidade, recursos e franquia.
+- **Alternativas consideradas:** adoção generalizada de frameworks (rejeitada); desenvolvimento próprio obrigatório (rejeitado); reaproveitamento seletivo com avaliação limitada (escolhido).
+- **Evidência primária:** diretriz escrita do mantenedor de 07/12/2026, formalizada no documento vinculado e nesta proposta documental.
+- **Escopo:** automação P52–P55; não altera produto, runtime, homologações, limites de autoridade, custo, Free First ou restrições de fallback. Complementa D-007/D-009; não os revoga.
+- **Autoridade:** mantenedor; implementação e integração somente mediante autorização aplicável.
+- **Estado:** PROPOSTA (incorporação documental em PR; diretriz determinada pelo mantenedor; vigência na main condicionada à revisão e merge autorizados).
+- **Condições para revisão:** mudança material de custo, segurança, licença, compatibilidade ou prazo; nova decisão registrada sem apagar histórico.
