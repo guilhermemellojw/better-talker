@@ -305,3 +305,7 @@ Consultar GitHub e [TEAM_COORDINATION.md](TEAM_COORDINATION.md) antes de atribui
 **Leituras de apoio:** [TEAM_COORDINATION.md](TEAM_COORDINATION.md) · [AGENT_HANDOFF.md](AGENT_HANDOFF.md) · [FREEZE.md](FREEZE.md) · [VISION.md](VISION.md) · [README](../README.md).
 
 **Critério de norte:** “Agora eu entendo melhor como preparar e apresentar meu próprio discurso.”
+
+## Adendo — diretriz de engenharia da automação P52–P55 (07/12/2026)
+
+A meta de planejamento da automação dos agentes é 26/12/2026, sem garantia de entrega e sem alterar marcos do produto. Aplicar [D-010 / Política Open Source](operations/AUTOMATION_OPEN_SOURCE_POLICY.md): P52 prioriza certificação e arquitetura existente; P53 avalia seletivamente gestão de modelos/provedores/franquias e distribuição; P54 privilegia componentes menores de supervisão e recuperação; P55 preserva independência e isolamento por projeto. Não antecipar fases, criar missões de pesquisa desnecessárias, substituir componentes homologados ou ativar fallback P52. LiteLLM e OpenCode SDK são exemplos a avaliar na P53, não dependências aprovadas. Este adendo documental não declara progresso, não muda prioridades do produto e não autoriza execução ou merge.

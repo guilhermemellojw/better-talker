@@ -28,6 +28,7 @@
 | D-007 | 2026-11-24 | Estratégia de modelos e custos — três categorias (F4) | PROPOSTA (substitui D-003) |
 | D-008 | 2026-11-24 | Permissões efetivas: política × configuração × controle testado (F5) | PROPOSTA |
 | D-009 | 2026-11-24 | Estratégia Free First de coordenação; identidade ≠ modelo (evolução de D-007) | PROPOSTA |
+| D-010 | 2026-12-07 | Reaproveitamento seletivo de soluções Open Source na automação | PROPOSTA |
 
 ---
 
@@ -129,3 +130,16 @@
 - **Evidências:** direcionamento COORD-03/P1 Adendo 01; consulta somente leitura `GET /api/session` em 24/11 registrou duas observações da sessão do coordenador: preflight 23:32Z = `opencode-go/qwen4-max#xhigh`; fechamento ~23:50Z = `opencode-go/hungerg-free#default` (gratuito, cost 0), sem troca executada pelo Agente S. Identificadores locais de sessão e métricas acumuladas foram omitidos deste registro versionado; a evidência operacional e as métricas permanecem no relatório COORD-03/P1. Catálogo de modelos confirmou `hungerg-free` e `deepseek-v4.1-flash-free` com custo 0; `GET /api/model/default` = `opencode-go/hungerg-free` (padrão global, não prova do modelo de toda sessão). O ciclo atravessou dois modelos; seu desempenho **não** é atribuído exclusivamente ao Hungerg Free.
 - **Escopo:** estratégia de consumo e configuração do supervisor; sem alteração de modelos de sessões existentes, sem custo adicional, sem modificação de D-007.
 - **Condições para revisão:** deliberação do mantenedor sobre a discrepância de modelo e sobre Free First; baseline de tokens e avaliação de qualidade nos próximos ciclos; disponibilidade dos modelos gratuitos; autorização para escalonamento a GLM-5.3/DeepSeek Pro.
+
+## D-010 — Reaproveitamento seletivo de soluções Open Source na automação
+
+- **Data (UTC):** 2026-12-07.
+- **Contexto:** preservar a arquitetura e o caminho crítico P52–P55, visando a meta de 26/12/2026, sem substituir mecanismos certificados por conveniência.
+- **Decisão:** avaliação preliminar proporcional de alternativas maduras para funcionalidades complexas, limitada a duas horas por solução; adotar somente com vantagem técnica e economia de tempo demonstráveis. Sem vantagem demonstrada, desenvolver internamente. Aplicar as regras por fase em [Política Open Source](operations/AUTOMATION_OPEN_SOURCE_POLICY.md).
+- **Fundamentação:** reduzir esforço total, dependências e retrabalho, preservar segurança, qualidade, recursos e franquia.
+- **Alternativas consideradas:** adoção generalizada de frameworks (rejeitada); desenvolvimento próprio obrigatório (rejeitado); reaproveitamento seletivo com avaliação limitada (escolhido).
+- **Evidência primária:** diretriz escrita do mantenedor de 07/12/2026, formalizada no documento vinculado e nesta proposta documental.
+- **Escopo:** automação P52–P55; não altera produto, runtime, homologações, limites de autoridade, custo, Free First ou restrições de fallback. Complementa D-007/D-009; não os revoga.
+- **Autoridade:** mantenedor; implementação e integração somente mediante autorização aplicável.
+- **Estado:** PROPOSTA (incorporação documental em PR; diretriz determinada pelo mantenedor; vigência na main condicionada à revisão e merge autorizados).
+- **Condições para revisão:** mudança material de custo, segurança, licença, compatibilidade ou prazo; nova decisão registrada sem apagar histórico.
