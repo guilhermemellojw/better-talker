@@ -28,7 +28,7 @@
 | D-007 | 2026-11-24 | Estratégia de modelos e custos — três categorias (F4) | PROPOSTA (substitui D-003) |
 | D-008 | 2026-11-24 | Permissões efetivas: política × configuração × controle testado (F5) | PROPOSTA |
 | D-009 | 2026-11-24 | Estratégia Free First de coordenação; identidade ≠ modelo (evolução de D-007) | PROPOSTA |
-| D-010 | 2026-12-07 | Reaproveitamento seletivo de soluções Open Source na automação | PROPOSTA |
+| D-012 | 2026-12-07 | Reaproveitamento seletivo de soluções Open Source na automação | PROPOSTA |
 
 ---
 
@@ -131,11 +131,11 @@
 - **Escopo:** estratégia de consumo e configuração do supervisor; sem alteração de modelos de sessões existentes, sem custo adicional, sem modificação de D-007.
 - **Condições para revisão:** deliberação do mantenedor sobre a discrepância de modelo e sobre Free First; baseline de tokens e avaliação de qualidade nos próximos ciclos; disponibilidade dos modelos gratuitos; autorização para escalonamento a GLM-5.3/DeepSeek Pro.
 
-## D-010 — Reaproveitamento seletivo de soluções Open Source na automação
+## D-012 — Reaproveitamento seletivo de soluções Open Source na automação
 
 - **Data (UTC):** 2026-12-07.
 - **Contexto:** preservar a arquitetura e o caminho crítico P52–P55, visando a meta de 26/12/2026, sem substituir mecanismos certificados por conveniência.
-- **Decisão:** avaliação preliminar proporcional de alternativas maduras para funcionalidades complexas, limitada a duas horas por solução; adotar somente com vantagem técnica e economia de tempo demonstráveis. Sem vantagem demonstrada, desenvolver internamente. Aplicar as regras por fase em [Política Open Source](operations/AUTOMATION_OPEN_SOURCE_POLICY.md).
+- **Decisão:** avaliação preliminar proporcional de alternativas maduras para funcionalidades complexas, limitada a duas horas acumuladas por missão, somando todas as soluções e agentes participantes; ampliação somente mediante autorização expressa e prévia do mantenedor; adotar somente com vantagem técnica e economia de tempo demonstráveis. Sem vantagem demonstrada, desenvolver internamente. Aplicar as regras por fase em [Política Open Source](operations/AUTOMATION_OPEN_SOURCE_POLICY.md).
 - **Fundamentação:** reduzir esforço total, dependências e retrabalho, preservar segurança, qualidade, recursos e franquia.
 - **Alternativas consideradas:** adoção generalizada de frameworks (rejeitada); desenvolvimento próprio obrigatório (rejeitado); reaproveitamento seletivo com avaliação limitada (escolhido).
 - **Evidência primária:** diretriz escrita do mantenedor de 07/12/2026, formalizada no documento vinculado e nesta proposta documental.

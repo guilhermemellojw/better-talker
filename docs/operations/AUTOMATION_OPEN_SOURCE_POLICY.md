@@ -1,6 +1,6 @@
 # Política de reaproveitamento seletivo de soluções Open Source — automação dos agentes
 
-**Decisão D-010 · 07/12/2026 · Autoridade:** mantenedor.  
+**Decisão D-012 · 07/12/2026 · Autoridade:** mantenedor.  
 **Estado:** diretriz determinada pelo mantenedor nesta data; incorporação documental proposta, sujeita a revisão e merge expressamente autorizados.  
 **Escopo:** automação de desenvolvimento P52–P55; não altera o produto, o runtime, a autorização operacional ou as homologações existentes. Meta de planejamento: 26/12/2026 (não garantia de entrega).
 
@@ -10,7 +10,7 @@ Preservar a arquitetura existente e priorizar a capacidade de desenvolvimento, a
 
 ## 2. Avaliação proporcional e limitada
 
-Antes de implementar funcionalidade de alta complexidade, consultar primeiro os mecanismos existentes no projeto. Se persistir uma oportunidade concreta, realizar uma avaliação preliminar de soluções maduras dentro da missão pertinente, **limitada a duas horas por solução**, podendo encerrá-la antes quando não houver vantagem relevante. Não é obrigação consumir toda a janela; não criar pesquisas paralelas desnecessárias ou interromper o caminho crítico.
+Antes de implementar funcionalidade de alta complexidade, consultar primeiro os mecanismos existentes no projeto. Se persistir uma oportunidade concreta, realizar uma avaliação preliminar de soluções maduras dentro da missão pertinente, **limitada a duas horas acumuladas por missão**, somando a avaliação de todas as soluções e o esforço de todos os agentes participantes. O limite não se reinicia por troca de solução, agente ou sessão; não dividir artificialmente a mesma missão para contorná-lo. Ampliação somente mediante autorização expressa e prévia do mantenedor, com justificativa e novo teto registrados. Encerrar a avaliação antes quando não houver vantagem relevante. Não é obrigação consumir toda a janela; não criar pesquisas paralelas desnecessárias ou interromper o caminho crítico.
 
 Comparar e registrar:
 - Tempo de desenvolvimento próprio versus tempo de integração, incluindo adaptação, testes, recertificação, documentação e manutenção.
@@ -32,7 +32,7 @@ Se não houver economia de tempo demonstrável, preferir desenvolvimento própri
 
 ## 4. Registro de decisão por solução
 
-No relatório da missão, registrar: requisito e fase; alternativa interna e externa (nome, URL, versão/ref e licença quando verificados); evidências; estimativa comparativa de esforço total com hipóteses; recursos, custo e riscos; impacto em testes/recertificação; decisão ADOTAR / REJEITAR / ADIAR e motivo; autoridade e estado de aprovação. Se necessário, referenciar uma decisão incremental em [DECISIONS.md](../DECISIONS.md). Não registrar segredos. Sem evidência suficiente dentro da janela, encerrar a avaliação e seguir pelo caminho próprio, ou escalar bloqueio real ao mantenedor.
+No relatório da missão, registrar: requisito e fase; tempo acumulado de avaliação na missão, saldo do limite e eventual autorização de ampliação; alternativa interna e externa (nome, URL, versão/ref e licença quando verificados); evidências; estimativa comparativa de esforço total com hipóteses; recursos, custo e riscos; impacto em testes/recertificação; decisão ADOTAR / REJEITAR / ADIAR e motivo; autoridade e estado de aprovação. Se necessário, referenciar uma decisão incremental em [DECISIONS.md](../DECISIONS.md). Não registrar segredos. Sem evidência suficiente dentro da janela, encerrar a avaliação e seguir pelo caminho próprio, ou escalar bloqueio real ao mantenedor.
 
 ## 5. Governança e limites
 
