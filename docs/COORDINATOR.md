@@ -292,3 +292,7 @@ Estratégia estabelecida pelo mantenedor (registro [DECISIONS.md](DECISIONS.md) 
 | [ROADMAP_STATUS.md](ROADMAP_STATUS.md) / [ROADMAP_AUTOMATION.md](ROADMAP_AUTOMATION.md) | observação factual automatizada | fonte de status, não de decisões |
 | [DECISIONS.md](DECISIONS.md) | registro incremental de decisões | mantido pelo coordenador |
 | ROADMAP.md / AGENT_HANDOFF.md | PR [#10](https://github.com/guilhermemellojw/better-talker/pull/10) (draft) | parecer de reconciliação entregue na COORD-02; não duplicar até integração |
+
+## 18. Reaproveitamento seletivo de soluções Open Source (D-012)
+
+Para automação P52–P55, aplicar a [política de reaproveitamento seletivo](operations/AUTOMATION_OPEN_SOURCE_POLICY.md) às missões pertinentes: mecanismos internos primeiro, avaliação preliminar de até duas horas acumuladas por missão, somando todas as soluções externas e agentes participantes; ampliação somente mediante autorização expressa e prévia do mantenedor, decisão documentada e adoção somente com vantagem técnica e economia de tempo demonstráveis. Não abrir pesquisa paralela desnecessária nem interromper certificações. P52 preserva arquitetura e proíbe fallback automático; D-007/D-009 e as autorizações específicas de fase continuam aplicáveis. Nenhuma mudança de autoridade, dependência, custo, merge ou runtime é autorizada por esta seção. Incorporação sujeita à revisão e merge autorizados.
