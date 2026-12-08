@@ -18,7 +18,10 @@ class PttSttEngineProvider(
     private var system: SystemSttEngine? = null
 
     override fun create(): PttSelection? {
-        val localEngine = local ?: SherpaSttEngine(context).also { local = it }
+        val localEngine = local ?: SherpaSttEngine(
+            context,
+            audioSource = android.media.MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+        ).also { local = it }
         val choice = choosePttSttChoice(
             preferLocal = preferLocal(),
             localAvailable = localEngine.isAvailable(),

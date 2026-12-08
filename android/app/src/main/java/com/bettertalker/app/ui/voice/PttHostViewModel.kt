@@ -19,7 +19,16 @@ class PttHostViewModel(ctx: Context) : ViewModel() {
         true
     }
 
-    val controller = PttController(engines)
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    val controller = PttController(
+        engines = engines,
+        schedule = { delayMs, action ->
+            val r = Runnable { action() }
+            mainHandler.postDelayed(r, delayMs)
+            val cancelFn: () -> Unit = { mainHandler.removeCallbacks(r) }
+            cancelFn
+        },
+    )
 
     override fun onCleared() {
         controller.dispose()

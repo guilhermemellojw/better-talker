@@ -28,7 +28,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * - Fila limitada de segmentos (4) para não estourar memória.
  * - Áudio nunca é gravado em disco.
  */
-class SherpaSttEngine(private val context: Context) : SttEngine {
+class SherpaSttEngine(
+    private val context: Context,
+    audioSource: Int = android.media.MediaRecorder.AudioSource.MIC,
+) : SttEngine {
 
     private val tag = "SherpaStt"
     private val main = Handler(Looper.getMainLooper())
@@ -37,7 +40,7 @@ class SherpaSttEngine(private val context: Context) : SttEngine {
     private val tokensFile = File(modelDir, "tokens.txt")
 
     private var recognizer: OfflineRecognizer? = null
-    private val capture = AudioCapture()
+    private val capture = AudioCapture(audioSource)
     private var vad = VadSegmenter()
 
     private val decodeExecutor = Executors.newSingleThreadExecutor { r ->

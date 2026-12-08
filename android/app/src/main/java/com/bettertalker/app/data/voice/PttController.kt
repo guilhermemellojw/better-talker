@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
  */
 class PttController(
     private val engines: PttEngineProvider,
+    private val schedule: ((delayMs: Long, action: () -> Unit) -> (() -> Unit))? = null,
 ) {
     private val machine = PttMachine()
     private val _state = MutableStateFlow<PttState>(PttState.Idle)
@@ -45,10 +46,34 @@ class PttController(
     private var disposed = false
     private val transcript = StringBuilder()
 
+    private var autoListen = false
+    private var autoSilenceMs = 2_500L
+    private var autoMaxListenMs = 15_000L
+    private var cancelSilenceTimer: (() -> Unit)? = null
+    private var cancelMaxListenTimer: (() -> Unit)? = null
+
     fun press() {
+        pressInternal(auto = false)
+    }
+
+    /**
+     * Retomada conversacional: escuta sem segurar PTT e finaliza automaticamente
+     * por silêncio ou limite máximo. Preserva cancelamento manual.
+     */
+    fun pressAuto(
+        silenceMs: Long = 2_500L,
+        maxListenMs: Long = 15_000L,
+    ) {
+        autoSilenceMs = silenceMs
+        autoMaxListenMs = maxListenMs
+        pressInternal(auto = true)
+    }
+
+    private fun pressInternal(auto: Boolean) {
         if (disposed) return
         val previous = machine.state
         if (!machine.press()) return
+        autoListen = auto
         sync()
         if (previous == PttState.Speaking) {
             runCatching { onStopSpeaking() }
@@ -56,6 +81,7 @@ class PttController(
         if (previous == PttState.Thinking) {
             runCatching { onStopThinking() }
         }
+        clearAutoTimers()
         transcript.clear()
         _partial.value = ""
         val sel = selection ?: engines.create()?.also {
@@ -68,6 +94,7 @@ class PttController(
             return
         }
         engine = eng
+        if (autoListen) armMaxListenTimer()
         eng.start(
             onReady = {
                 if (!disposed && machine.state == PttState.Starting) {
@@ -78,10 +105,14 @@ class PttController(
             onPartial = { text ->
                 if (!disposed && machine.state == PttState.Listening) {
                     _partial.value = text
+                    if (autoListen) armSilenceTimer()
                 }
             },
             onFinal = { text ->
-                if (!disposed) appendTranscript(text)
+                if (!disposed) {
+                    appendTranscript(text)
+                    if (autoListen && machine.state == PttState.Listening) armSilenceTimer()
+                }
             },
             onError = { message ->
                 if (!disposed && machine.state != PttState.Idle) fail(message)
@@ -91,6 +122,7 @@ class PttController(
 
     fun release() {
         if (disposed) return
+        clearAutoTimers()
         when (machine.state) {
             // Soltou antes de o microfone abrir: não há fala para aproveitar.
             PttState.Starting -> cancel()
@@ -106,9 +138,14 @@ class PttController(
                     if (disposed || machine.state != PttState.Transcribing) return@stop
                     val text = transcript.toString().trim()
                     if (text.isBlank()) {
-                        fail("Não entendi — tente falar mais perto do microfone.")
+                        if (autoListen) {
+                            cancelAutoListenNoSpeech()
+                        } else {
+                            fail("Não entendi — tente falar mais perto do microfone.")
+                        }
                     } else {
                         voiceTurn = true
+                        autoListen = false
                         _partial.value = ""
                         runCatching { onTranscript(text) }
                         machine.transcriptReady()
@@ -123,6 +160,8 @@ class PttController(
     fun cancel() {
         if (disposed) return
         val wasSpeaking = machine.state == PttState.Speaking
+        clearAutoTimers()
+        autoListen = false
         machine.cancel()
         sync()
         engine?.cancel()
@@ -166,6 +205,8 @@ class PttController(
         if (disposed) return
         disposed = true
         val wasSpeaking = machine.state == PttState.Speaking
+        clearAutoTimers()
+        autoListen = false
         machine.cancel()
         sync()
         engine?.cancel()
@@ -179,6 +220,47 @@ class PttController(
         if (wasSpeaking) runCatching { onStopSpeaking() }
     }
 
+    private fun armSilenceTimer() {
+        cancelSilenceTimer?.invoke()
+        val sched = schedule ?: return
+        cancelSilenceTimer = sched(autoSilenceMs) {
+            if (disposed || !autoListen || machine.state != PttState.Listening) return@sched
+            // Finaliza para drenar resultados pendentes antes de decidir vazio.
+            release()
+        }
+    }
+
+    private fun armMaxListenTimer() {
+        cancelMaxListenTimer?.invoke()
+        val sched = schedule ?: return
+        cancelMaxListenTimer = sched(autoMaxListenMs) {
+            if (disposed || !autoListen) return@sched
+            when (machine.state) {
+                PttState.Listening -> release() // drena pendentes antes de decidir
+                PttState.Starting -> cancelAutoListenNoSpeech()
+                else -> Unit
+            }
+        }
+    }
+
+    private fun clearAutoTimers() {
+        cancelSilenceTimer?.invoke()
+        cancelSilenceTimer = null
+        cancelMaxListenTimer?.invoke()
+        cancelMaxListenTimer = null
+    }
+
+    private fun cancelAutoListenNoSpeech() {
+        clearAutoTimers()
+        autoListen = false
+        engine?.cancel()
+        machine.reset()
+        sync()
+        transcript.clear()
+        _partial.value = ""
+        voiceTurn = false
+    }
+
     private fun appendTranscript(text: String) {
         val clean = text.trim()
         if (clean.isEmpty()) return
@@ -188,6 +270,8 @@ class PttController(
 
     private fun fail(message: String) {
         // Segurança: erro no meio da escuta não pode deixar o microfone aberto.
+        clearAutoTimers()
+        autoListen = false
         engine?.cancel()
         machine.fail(message)
         sync()

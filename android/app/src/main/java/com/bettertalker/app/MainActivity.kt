@@ -43,6 +43,8 @@ import com.bettertalker.app.ui.theme.texturedBackground
 import com.bettertalker.app.data.copilot.ResolvedChatNav
 import com.bettertalker.app.data.db.DbProvider
 import com.bettertalker.app.data.repo.LibraryRepository
+import com.bettertalker.app.data.voice.PttState
+import com.bettertalker.app.data.voice.shouldAutoResumeConversationalTurn
 import com.bettertalker.app.navigation.Routes
 import com.bettertalker.app.ui.copilot.ChatScreen
 import com.bettertalker.app.ui.copilot.CopilotViewModel
@@ -1689,15 +1691,36 @@ private fun NoteChatHost(
     var pttStartIndex by androidx.compose.runtime.remember {
         androidx.compose.runtime.mutableStateOf(0)
     }
+    var pttConversational by androidx.compose.runtime.remember {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    var conversationalModeEnabled by androidx.compose.runtime.saveable.rememberSaveable {
+        androidx.compose.runtime.mutableStateOf(false)
+    }
+    val pttPressAutoChecked: () -> Unit = {
+        if (ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            if (ttsSpeaking) copilotVm.stopSpeaking()
+            if (chatBusy) copilotVm.stopGeneration()
+            ptt.pressAuto()
+        } else {
+            pttConversational = false
+        }
+    }
     val latestMessages by androidx.compose.runtime.rememberUpdatedState(messages)
     androidx.compose.runtime.DisposableEffect(ptt, copilotVm) {
         ptt.onTranscript = { text ->
             pttAwaiting = true
             pttSawBusy = false
             pttStartIndex = latestMessages.size
+            pttConversational = true
             copilotVm.send(text)
         }
-        ptt.onError = { pttError = it }
+        ptt.onError = {
+            pttError = it
+            pttConversational = false
+        }
         ptt.onStopSpeaking = { copilotVm.stopSpeaking() }
         ptt.onStopThinking = { copilotVm.stopGeneration() }
         onDispose {
@@ -1724,6 +1747,7 @@ private fun NoteChatHost(
             ptt.onResponseFinished(spoken = true)
         } else {
             ptt.onResponseFinished(spoken = false)
+            pttConversational = false
         }
         pttAwaiting = false
         pttSawBusy = false
@@ -1733,11 +1757,42 @@ private fun NoteChatHost(
         kotlinx.coroutines.delay(15_000)
         if (pttAwaiting) {
             ptt.onResponseFinished(spoken = false)
+            pttConversational = false
             pttAwaiting = false
         }
     }
+    androidx.compose.runtime.LaunchedEffect(chatBusy, pttAwaiting) {
+        if (chatBusy && pttConversational && !pttAwaiting) {
+            pttConversational = false
+        }
+    }
     androidx.compose.runtime.LaunchedEffect(ttsSpeaking) {
-        if (ttsSpeaking) ptt.onSpeakingStarted() else ptt.onSpeakingFinished()
+        if (ttsSpeaking) {
+            ptt.onSpeakingStarted()
+        } else {
+            val wasVoiceTurn = pttConversational
+            ptt.onSpeakingFinished()
+            // Conversational voice turn: after TTS ends, auto-resume listening in walkie
+            // with a guard delay to avoid capturing TTS tail/echo. Only for voice turns.
+            if (wasVoiceTurn && conversationalModeEnabled && !chatBusy && shouldAutoResumeConversationalTurn(
+                    conversational = pttConversational,
+                    walkieActive = walkieDefault && walkie,
+                    pttState = ptt.state.value,
+                    ttsSpeaking = ttsSpeaking,
+                )
+            ) {
+                kotlinx.coroutines.delay(700)
+                if (conversationalModeEnabled && !chatBusy && shouldAutoResumeConversationalTurn(
+                        conversational = pttConversational,
+                        walkieActive = walkieDefault && walkie,
+                        pttState = ptt.state.value,
+                        ttsSpeaking = ttsSpeaking,
+                    )
+                ) {
+                    pttPressAutoChecked()
+                }
+            }
+        }
     }
 
     if (walkieDefault && walkie) {
@@ -1751,44 +1806,72 @@ private fun NoteChatHost(
             ttsSpeaking = ttsSpeaking,
             onPttPress = pttPressChecked,
             onPttRelease = { ptt.release() },
-            onPttCancel = { ptt.cancel() },
+            onPttCancel = {
+                pttConversational = false
+                ptt.cancel()
+            },
             onOpenChat = {
+                pttConversational = false
+                ptt.cancel()
+                copilotVm.stopSpeaking()
                 walkie = false
                 fullFocusRequest = false
             },
             onOpenNote = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onOpenEditor()
             },
             onChangeNote = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onChangeNote()
             },
             onGeneralChat = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onGeneralChat()
             },
             onOpenMyOutlines = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onOpenMyOutlines()
             },
             onCreateNote = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onCreateNote()
             },
             onOpenSettings = {
+                pttConversational = false
                 ptt.cancel()
                 copilotVm.stopSpeaking()
                 onOpenSettings()
             },
             onOpenHelp = onOpenHelp,
-            onConfigureAi = { nav.navigate(Routes.MODEL) },
+            onConfigureAi = {
+                pttConversational = false
+                ptt.cancel()
+                copilotVm.stopSpeaking()
+                nav.navigate(Routes.MODEL)
+            },
             onRetry = { copilotVm.retry() },
+            conversationalEnabled = conversationalModeEnabled,
+            onToggleConversational = {
+                val next = !conversationalModeEnabled
+                conversationalModeEnabled = next
+                if (!next) {
+                    pttConversational = false
+                    if (ptt.state.value == PttState.Listening || ptt.state.value == PttState.Starting) {
+                        ptt.cancel()
+                    }
+                }
+            },
         )
     } else {
     ChatScreen(
