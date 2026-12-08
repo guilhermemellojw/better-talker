@@ -126,6 +126,7 @@ class GlobalAssistantViewModel(
 
     private var generationJob: Job? = null
     private var readerJob: Job? = null
+    private var lastSpokenAssistantText: String? = null
 
     fun send(text: String, fromVoice: Boolean = false) {
         val clean = text.trim()
@@ -167,7 +168,9 @@ class GlobalAssistantViewModel(
     }
 
     fun speak(text: String) {
-        voiceRouter.speak(prepareForSpeech(text))
+        val prepared = prepareForSpeech(text)
+        if (prepared.isNotBlank()) lastSpokenAssistantText = prepared
+        voiceRouter.speak(prepared)
     }
 
     fun stopSpeaking() = voiceRouter.stop()
@@ -239,6 +242,26 @@ class GlobalAssistantViewModel(
                 action = GlobalTurnAction.CONFIGURE_AI,
             )
             GlobalRoute.Help -> reply(HELP_REPLY)
+            GlobalRoute.ReadLast -> {
+                val last = lastSpokenAssistantText?.takeIf { it.isNotBlank() }
+                    ?: _turns.value.lastOrNull { !it.fromMe && it.text.isNotBlank() }?.text?.let { prepareForSpeech(it) }
+                if (last.isNullOrBlank()) {
+                    reply("Não há resposta do assistente para ler agora.")
+                } else {
+                    speak(last)
+                }
+            }
+            GlobalRoute.RepeatLast -> {
+                val text = lastSpokenAssistantText?.takeIf { it.isNotBlank() }
+                    ?: _turns.value.lastOrNull { !it.fromMe && it.text.isNotBlank() }?.text?.let { prepareForSpeech(it) }
+                if (text.isNullOrBlank()) {
+                    reply("Ainda não há nada para repetir.")
+                } else {
+                    voiceRouter.speak(text)
+                }
+            }
+            GlobalRoute.ReadSpeech -> readSpeech()
+            GlobalRoute.ReadTopic -> reply("Informe qual tópico você quer ouvir (abra o Preparo e escolha o tópico) ou diga o nome do tópico.")
             is GlobalRoute.Chat -> chat(route.text)
             is GlobalRoute.Confirm -> execute(route.pending)
             GlobalRoute.Cancel -> reply("Tudo bem.")
@@ -279,6 +302,25 @@ class GlobalAssistantViewModel(
             val note = GlobalNote(id, "Nova nota")
             _pending.value = GlobalPending.OpenNote(note)
             reply("Criei o esboço “Nova nota”. Quer que eu abra?")
+        }
+    }
+
+    private fun readSpeech() {
+        val noteId = boundNoteId.value
+        if (noteId.isNullOrBlank()) {
+            reply("Escolha um discurso primeiro (abra um esboço no Preparo ou diga “abrir meus esboços”).")
+            return
+        }
+        viewModelScope.launch {
+            val note = withContext(Dispatchers.IO) { db.noteDao().get(noteId) }
+            val text = note?.mdText?.trim().orEmpty()
+            if (text.isBlank()) {
+                reply("O discurso selecionado está vazio.")
+            } else {
+                // Limita para não falar demais de uma vez; P3 é incremento mínimo
+                val toSpeak = if (text.length > 2000) text.take(2000) + "… (trecho inicial)" else text
+                speak(toSpeak)
+            }
         }
     }
 
@@ -529,8 +571,12 @@ class GlobalAssistantViewModel(
             "Não consegui falar com a IA agora. Verifique a conexão e tente novamente."
         const val HELP_REPLY =
             "Posso listar e abrir esboços, criar um esboço novo, iniciar Treino/Palco " +
-                "e tirar dúvidas de oratória. Fale ou digite, por exemplo: " +
-                "“quais esboços tenho?”, “abrir o esboço Esperança” ou “iniciar treino”."
+                "e tirar dúvidas de oratória. Comandos de leitura (voz): " +
+                "“ler a última resposta” (última fala do assistente), " +
+                "“ler o discurso” (discurso/nota selecionado) e " +
+                "“ler o tópico selecionado”. " +
+                "Se não houver discurso/tópico, eu peço para você escolher. " +
+                "Exemplos: “quais esboços tenho?”, “abrir o esboço Esperança”, “iniciar treino”."
     }
 
     class Factory(

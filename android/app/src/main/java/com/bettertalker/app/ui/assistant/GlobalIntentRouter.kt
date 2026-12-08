@@ -42,6 +42,14 @@ sealed interface GlobalRoute {
     data class AskNoteForAction(val action: GlobalNoteAction) : GlobalRoute
     data object ConfigureAi : GlobalRoute
     data object Help : GlobalRoute
+    /** Voz-first P1: ler a última resposta do assistente. */
+    data object ReadLast : GlobalRoute
+    /** Voz-first P1: repetir a última leitura/última resposta lida. */
+    data object RepeatLast : GlobalRoute
+    /** P3: ler o discurso (nota vinculada). */
+    data object ReadSpeech : GlobalRoute
+    /** P3: ler o tópico selecionado (se não houver, VM pede escolha). */
+    data object ReadTopic : GlobalRoute
     data class Chat(val text: String) : GlobalRoute
     data class Confirm(val pending: GlobalPending) : GlobalRoute
     data object Cancel : GlobalRoute
@@ -106,6 +114,25 @@ object GlobalIntentRouter {
         "abrir", "abre", "abra", "mostrar", "mostra", "ir para o esboco",
         "abrir o esboco", "abrir a nota", "quero o esboco",
     )
+    private val READ_LAST_HINTS = listOf(
+        "ler o texto", "leia o texto", "ler texto", "leia texto",
+        "ler isso", "leia isso",
+        "ler a resposta", "leia a resposta",
+        "ler a ultima resposta", "leia a ultima resposta",
+    )
+    private val REPEAT_HINTS = listOf(
+        "repita", "repete", "pode repetir", "repetir", "repete por favor",
+    )
+    private val READ_SPEECH_HINTS = listOf(
+        "ler o discurso", "leia o discurso", "ler meu discurso",
+        "ler o texto do discurso", "leia o texto do discurso",
+        "ler texto do discurso", "leia texto do discurso",
+        "ler discurso",
+    )
+    private val READ_TOPIC_HINTS = listOf(
+        "ler o topico", "leia o topico", "ler o topico selecionado",
+        "leia o topico selecionado", "ler topico selecionado",
+    )
 
     fun route(
         text: String,
@@ -128,8 +155,33 @@ object GlobalIntentRouter {
         if (HELP_HINTS.any { norm.contains(it) }) return GlobalRoute.Help
         if (LIST_HINTS.any { norm.contains(it) }) return GlobalRoute.ListNotes
         if (CONFIG_AI_HINTS.any { norm.contains(it) }) return GlobalRoute.ConfigureAi
-        if (LIBRARY_HINTS.any { norm.contains(it) }) return GlobalRoute.OpenLibrary
-        if (MY_OUTLINES_HINTS.any { norm.contains(it) }) return GlobalRoute.OpenMyOutlines
+
+        val isNegation = norm.startsWith("nao") || " nao " in " $norm "
+        if (!isNegation) {
+            if (REPEAT_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.RepeatLast
+            if (READ_SPEECH_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadSpeech
+            if (READ_TOPIC_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadTopic
+            if (READ_LAST_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.ReadLast
+        }
+
+        if (!isNegation) {
+            // Biblioteca: só navegação explícita.
+            if (norm.contains("biblioteca") && !norm.contains("esboc") && !norm.contains("nota")) {
+                if (norm == "biblioteca" ||
+                    norm.contains("abrir") || norm.contains("abre") || norm.contains("abra") ||
+                    norm.contains("ir para") || norm.startsWith("ir ") ||
+                    norm.contains("quero") || norm.contains("mostrar") || norm.contains("mostra")
+                ) {
+                    return GlobalRoute.OpenLibrary
+                }
+            }
+            // Meus esboços: se fala de "meus esboc(os)" como alvo de navegação/lista
+            val hasMeusEsboc = norm.contains("meus esboc") || (norm.contains("esboc") && norm.contains("meus"))
+            if (hasMeusEsboc && !norm.contains("abrir o esboc") && !norm.contains("abrir a nota") && !norm.contains("revis")) {
+                return GlobalRoute.OpenMyOutlines
+            }
+        }
+
         if (PREPARE_HINTS.any { norm.contains(it) }) return GlobalRoute.OpenPrepare
         if (CREATE_HINTS.any { norm.contains(it) }) return GlobalRoute.CreateNote
 
@@ -139,8 +191,6 @@ object GlobalIntentRouter {
 
         if (wantsTrain || wantsPresent) {
             val action = if (wantsTrain) GlobalNoteAction.TRAIN else GlobalNoteAction.PRESENT
-            // "treinar o Ponto 1 do discurso sobre esperança" é pedido para
-            // abrir/fixar a nota; o treino em si começa depois, no walkie.
             val bindOnly = wantsTrain &&
                 (norm.contains("ponto ") || norm.contains("discurso"))
             val effective = if (bindOnly) GlobalNoteAction.OPEN else action
