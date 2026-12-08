@@ -546,6 +546,8 @@ class LocalHttpClient(HttpClient):
         self._endpoint = canonical_endpoint(base_url, allowed_port=allowed_port)
         self._allowed_port = allowed_port
         self.allow_write = allow_write
+        self.http_attempts = 0
+        self.post_attempts = 0
         if auth is not None and auth.endpoint != self._endpoint:
             raise cc.ContractError("credencial divergente do endpoint do cliente")
         self.auth = auth
@@ -588,6 +590,9 @@ class LocalHttpClient(HttpClient):
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(endpoint + path, data=data,
                                          headers=headers, method=method)
+        self.http_attempts += 1
+        if method == "POST":
+            self.post_attempts += 1
         try:
             with self.opener.open(request, timeout=10) as response:
                 raw = response.read()
@@ -984,6 +989,8 @@ class _OperationGuard:
     reservation: dict[str, Any]
     endpoint: str = DEFAULT_ENDPOINT
     consumed: bool = False
+    # P12.7/F3: validador centralizado (aprovação verificável + guards completos).
+    transmit_validator: Any = None
 
 
 class OpenCodeTransport(cc.Transport):
@@ -1013,6 +1020,8 @@ class OpenCodeTransport(cc.Transport):
         self.prepared_bodies: dict[str, dict[str, Any]] = {}
         self.calls: list[tuple[str, str]] = []
         self._guard: Optional[_OperationGuard] = None
+        # P12.7/F3: validador centralizado configurado pelo caminho real supervisionado.
+        self.transmit_validator: Any = None
 
     def bind_operation(self, guard: _OperationGuard) -> None:
         self._guard = guard
@@ -1270,8 +1279,26 @@ class OpenCodeTransport(cc.Transport):
         body = self.prepared_bodies.get(request.request_id)
         if body is None:
             raise cc.ContractError("requisição preparada não encontrada")
+        # P12.7/F3: fronteira efetiva de transmissão - aprovação verificável + guards.
+        guard_validator = getattr(guard, "transmit_validator", None)
+        transport_validator = getattr(self, "transmit_validator", None)
+
+        def _is_real_validator(v):
+            # P12.11/D: apenas fronteira P12.7 real; sem marcadores/atributos substitutos.
+            return v is not None and bool(getattr(v, "is_p127_boundary", False))
+
+        real_guard = guard_validator if _is_real_validator(guard_validator) else None
+        real_transport = transport_validator if _is_real_validator(transport_validator) else None
+        if self.is_real and real_guard is None and real_transport is None:
+            raise cc.AuthorizationError(
+                "transmissão real exige validador centralizado (aprovação verificável + guards)")
+        if real_transport is not None:
+            real_transport(claim=None, record=None, request=request)
+        if real_guard is not None and real_guard is not real_transport:
+            real_guard(claim=None, record=None, request=request)
         # Consome antes do POST: qualquer reentrada não pode repetir a tentativa.
         guard.consumed = True
+        self._last_payload_sha256 = request.envelope.payload_sha256
         target = request.envelope.target
         path = f"/api/session/{target.session_id}{PROMPT_SUFFIX}"
         response = self._post(path, body)
@@ -1366,8 +1393,11 @@ class OpenCodeTransport(cc.Transport):
         else:
             level, state = "not_observed", "not_observed"
         observed_id = recorded_id if recorded else (prompt_id if queued else None)
+        payload_sha256 = None
+        if self.last_receipt and isinstance(self.last_receipt.evidence, dict):
+            payload_sha256 = self.last_receipt.evidence.get("payload_sha256")
         return cc.OperationObservation(operation_id, state, observed_id,
-                                       tuple(reports), evidence, target, level, operation_id, None)
+                                       tuple(reports), evidence, target, level, operation_id, payload_sha256)
 
     def reports(self, operation_id: str) -> tuple[cc.MissionReport, ...]:
         if operation_id != self.pilot.operation_id:
@@ -1776,6 +1806,75 @@ class PilotExecutor:
                 payload_sha256=mission.payload_sha256,
                 target_key=tuple(mission.target.key()),
                 store=self.store, reservation=reservation, endpoint=self.endpoint)
+            # P12.11/D: fronteira operacional única - sem marcador substituto de prova.
+            _ex = self
+            class _ExecBoundaryValidator:
+                is_p127_boundary = True
+                def __call__(self, claim=None, record=None, request=None):
+                    _ex._validate(mission, authorization, prompt)
+                    store = _ex.store
+                    snap = getattr(store, "_snapshot", None)
+                    env = getattr(snap, "environment", getattr(store, "_environment", None))
+                    if env in {"FIXTURE", "SYNTHETIC"}:
+                        return
+                    # P12.13/F1: nenhum caminho real transmite sem fronteira supervisionada completa.
+                    if not all(hasattr(store, a) for a in ("_envelope", "_signature", "_allowlist", "_snapshot")):
+                        raise cc.AuthorizationError(
+                            "transmissão real bloqueada: evidência criptográfica P12.7 ausente na fronteira")
+                    from coord_real_pilot import verify_real_approval_at_boundary, _reload_revocations, _query_revocation_provider
+                    _sha = getattr(store, "_p127_executed_head_sha", None)
+                    # P12.16 Gap 2: sem fallback para reviewed_head_sha; vínculo explícito obrigatório.
+                    if not isinstance(_sha, str) or not _sha:
+                        raise cc.AuthorizationError(
+                            "transmissão real bloqueada: SHA efetivamente executado ausente/não vinculado")
+                    _allow_sim = bool(getattr(store, "_p127_allow_euid_owned_sim", False))
+                    _inner = getattr(getattr(_ex.transport, "client", None), "inner", getattr(_ex.transport, "client", None))
+                    _synthetic = bool(getattr(_inner, "synthetic_only", False)) and not bool(getattr(_inner, "real_transport_capable", False))
+                    # F1: fallback não exclusivo - só com store marcado E transporte não real-capaz.
+                    if _allow_sim and not _synthetic and bool(getattr(store, "_p127_synthetic_transport", False)) and not bool(getattr(_inner, "real_transport_capable", False)):
+                        _synthetic = True
+                    _real_capable = (not _allow_sim) and (not _synthetic)
+                    if _allow_sim and not _synthetic:
+                        raise cc.AuthorizationError("transmissão bloqueada: simulação exige transporte exclusivamente sintético")
+                    if _allow_sim and bool(getattr(_inner, "real_transport_capable", False)):
+                        raise cc.AuthorizationError("transmissão bloqueada: simulação não pode usar transporte real-capaz")
+                    operational_synthetic = (not _allow_sim) and bool(_synthetic)
+                    _require_cert_att = bool(_real_capable or operational_synthetic)
+                    # M1/R3: fonte confiável na fronteira efetiva.
+                    _rev_provider = getattr(store, "_p127_revocation_provider", None)
+                    if _rev_provider is not None:
+                        from coord_real_pilot import _query_revocation_provider, _trusted_revocation_provider
+                        try:
+                            _rev_provider = _trusted_revocation_provider(_rev_provider, real_capable=_real_capable or operational_synthetic)
+                            _rev = _query_revocation_provider(_rev_provider, store, mission, real_capable=_real_capable or operational_synthetic)
+                        except Exception as exc:
+                            raise cc.AuthorizationError(f"transmissão real bloqueada: revogação provider ({exc})") from exc
+                    else:
+                        if _real_capable:
+                            raise cc.AuthorizationError("transmissão real bloqueada: perfil operacional requer revocation_provider")
+                        _rev_src = getattr(store, "_p127_revocation_source_path", None)
+                        if not isinstance(_rev_src, str) or not _rev_src:
+                            raise cc.AuthorizationError(
+                                "transmissão real bloqueada: fonte operacional de revogação ausente/não vinculada")
+                        try:
+                            _rev = _reload_revocations(_rev_src, allow_euid_owned_sim=_allow_sim, store=store)
+                        except Exception as exc:
+                            raise cc.AuthorizationError(
+                                f"transmissão real bloqueada: revogação não recarregável ({exc})") from exc
+                    _manifest = getattr(store, "_p127_artifact_manifest", None)
+                    _att = getattr(store, "_p127_certified_manifest_attestation", None)
+                    if _require_cert_att and not isinstance(_att, dict):
+                        raise cc.AuthorizationError("transmissão real bloqueada: perfil operacional/sintético-terminal requer atestado de manifesto certificado")
+                    _explicit_absent = hasattr(store, "__dict__") and "_p127_artifact_manifest" in store.__dict__ and store.__dict__["_p127_artifact_manifest"] is None
+                    _allow_self_computed_pure_sim = bool(_allow_sim and _synthetic and not _require_cert_att and not _explicit_absent)
+                    verify_real_approval_at_boundary(
+                        store=store, mission=mission, now=_ex.clock(),
+                        revocations=_rev, executed_head_sha=_sha,
+                        artifact_manifest=_manifest,
+                        certified_manifest_attestation=_att,
+                        require_certified_attestation=_require_cert_att,
+                        allow_self_computed_pure_sim=_allow_self_computed_pure_sim)
+            guard.transmit_validator = _ExecBoundaryValidator()
             self.transport.bind_operation(guard)
             try:
                 # Revalidação imediata antes da tentativa única.

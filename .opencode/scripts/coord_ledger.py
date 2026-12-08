@@ -8,6 +8,7 @@ dependências e suficiente para reserva atômica e histórico auditável.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -115,6 +116,10 @@ class EvidenceDivergence(LedgerError):
 
 class AuthorizationMissing(LedgerError):
     """Autorização persistida ausente."""
+
+
+class AuthorizationRejected(LedgerError):
+    """Autorização assinada rejeitada pelo verificador/material."""
 
 
 class AuthorizationExpired(LedgerError):
@@ -558,6 +563,145 @@ class Ledger:
             raise LedgerStorageError(f"falha de transação: {exc}") from exc
         finally:
             conn.close()
+
+    def get_meta(self, key: str) -> str | None:
+        with self._read() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            return None if row is None else str(row["value"])
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._write() as conn:
+            conn.execute(
+                "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, value),
+            )
+
+    def advance_revocation_observation(
+        self, key: str, *, authorization_digest: str, mission_id: str | None,
+        operation_id: str | None, target_key: list | tuple | None,
+        reservation_id: str | None, lease_id: str | None,
+        anchor_epoch: int, service_epoch: int, checked_at: str,
+    ) -> dict[str, Any]:
+        """F4: check-and-advance atômico da observação de revogação em meta.
+
+        Falha fechada em corrupção, ausência, retrocesso de epoch/checked_at
+        ou divergência de vínculo. Executa em transação BEGIN IMMEDIATE única.
+        """
+        from datetime import datetime, timezone
+        def _parse(ts: str) -> datetime:
+            t = ts.replace("Z", "+00:00") if isinstance(ts, str) else ts
+            dt = datetime.fromisoformat(str(t))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt.astimezone(timezone.utc)
+        # F6: vínculos obrigatórios mínimos.
+        if not isinstance(authorization_digest, str) or not authorization_digest:
+            raise LedgerStateError("authorization_digest obrigatório para observação de revogação")
+        if not isinstance(mission_id, str) or not mission_id:
+            raise LedgerStateError("mission_id obrigatório para observação de revogação")
+        if not isinstance(operation_id, str) or not operation_id:
+            raise LedgerStateError("operation_id obrigatório para observação de revogação")
+        if not isinstance(target_key, (list, tuple)) or not list(target_key):
+            raise LedgerStateError("target_key obrigatório para observação de revogação")
+        target_key = list(target_key)
+        if reservation_id is not None and (not isinstance(reservation_id, str) or not reservation_id):
+            raise LedgerStateError("reservation_id inválido para observação de revogação")
+        if lease_id is not None and (not isinstance(lease_id, str) or not lease_id):
+            raise LedgerStateError("lease_id inválido para observação de revogação")
+        with self._write() as conn:
+            row = conn.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+            prev = None
+            if row is not None:
+                raw = row["value"]
+                if not isinstance(raw, str) or not raw:
+                    raise LedgerStorageError(f"observação de revogação corrompida: {key}")
+                try:
+                    prev = json.loads(raw)
+                except Exception as exc:
+                    raise LedgerStorageError(f"observação de revogação inválida: {key}") from exc
+                if not isinstance(prev, dict):
+                    raise LedgerStorageError(f"observação de revogação inválida: {key}")
+            if isinstance(prev, dict):
+                # F1: não completar silenciosamente registros persistidos inválidos.
+                if prev.get("schema") != "BT-COORD-REVOBS-V1":
+                    raise LedgerStorageError(f"observação de revogação com schema inválido: {key}")
+                od = prev.get("authorization_digest")
+                if not isinstance(od, str) or not od:
+                    raise LedgerStorageError(f"observação de revogação sem authorization_digest: {key}")
+                if od != authorization_digest:
+                    raise LedgerStateError("observação de revogação vinculada a digest divergente")
+                om = prev.get("mission_id"); oo = prev.get("operation_id")
+                if not isinstance(om, str) or not om:
+                    raise LedgerStorageError(f"observação de revogação sem mission_id: {key}")
+                if om != mission_id:
+                    raise LedgerStateError("observação de revogação vinculada a missão divergente")
+                if not isinstance(oo, str) or not oo:
+                    raise LedgerStorageError(f"observação de revogação sem operation_id: {key}")
+                if oo != operation_id:
+                    raise LedgerStateError("observação de revogação vinculada a operação divergente")
+                ot = prev.get("target_key")
+                if not isinstance(ot, list) or not ot:
+                    raise LedgerStorageError(f"observação de revogação sem target_key: {key}")
+                if ot != target_key:
+                    raise LedgerStateError("observação de revogação vinculada a destinatário divergente")
+                pa = prev.get("anchor_epoch"); ps = prev.get("service_epoch"); pc = prev.get("checked_at")
+                for _k, _v in (("anchor_epoch", pa), ("service_epoch", ps)):
+                    if not isinstance(_v, int) or isinstance(_v, bool) or _v < 0:
+                        raise LedgerStorageError(f"observação de revogação com {_k} inválido: {key}")
+                if not isinstance(pc, str) or not pc:
+                    raise LedgerStorageError(f"observação de revogação com checked_at inválido: {key}")
+                try:
+                    _pc_dt = _parse(pc)
+                except Exception as exc:
+                    raise LedgerStorageError(f"observação de revogação com checked_at inválido: {key}") from exc
+                orid = prev.get("reservation_id"); olid = prev.get("lease_id")
+                if orid is not None and (not isinstance(orid, str) or not orid):
+                    raise LedgerStorageError(f"observação de revogação com reservation_id inválido: {key}")
+                if olid is not None and (not isinstance(olid, str) or not olid):
+                    raise LedgerStorageError(f"observação de revogação com lease_id inválido: {key}")
+                # F6: não permitir perda/substituição silenciosa.
+                if isinstance(orid, str) and orid:
+                    if reservation_id != orid:
+                        raise LedgerStateError("observação de revogação vinculada a reserva divergente/ausente")
+                if isinstance(olid, str) and olid:
+                    if lease_id != olid:
+                        raise LedgerStateError("observação de revogação vinculada a lease divergente/ausente")
+                if isinstance(pa, int) and anchor_epoch < pa:
+                    raise LedgerStateError("rollback de anchor_epoch detectado; fail-closed")
+                if isinstance(ps, int) and service_epoch < ps:
+                    raise LedgerStateError("rollback de service_epoch detectado; fail-closed")
+                try:
+                    if _parse(checked_at) < _pc_dt:
+                        raise LedgerStateError("replay de checked_at detectado; fail-closed")
+                except LedgerStateError:
+                    raise
+                except Exception as exc:
+                    raise LedgerStorageError(f"checked_at inválido na observação: {exc}") from exc
+                # advance only
+                anchor_epoch = max(anchor_epoch, pa)
+                service_epoch = max(service_epoch, ps)
+                try:
+                    if _pc_dt > _parse(checked_at):
+                        checked_at = pc
+                except Exception:
+                    pass
+            payload = {
+                "schema": "BT-COORD-REVOBS-V1",
+                "authorization_digest": authorization_digest,
+                "mission_id": mission_id,
+                "operation_id": operation_id,
+                "target_key": list(target_key) if target_key is not None else None,
+                "reservation_id": reservation_id,
+                "lease_id": lease_id,
+                "anchor_epoch": int(anchor_epoch),
+                "service_epoch": int(service_epoch),
+                "checked_at": checked_at,
+            }
+            conn.execute(
+                "INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (key, json.dumps(payload, sort_keys=True, separators=(",", ":"))),
+            )
+            return payload
 
     def _harden_files(self) -> None:
         """Permissões privadas; nunca segue links nem altera diretórios alheios."""
@@ -1945,6 +2089,12 @@ class Ledger:
                 "attestation_sha256": attestation_sha,
                 "attestation_signature_sha256": hashlib.sha256(
                     bytes(attestation_signature)).hexdigest(),
+                # P10.17/F3-A: assinatura original persistida para verificação
+                # assimétrica sem segredo do assinante. Evidência legada sem
+                # este campo falha fechado.
+                "attestation_signature_b64": base64.b64encode(
+                    bytes(attestation_signature)).decode("ascii"),
+                "attestation": dict(attestation),
                 "receipt_sha256": receipt_sha,
                 "report_sha256": report_sha,
                 "evidence_sha256": evidence_sha,

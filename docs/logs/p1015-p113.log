@@ -1,0 +1,17 @@
+test_gap_supervisor_propose_next_sem_chamador_no_fluxo (p113real.RealIntegration.test_gap_supervisor_propose_next_sem_chamador_no_fluxo)
+GAP-S113-01: função existe, mas nenhum fluxo executável a chama. ... ok
+test_i01_relatorio_autenticado_recebido_pela_ponte (p113real.RealIntegration.test_i01_relatorio_autenticado_recebido_pela_ponte) ... ok
+test_i02_reconciliacao_e_completed_persistidos_no_ledger (p113real.RealIntegration.test_i02_reconciliacao_e_completed_persistidos_no_ledger) ... ok
+test_i03_supervisor_propose_next_sem_estado_anterior_falha (p113real.RealIntegration.test_i03_supervisor_propose_next_sem_estado_anterior_falha) ... ok
+test_i04_proxima_missao_proposed_apos_conclusao (p113real.RealIntegration.test_i04_proxima_missao_proposed_apos_conclusao) ... ok
+test_i05_reprocessamento_e_restart_sem_duplicidade (p113real.RealIntegration.test_i05_reprocessamento_e_restart_sem_duplicidade) ... ok
+test_i06a_relatorio_adulterado_bloqueado (p113real.RealIntegration.test_i06a_relatorio_adulterado_bloqueado) ... ok
+test_i06b_sha_divergente_bloqueado (p113real.RealIntegration.test_i06b_sha_divergente_bloqueado) ... ok
+test_i06c_destinatario_incompativel_bloqueado (p113real.RealIntegration.test_i06c_destinatario_incompativel_bloqueado) ... ok
+test_i07_sem_autorizacao_reserva_ou_transporte_implicito (p113real.RealIntegration.test_i07_sem_autorizacao_reserva_ou_transporte_implicito) ... ok
+test_sha_testado (p113real.RealIntegration.test_sha_testado) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.831s
+
+OK

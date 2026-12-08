@@ -136,7 +136,7 @@ def _canonical_scope(scope: str) -> str:
 
 
 def build_snapshot(mission: cc.MissionEnvelope, *, model: str,
-                   now: datetime) -> cla.MissionSnapshot:
+                   now: datetime, environment: str = "FIXTURE") -> cla.MissionSnapshot:
     """Recompõe o snapshot canônico a partir da missão #64 e da política #71."""
     return cla.MissionSnapshot(
         mission_id=mission.mission_id, operation_id=mission.operation_id,
@@ -148,7 +148,7 @@ def build_snapshot(mission: cc.MissionEnvelope, *, model: str,
         payload=dict(mission.payload), model=model,
         scope=_canonical_scope(mission.scope),
         acceptance_criteria=tuple(mission.acceptance_criteria),
-        environment="FIXTURE", reviewed_head_sha=pilot.executed_head_sha(),
+        environment=environment, reviewed_head_sha=pilot.executed_head_sha(),
         operational_digests=pilot.operational_file_digests(),
         max_transmissions=1, cost_ceiling_usd="0", free_only=True)
 
@@ -289,30 +289,56 @@ class AuthorityPort:
             nonce=parsed.nonce, signature=bytes(signature))
 
 
+ATTESTATION_NAMESPACE = "bt-coord-attestation-v1"
+
+
+def attestation_signing_bytes(*, authority_id: str, expected: cla.ExpectedReconciliation) -> bytes:
+    """Material canônico da atestação — assinado pelo atestador, verificado
+    pela chave pública (sem segredo do assinante)."""
+    material = {
+        "authority_id": authority_id,
+        "mission_id": expected.mission_id,
+        "authorization_digest": expected.authorization_digest,
+        "payload_sha256": expected.payload_sha256,
+        "receipt_sha256": expected.receipt_sha256,
+        "report_sha256": expected.report_sha256,
+        "evidence_sha256": expected.evidence_sha256,
+        "outcome": expected.outcome,
+    }
+    return cla.canonical_json(material).encode("utf-8")
+
+
 @dataclass
 class ReconciliationPort:
-    """Atestação terminal sintética — NÃO é autoridade humana real."""
+    """Verificador de atestação assimétrica — somente chave pública.
 
-    key: bytes
+    Não depende da chave privada do assinante nem de segredo compartilhado.
+    """
+
+    approver: cas.ApproverKey
+    namespace: str = ATTESTATION_NAMESPACE
 
     def verify_reconciliation(self, *, attestation: Any, signature: bytes,
                               expected: cla.ExpectedReconciliation,
                               now: datetime) -> cla.VerifiedReconciliation:
-        material = {
-            "authority_id": "synthetic-attestor", "mission_id": expected.mission_id,
-            "authorization_digest": expected.authorization_digest,
-            "payload_sha256": expected.payload_sha256,
-            "receipt_sha256": expected.receipt_sha256,
-            "report_sha256": expected.report_sha256,
-            "evidence_sha256": expected.evidence_sha256,
-            "outcome": expected.outcome,
-        }
-        digest = hashlib.sha256(cla.canonical_json(material).encode("utf-8")).hexdigest()
-        if bytes(signature) != hashlib.sha256(
-                self.key + digest.encode("utf-8")).digest():
-            raise cla.ReconciliationRejected("atestação sintética divergente")
+        if not isinstance(attestation, Mapping):
+            raise cla.ReconciliationRejected("atestação não é mapping")
+        authority_id = attestation.get("authority_id") or attestation.get("authority")
+        if not isinstance(authority_id, str) or not authority_id.strip():
+            raise cla.ReconciliationRejected("authority_id ausente")
+        authority_id = authority_id.strip()
+        if authority_id != self.approver.approver_id:
+            raise cla.ReconciliationRejected("authority_id divergente do verificador")
+        expected.validate()
+        data = attestation_signing_bytes(authority_id=authority_id, expected=expected)
+        ok, detail = cas.verify_openssh_signature(
+            data=data, signature=signature, approver=self.approver,
+            namespace=self.namespace)
+        if not ok:
+            raise cla.ReconciliationRejected(detail)
+        digest = hashlib.sha256(data).hexdigest()
         return cla.VerifiedReconciliation(
-            authority_id="synthetic-attestor", mission_id=expected.mission_id,
+            authority_id=authority_id, mission_id=expected.mission_id,
             authorization_digest=expected.authorization_digest,
             payload_sha256=expected.payload_sha256,
             receipt_sha256=expected.receipt_sha256,
@@ -323,19 +349,15 @@ class ReconciliationPort:
             signature=bytes(signature))
 
 
-def _attestation_signature(*, key: bytes, mission_id: str, authorization_digest: str,
-                           payload_sha256: str, receipt_sha256: str,
-                           report_sha256: str, evidence_sha256: str,
-                           outcome: str) -> bytes:
-    material = {
-        "authority_id": "synthetic-attestor", "mission_id": mission_id,
-        "authorization_digest": authorization_digest,
-        "payload_sha256": payload_sha256, "receipt_sha256": receipt_sha256,
-        "report_sha256": report_sha256, "evidence_sha256": evidence_sha256,
-        "outcome": outcome,
-    }
-    digest = hashlib.sha256(cla.canonical_json(material).encode("utf-8")).hexdigest()
-    return hashlib.sha256(key + digest.encode("utf-8")).digest()
+def sign_attestation(*, signer: SyntheticSigner, directory: str,
+                     expected: cla.ExpectedReconciliation,
+                     namespace: str = ATTESTATION_NAMESPACE) -> tuple[dict, bytes]:
+    """Assina atestação com chave privada descartável (assinante, não verificador)."""
+    authority_id = signer.approver_id
+    data = attestation_signing_bytes(authority_id=authority_id, expected=expected)
+    signature = signer.sign(data, namespace=namespace, directory=directory)
+    attestation = {"authority_id": authority_id, "outcome": expected.outcome}
+    return attestation, signature
 
 
 class SignedOperationStore(p14a.LedgerOperationStore):
@@ -352,21 +374,54 @@ class SignedOperationStore(p14a.LedgerOperationStore):
                  model: str, now: datetime, target: Any,
                  authorization_reference: str, authorization_canonical: str,
                  clock: Optional[Any] = None,
-                 cache_dir: Optional[str] = None) -> None:
+                 cache_dir: Optional[str] = None,
+                 signer: Any = None,
+                 allowlist: Any = None,
+                 envelope: Any = None,
+                 signature: Any = None,
+                 snapshot: Any = None,
+                 authority_verifier: Any = None,
+                 reconciliation_verifier: Any = None,
+                 allow_real_transport: bool = False,
+                 environment: str = "FIXTURE",
+                 db: Any = None) -> None:
         clock = clock or (lambda: now)
-        signer = SyntheticSigner(store_dir, persist=True)
-        allowlist = cas.ApproverAllowlist((signer.approver_key(now),))
-        snapshot = build_snapshot(mission, model=model, now=now)
-        envelope, signature = build_envelope(
-            snapshot, signer=signer, allowlist=allowlist, now=now,
-            directory=store_dir, approval_reference=authorization_reference)
-        db = ledger.Ledger(
-            os.path.join(store_dir, "ledger.db"),
-            project_id=mission.project_id, repository_id=mission.repository_id,
-            authority_verifier=AuthorityPort(allowlist=allowlist),
-            reconciliation_verifier=ReconciliationPort(key=b"p14b-synthetic"),
-            clock=clock,
-            policy={"allow_legacy_dispatch": False, "allow_real_transport": False})
+        self._environment = environment
+        self._allow_real_transport = bool(allow_real_transport)
+        real_mode = self._environment != "FIXTURE" or self._allow_real_transport
+        if real_mode:
+            if signer is None or isinstance(signer, SyntheticSigner):
+                raise cc.AuthorizationError(
+                    "caminho real exige autoridade externa configurável; "
+                    "SyntheticSigner proibido")
+            if allowlist is None or envelope is None or signature is None:
+                raise cc.AuthorizationError(
+                    "caminho real exige allowlist, envelope e assinatura externos")
+        if signer is None:
+            signer = SyntheticSigner(store_dir, persist=True)
+        if allowlist is None:
+            allowlist = cas.ApproverAllowlist((signer.approver_key(now),))
+        if snapshot is None:
+            snapshot = build_snapshot(mission, model=model, now=now, environment=self._environment)
+        if envelope is None or signature is None:
+            envelope, signature = build_envelope(
+                snapshot, signer=signer, allowlist=allowlist, now=now,
+                directory=store_dir, approval_reference=authorization_reference)
+        if authority_verifier is None:
+            authority_verifier = AuthorityPort(allowlist=allowlist)
+        if reconciliation_verifier is None:
+            if hasattr(signer, "approver_key"):
+                reconciliation_verifier = ReconciliationPort(approver=signer.approver_key(now))
+            else:
+                raise cc.AuthorizationError("reconciliation_verifier ausente para autoridade externa")
+        if db is None:
+            db = ledger.Ledger(
+                os.path.join(store_dir, "ledger.db"),
+                project_id=mission.project_id, repository_id=mission.repository_id,
+                authority_verifier=authority_verifier,
+                reconciliation_verifier=reconciliation_verifier, clock=clock,
+                policy={"allow_legacy_dispatch": False,
+                        "allow_real_transport": self._allow_real_transport})
         super().__init__(
             db, mission_id=mission.mission_id, operation_id=mission.operation_id,
             authorization_reference=authorization_reference,
@@ -381,8 +436,11 @@ class SignedOperationStore(p14a.LedgerOperationStore):
         self._allowlist = allowlist
         self._snapshot = snapshot
         self._envelope = envelope
-        self._envelope_mapping = envelope.canonical_material()
+        self._envelope_mapping = envelope.canonical_material() if hasattr(envelope, "canonical_material") else dict(envelope)
         self._signature = signature
+        self.store_dir = os.path.abspath(store_dir)
+        # P12.29/B1: diretório canônico para âncoras duráveis de F4.
+        self._f4_anchor_dir = self.cache_dir or os.path.dirname(str(self.db.db_path)) or self.store_dir
         self._digest = cas.authorization_digest(envelope)
         self._lease_id: Optional[str] = None
 
@@ -400,8 +458,12 @@ class SignedOperationStore(p14a.LedgerOperationStore):
         return self._lease_id or ""
 
     def _clean_evidence(self, evidence: Mapping[str, Any]) -> dict[str, Any]:
-        return {"source": "fixture", "environment": "FIXTURE",
-                "service_contacted": False, "transport_real": False,
+        env = self._environment
+        real = self._allow_real_transport and env != "FIXTURE"
+        return {"source": "opencode-api" if real else "fixture",
+                "environment": env,
+                "service_contacted": bool(real and evidence.get("service_contacted")),
+                "transport_real": bool(real and evidence.get("transport_real")),
                 "detail": cla.canonical_json(dict(evidence))[:4096]}
 
     def _receipt_from_evidence(self, evidence: Mapping[str, Any]) -> dict[str, Any]:
@@ -460,15 +522,17 @@ class SignedOperationStore(p14a.LedgerOperationStore):
         report_sha = hashlib.sha256(
             cla.canonical_json(report if report is not None else None).encode("utf-8")).hexdigest()
         evidence_sha = hashlib.sha256(cla.canonical_json(clean).encode("utf-8")).hexdigest()
-        signature = _attestation_signature(
-            key=b"p14b-synthetic", mission_id=self.mission_id,
-            authorization_digest=self._digest, payload_sha256=self.payload_hash,
-            receipt_sha256=receipt_sha, report_sha256=report_sha,
-            evidence_sha256=evidence_sha, outcome=target)
+        expected_rec = cla.ExpectedReconciliation(
+            mission_id=self.mission_id, authorization_digest=self._digest,
+            payload_sha256=self.payload_hash, receipt_sha256=receipt_sha,
+            report_sha256=report_sha, evidence_sha256=evidence_sha, outcome=target)
+        sign_dir = os.path.dirname(str(self.db.db_path))
+        attestation, signature = sign_attestation(
+            signer=self._signer, directory=sign_dir, expected=expected_rec)
         self.db.reconcile_signed(
             self.mission_id, authorization_digest=self._digest,
             lease_id=self._current_lease_id(), target_state=target,
-            attestation={"authority": "synthetic-attestor", "outcome": target},
+            attestation=attestation,
             attestation_signature=signature, report=report, evidence=clean,
             actor=self.actor)
 
@@ -579,7 +643,7 @@ def run_synthetic_journey(mission: cc.MissionEnvelope, *, store_dir: str,
         envelope_mapping = envelope.canonical_material()
         digest = cas.authorization_digest(envelope)
         authority = AuthorityPort(allowlist=allowlist)
-        reconciliation = ReconciliationPort(key=b"p14b-synthetic")
+        reconciliation = ReconciliationPort(approver=signer.approver_key(now))
         db = ledger.Ledger(
             os.path.join(store_dir, "ledger.db"), project_id=mission.project_id,
             repository_id=mission.repository_id, authority_verifier=authority,
@@ -677,10 +741,9 @@ def run_synthetic_journey(mission: cc.MissionEnvelope, *, store_dir: str,
             "payload_sha256": snapshot.payload_sha256,
             "completed_at": cc.iso(now),
         }
-        attestation = {"authority": "synthetic-attestor", "outcome": "COMPLETED"}
-        att_sig = _attestation_signature(
-            key=b"p14b-synthetic", mission_id=mission.mission_id,
-            authorization_digest=digest, payload_sha256=snapshot.payload_sha256,
+        expected_rec = cla.ExpectedReconciliation(
+            mission_id=mission.mission_id, authorization_digest=digest,
+            payload_sha256=snapshot.payload_sha256,
             receipt_sha256=hashlib.sha256(
                 cla.canonical_json(receipt).encode("utf-8")).hexdigest(),
             report_sha256=hashlib.sha256(
@@ -688,6 +751,8 @@ def run_synthetic_journey(mission: cc.MissionEnvelope, *, store_dir: str,
             evidence_sha256=hashlib.sha256(
                 cla.canonical_json(evidence).encode("utf-8")).hexdigest(),
             outcome="COMPLETED")
+        attestation, att_sig = sign_attestation(
+            signer=signer, directory=keys, expected=expected_rec)
         final = db.reconcile_signed(
             mission.mission_id, authorization_digest=digest, lease_id=lease.lease_id,
             target_state=ledger.COMPLETED, attestation=attestation,

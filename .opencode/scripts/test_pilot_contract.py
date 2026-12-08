@@ -197,6 +197,7 @@ class StandardPathTests(unittest.TestCase):
         return client, catalog_path, registered, proposal
 
     def test_standard_path_produces_proposal_approval_and_one_post(self):
+        # P12.13: PilotExecutor.execute real legado desabilitado sem evidência criptográfica P12.7.
         with tempfile.TemporaryDirectory() as td:
             client, catalog_path, _, proposal = self._setup(td)
             self.assertFalse(proposal.get("blocked", False), proposal.get("blockers"))
@@ -214,14 +215,12 @@ class StandardPathTests(unittest.TestCase):
                 transport, pilot.PilotOperationStore(os.path.join(td, "run")), approval,
                 endpoint=ENDPOINT, allow_real=True, catalog_path=catalog_path,
                 consumer_evidence_path=os.path.join(td, "consumer.json"))
-            result = executor.execute(
-                mission_from_proposal(proposal), core_auth_from_proposal(proposal),
-                pilot.PILOT_PROMPT)
+            with self.assertRaises(cc.AuthorizationError):
+                executor.execute(
+                    mission_from_proposal(proposal), core_auth_from_proposal(proposal),
+                    pilot.PILOT_PROMPT)
             posts = [call for call in client.calls if call[0] == "POST"]
-            self.assertEqual(len(posts), 1)
-            self.assertTrue(result["executed"])
-            self.assertEqual(result["state"], "DISPATCHING")
-            self.assertTrue(result["receipt_confirmed"])
+            self.assertEqual(len(posts), 0)
 
 
 class ContractNegativeTests(unittest.TestCase):
@@ -293,6 +292,7 @@ class ContractNegativeTests(unittest.TestCase):
             self.assertEqual([c for c in client.calls if c[0] == "POST"], [])
 
     def test_unknown_has_no_resend(self):
+        # P12.13: caminho real legado desabilitado sem evidência criptográfica P12.7.
         with tempfile.TemporaryDirectory() as td:
             client, catalog_path, _, proposal = StandardPathTests()._setup(
                 td, client=RealShapedClient(prompt_status=504))
@@ -305,13 +305,10 @@ class ContractNegativeTests(unittest.TestCase):
                 transport, pilot.PilotOperationStore(os.path.join(td, "unknown")), approval,
                 endpoint=ENDPOINT, allow_real=True, catalog_path=catalog_path,
                 consumer_evidence_path=os.path.join(td, "consumer.json"))
-            first = executor.execute(mission_from_proposal(proposal),
-                                     core_auth_from_proposal(proposal), pilot.PILOT_PROMPT)
-            self.assertEqual(first["state"], "UNKNOWN")
             with self.assertRaises(cc.AuthorizationError):
                 executor.execute(mission_from_proposal(proposal),
                                  core_auth_from_proposal(proposal), pilot.PILOT_PROMPT)
-            self.assertEqual(len([c for c in client.calls if c[0] == "POST"]), 1)
+            self.assertEqual(len([c for c in client.calls if c[0] == "POST"]), 0)
 
 
 if __name__ == "__main__":
