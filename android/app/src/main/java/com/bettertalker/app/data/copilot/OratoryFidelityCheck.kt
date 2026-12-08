@@ -25,11 +25,17 @@ object OratoryFidelityCheck {
         /** Referências de outros pontos que vazaram para este. */
         val leakedReferences: List<String>,
         /** Números citados sem apoio literal no conteúdo autorizado. */
-        val unsupportedNumbers: List<String>
+        val unsupportedNumbers: List<String>,
+        /** Referência do S-34 sem conteúdo local: pode ser MENCIONADA como pendente. */
+        val pendingSourceReferences: List<String> = emptyList(),
+        /** Ref disponível na nota/TNM, mas fora do escopo autorizado do ponto. */
+        val outOfScopeReferences: List<String> = emptyList(),
+        /** Atribuição de afirmação a fonte pendente/fora de escopo: bloqueante. */
+        val unsupportedAttributions: List<String> = emptyList(),
     ) {
         val ok: Boolean
             get() = inventedReferences.isEmpty() && leakedReferences.isEmpty() &&
-                unsupportedNumbers.isEmpty()
+                unsupportedNumbers.isEmpty() && unsupportedAttributions.isEmpty()
     }
 
     /** "Tiago 2:17", "João 17:17", "w24.02" — formas que citamos no texto. */
@@ -105,12 +111,18 @@ object OratoryFidelityCheck {
         // autorizada por CONTERÇÃO, não por igualdade.
         // #16-fix-f: ranges do S-34 ("Jó 38:31-33") autorizam também os
         // versículos individuais que o modelo cita (38:31, 38:32, 38:33).
-        val allAllowedRefs = allowedRefs + extraAuthorizedRefs.filter { it.isNotBlank() }
-        val allowedKeys = (allAllowedRefs + allAllowedRefs.flatMap { RefCanonicalizer.expandRanges(it) })
-            .map { normalizeRef(it) }
+        val specAllowedRefs = allowedRefs
+        val extraAllowedRefs = extraAuthorizedRefs.filter { it.isNotBlank() }
+        fun keysOf(list: List<String>) =
+            (list + list.flatMap { RefCanonicalizer.expandRanges(it) }).map { normalizeRef(it) }
+        val specAllowedKeys = keysOf(specAllowedRefs)
+        val extraAllowedKeys = keysOf(extraAllowedRefs)
+        val allowedKeys = specAllowedKeys + extraAllowedKeys
 
         val invented = mutableListOf<String>()
         val leakedRefs = mutableListOf<String>()
+        val outOfScopeRefs = mutableListOf<String>()
+        val unsupportedAttrs = mutableListOf<String>()
         // T2 — vazamento de referência do ponto seguinte DENTRO de 〈sugestão〉
         // não é falha factual (criação pode citar a conexão), mas referência
         // inventada e número sem apoio continuam contando (regra de ouro).
@@ -122,7 +134,19 @@ object OratoryFidelityCheck {
             if (!allowedKeys.any { it.contains(key) || key.contains(it) }) {
                 val other = belongsToOtherSection(m.value, spec)
                 if (other && inSuggestion(m.range.first, spans)) continue
-                if (other) leakedRefs += m.value else invented += m.value
+                if (other) {
+                    leakedRefs += m.value
+                } else if (extraAllowedKeys.any { it.contains(key) || key.contains(it) }) {
+                    outOfScopeRefs += m.value
+                    if (attributesClaim(generatedText, m.value)) unsupportedAttrs += m.value
+                } else {
+                    invented += m.value
+                }
+            } else if (!specAllowedKeys.any { it.contains(key) || key.contains(it) }) {
+                // Referência do dossiê fora do ponto: citar como contexto é
+                // legítimo, atribuir afirmação a ela não.
+                outOfScopeRefs += m.value
+                if (attributesClaim(generatedText, m.value)) unsupportedAttrs += m.value
             }
         }
         for (m in PUB_RE.findAll(generatedText)) {
@@ -130,8 +154,25 @@ object OratoryFidelityCheck {
             if (!allowedKeys.any { it.contains(key) || key.contains(it) }) {
                 val other = belongsToOtherSection(m.value, spec)
                 if (other && inSuggestion(m.range.first, spans)) continue
-                if (other) leakedRefs += m.value else invented += m.value
+                if (other) {
+                    leakedRefs += m.value
+                } else if (isPendingPublication(m.value, spec)) {
+                    // pendente: menção bibliográfica é permitida
+                    if (attributesClaim(generatedText, m.value)) unsupportedAttrs += m.value
+                } else if (extraAllowedKeys.any { it.contains(key) || key.contains(it) }) {
+                    outOfScopeRefs += m.value
+                    if (attributesClaim(generatedText, m.value)) unsupportedAttrs += m.value
+                } else {
+                    invented += m.value
+                }
+            } else if (!specAllowedKeys.any { it.contains(key) || key.contains(it) }) {
+                outOfScopeRefs += m.value
+                if (attributesClaim(generatedText, m.value)) unsupportedAttrs += m.value
             }
+        }
+        val pendingRefs = pendingPublicationMentions(generatedText, spec)
+        for (ref in pendingRefs) {
+            if (attributesClaim(generatedText, ref)) unsupportedAttrs += ref
         }
 
         // Números: só os que existem no conteúdo autorizado contam como apoiados.
@@ -155,7 +196,63 @@ object OratoryFidelityCheck {
             .distinct()
             .toList()
 
-        return Report(invented.distinct(), leakedRefs.distinct(), unsupported)
+        return Report(
+            invented.distinct(),
+            leakedRefs.distinct(),
+            unsupported,
+            (pendingRefs + pendingRefs.filter { isPendingPublication(it, spec) }).distinct(),
+            outOfScopeRefs.distinct(),
+            unsupportedAttrs.distinct(),
+        )
+    }
+
+    /** Publicação ausente do acervo: rótulo do S-34 sem texto recuperado. */
+    private fun isPendingPublication(label: String, spec: OratoryGeneration.Spec): Boolean {
+        val date = dateOf(label) ?: return false
+        return spec.current?.references.orEmpty().any { ref ->
+            ref.text == null && ref.type != S34RefType.BIBLE && dateOf(ref.label) == date
+        }
+    }
+
+    private fun dateOf(label: String): String? =
+        Regex("""(\d{1,2})\s*[/\-.]\s*(\d{1,2})""").find(label)?.let {
+            "${it.groupValues[1].padStart(2, '0')}/${it.groupValues[2].padStart(2, '0')}"
+        }
+
+    /** Detecta "Despertai! 12/08" / "Despertai! de 12/08" e nomes análogos. */
+    private fun pendingPublicationMentions(
+        text: String,
+        spec: OratoryGeneration.Spec,
+    ): List<String> {
+        if (spec.current?.references.orEmpty().none { it.text == null && it.type != S34RefType.BIBLE }) {
+            return emptyList()
+        }
+        val named = Regex(
+            """(?i)\b(?:despertai!?|sentinela|awake!?|watchtower)[^.\n]{0,60}?\d{1,2}\s*/\s*\d{1,2}\b""",
+        ).findAll(text).map { it.value.trim() }.toList()
+        val coded = PUB_RE.findAll(text).map { it.value.trim() }
+            .filter { isPendingPublication(it, spec) }.toList()
+        return (named + coded).distinct()
+    }
+
+    private val ATTRIBUTION_RE = Regex(
+        "(?i)(com base em|segundo|de acordo com|baseado em|conforme|afirma|mostra|ensina|prova|demonstra|texto central)",
+    )
+
+    /** A referência [token] está numa sentença que atribui conteúdo a ela? */
+    private fun attributesClaim(text: String, token: String): Boolean {
+        if (token.isBlank()) return false
+        val index = text.indexOf(token, ignoreCase = true)
+        if (index < 0) return false
+        // Não dividir em '!' porque nomes como "Despertai!" contêm o sinal.
+        val start = maxOf(text.lastIndexOf('.', index), text.lastIndexOf('\n', index)) + 1
+        val candidates = listOf(
+            text.indexOf('.', index + token.length),
+            text.indexOf('\n', index + token.length),
+        ).filter { it >= 0 }
+        val end = candidates.minOrNull() ?: text.length
+        val window = text.substring(start, end)
+        return ATTRIBUTION_RE.containsMatchIn(window)
     }
 
     /**

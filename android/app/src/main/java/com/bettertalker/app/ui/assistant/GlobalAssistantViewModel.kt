@@ -16,8 +16,11 @@ import com.bettertalker.app.data.library.GlobalLibraryTool
 import com.bettertalker.app.data.llm.DeepSeekProvider
 import com.bettertalker.app.data.llm.LlmAction
 import com.bettertalker.app.data.llm.LlmRequest
+import com.bettertalker.app.data.llm.DefaultProviderSource
 import com.bettertalker.app.data.llm.ProviderFactory
+import com.bettertalker.app.data.llm.ProviderSource
 import com.bettertalker.app.data.prefs.SettingsStore
+import com.bettertalker.app.data.repo.CopilotRepository
 import com.bettertalker.app.data.repo.NotesRepository
 import com.bettertalker.app.data.util.newId
 import com.bettertalker.app.data.voice.VoiceRouter
@@ -93,6 +96,10 @@ class GlobalAssistantViewModel(
     private val notesRepo: NotesRepository,
     private val voiceRouter: VoiceRouter,
     private val libraryTool: GlobalLibraryTool = GlobalLibraryTool.from(db),
+    /** BETA-TESTABILITY/P10 — seam de provider; default = produção. */
+    private val providerSource: ProviderSource = DefaultProviderSource,
+    /** BETA-LOCAL/P17 — leitura bíblica local; default = TNM indexada. */
+    private val bibleReader: GlobalBibleReader = RoomGlobalBibleReader(CopilotRepository(db)),
 ) : ViewModel() {
 
     private val _turns = MutableStateFlow<List<GlobalTurn>>(emptyList())
@@ -239,6 +246,7 @@ class GlobalAssistantViewModel(
                 action = GlobalTurnAction.CONFIGURE_AI,
             )
             GlobalRoute.Help -> reply(HELP_REPLY)
+            is GlobalRoute.BibleRead -> bibleRead(route.text)
             is GlobalRoute.Chat -> chat(route.text)
             is GlobalRoute.Confirm -> execute(route.pending)
             GlobalRoute.Cancel -> reply("Tudo bem.")
@@ -282,6 +290,35 @@ class GlobalAssistantViewModel(
         }
     }
 
+    /**
+     * J05/P17 — leitura literal no Assistente global: TNM indexada, resposta
+     * LOCAL e nenhuma chamada ao provider. Se o versículo não for recuperável,
+     * o próprio plano J05 devolve a falha honesta e as bases pendentes.
+     */
+    private fun bibleRead(text: String) {
+        _busy.value = true
+        generationJob?.cancel()
+        generationJob = viewModelScope.launch {
+            try {
+                val read = withContext(Dispatchers.IO) { bibleReader.read(text) }
+                reply(message = read.body, sources = emptyList())
+                if (read.bases.isNotEmpty()) {
+                    reply(
+                        message = "Faltam estas bases:",
+                        action = GlobalTurnAction.OPEN_LIBRARY,
+                        sources = emptyList(),
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                reply(ERROR_REPLY, GlobalTurnAction.RETRY, error = true)
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
     private fun chat(text: String) {
         _busy.value = true
         generationJob = viewModelScope.launch {
@@ -309,8 +346,8 @@ class GlobalAssistantViewModel(
                     return@launch
                 }
 
-                val remote = ProviderFactory.resolveRemote(settings, app)
-                if (!ProviderFactory.useRemoteRoute(remote)) {
+                val remote = providerSource.resolveRemote(settings, app)
+                if (!providerSource.useRemoteRoute(remote)) {
                     reply(
                         message = localNoKeyReply(library),
                         action = GlobalTurnAction.CONFIGURE_AI,
@@ -318,7 +355,7 @@ class GlobalAssistantViewModel(
                     )
                     return@launch
                 }
-                val provider = ProviderFactory.createFor(
+                val provider = providerSource.createFor(
                     remote,
                     app,
                     DeepSeekProvider.CHAT_REASONING_EFFORT,
