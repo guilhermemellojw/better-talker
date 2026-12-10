@@ -5,7 +5,7 @@
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `797f04f4a8a8e11579c7b79fd03b26e6b825355b`
 - Checks da `main` consultada: **Pendente**
-- PRs encontrados na janela de consulta: **114** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-07.
+- PRs encontrados na janela de consulta: **115** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-10.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -17,13 +17,14 @@
 | Referências e UX | 2 | 12 | 0 |
 | TRUST | 2 | 14 | 0 |
 | Beta e infraestrutura | 9 | 11 | 0 |
-| Documentação | 4 | 10 | 0 |
+| Documentação | 5 | 10 | 0 |
 | Outros | 13 | 13 | 0 |
 
 ## PRs abertos
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
+| [#119 — docs(coord): P56 — Governança Inteligente de Engenharia (Draft)](https://github.com/guilhermemellojw/better-talker/pull/119) | Documentação | `6a2e87a69eaa` | Verde (com ignorados) |
 | [#116 — test(mentor): P2.3 canonical benchmark + block metrics (stacked on #109) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/116) | Mentor | `cc59da765e3f` | Verde (com ignorados) |
 | [#115 — feat(stage): TRAINING-UX/P1 feedback acionável para leigos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/115) | Referências e UX | `5ebb8f971cfe` | Verde |
 | [#114 — VOICE-FIRST/P1: comandos globais de voz (rotas + restrições) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/114) | Outros | `ec601f47208b` | Verde |
@@ -96,12 +97,12 @@
 
 ## Métricas operacionais observáveis
 
-- Janela efetiva da coleta: 2026-11-16 a 2026-12-07 (até 300 PRs, ordenados por `updated_at`).
-- PRs abertos: **32**; desses, Drafts: **31**.
+- Janela efetiva da coleta: 2026-11-16 a 2026-12-10 (até 300 PRs, ordenados por `updated_at`).
+- PRs abertos: **33**; desses, Drafts: **32**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-12=1, 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
-- Mediana de idade dos PRs abertos: 7.7 dias (referência fixa: 2026-12-07).
-- Estados de check dos PRs abertos: Falhou=1, Verde=14, Verde (com ignorados)=17.
+- Mediana de idade dos PRs abertos: 10.8 dias (referência fixa: 2026-12-10).
+- Estados de check dos PRs abertos: Falhou=1, Verde=14, Verde (com ignorados)=18.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
