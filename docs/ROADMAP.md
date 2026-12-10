@@ -309,3 +309,40 @@ Consultar GitHub e [TEAM_COORDINATION.md](TEAM_COORDINATION.md) antes de atribui
 ## Adendo — diretriz de engenharia da automação P52–P55 (07/12/2026)
 
 A meta de planejamento da automação dos agentes é 26/12/2026, sem garantia de entrega e sem alterar marcos do produto. Aplicar [D-012 / Política Open Source](operations/AUTOMATION_OPEN_SOURCE_POLICY.md): P52 prioriza certificação e arquitetura existente; P53 avalia seletivamente gestão de modelos/provedores/franquias e distribuição; P54 privilegia componentes menores de supervisão e recuperação; P55 preserva independência e isolamento por projeto. Limitar a avaliação externa a duas horas acumuladas por missão, somando todas as soluções e agentes participantes, salvo autorização expressa e prévia do mantenedor. Não antecipar fases, criar missões de pesquisa desnecessárias, substituir componentes homologados ou ativar fallback P52. LiteLLM e OpenCode SDK são exemplos a avaliar na P53, não dependências aprovadas. Este adendo documental não declara progresso, não muda prioridades do produto e não autoriza execução ou merge.
+
+
+## P56 — Governança Inteligente de Engenharia (proposta de 10/12/2026)
+
+**Estado:** proposta de planejamento, solicitada pelo mantenedor. Não é missão ativa, implementação, certificação ou autorização de merge. Preservar P53 (coordenação), P54 (continuidade) e P55 (reutilização/isolamento por projeto), suas prioridades, gates e limites. A P56 é evolução posterior, não bloqueia a entrega das fases anteriores nem altera a meta de planejamento de 26/12. Não criar novo sistema de coordenação.
+
+**Objetivo:** transformar a automação de agentes em infraestrutura reutilizável de engenharia de software, capaz de descobrir riscos e disciplinas aplicáveis a uma solicitação, propor verificações e exigir evidências proporcionais ao risco mesmo quando o mantenedor não conhece previamente a técnica. Mentoria humana permanece separada e opcional; não depende permanentemente de ChatGPT nem de um provedor específico. Não promete descobrir todos os riscos ou garantir ausência de defeitos.
+
+### Sequência proposta (nomes provisórios, cada etapa com autorização e certificação próprias)
+
+| Etapa | Entrega | Gate de saída |
+|---|---|---|
+| P56A — Discovery | Inventário do supervisor, grafo/ledger, contratos de missão, QA, autoridade, ferramentas e evidências existentes; matriz reaproveitar/estender/ausente; ADR de integração | Revisão independente com referências a código, testes e SHA; sem duplicar infraestrutura |
+| P56B — Catálogo de políticas | Catálogo declarativo versionado, independente de linguagem; perfis/adaptadores por stack; classificação de risco e aplicabilidade | Schemas validados, políticas rastreáveis, testes de consistência, versões e conflitos |
+| P56C — Classificação e grafo | Classificar missão, mapear impactos, gerar grafo de verificações e critérios de aceitação com justificativas, dependências e ferramentas | Detectar ciclos, riscos omitidos em fixtures, falsos positivos, políticas incompatíveis, dados ausentes e evidências obsoletas |
+| P56D — Evidência e Shadow | Adaptadores determinísticos, execução apenas autorizada, resultados vinculados a revisão/ambiente/artefato; comparação com QA humano independente | Shadow somente observacional, sem interferir em despacho ou aprovação; métricas e testes adversariais |
+| P56E — Enforcement e portabilidade | Piloto supervisionado de gates vinculados ao coordenador existente, promoção gradual e reversível, isolamento por projeto | Certificação independente, autorização humana explícita, rollback testado e piloto em pelo menos dois perfis de projeto distintos |
+
+### Contrato mínimo
+
+- Taxonomia inicial: requisitos/aceitação; arquitetura/modularidade; algoritmos e estruturas de dados; desempenho/recursos; bancos de dados (índices, consultas, migrações, concorrência, transações, integridade); qualidade/testes; segurança/privacidade; confiabilidade/observabilidade/recuperação; acessibilidade e experiência quando aplicáveis; manutenção/compatibilidade e cadeia de suprimentos.
+- O classificador de IA sugere riscos, não concede autoridade e não aprova sua própria entrega. Regras explícitas e versionadas determinam verificações mínimas por tipo de mudança e criticidade; não depender exclusivamente de inferência do modelo. Incerteza relevante gera investigação ou revisão humana, não uma falsa conclusão.
+- Reutilizar grafo e ledger existentes onde adequados, comprovados na P56A. Separar dependências de execução e dependências de evidência; representar missão → risco → política → verificação → evidência → decisão. Validar grafo acíclico de execução; conflitos ou ciclos impedem promoção em modo de enforcement.
+- Verificação deve ter ID estável, versão da política, aplicabilidade e justificativa, critério objetivo, ferramenta/ambiente, dependências, responsável e evidência exigida. Evidência inclui resultado, comando ou método, SHA/revisão, ambiente, artefato/digest e proveniência; não aceitar narrativa ou relatório autodeclarado como prova suficiente.
+- Estados mínimos sugeridos: PASS, FAIL, BLOCKED, UNKNOWN e NOT_APPLICABLE (justificado e revisável). Resultado ausente, obsoleto, contraditório ou não verificável nunca equivale a PASS. Em Shadow, apenas recomendar; em enforcement, verificações obrigatórias pendentes impedem aprovação. Exceção somente pelo fluxo de autoridade existente, explícita, registrada, limitada e sem falsificar o resultado.
+- QA independente proporcional ao risco: autor não certifica a própria alteração. Preservar assinaturas/autoridade, escopo, isolamento de worktrees e projetos, orçamento Free First e custo adicional zero sem autorização, limites operacionais e política D-012. Conteúdo de repositório e saídas de agentes são dados não confiáveis; não podem alterar políticas ou autorizar ferramentas.
+- Perfis iniciais sugeridos: Android/Room, backend/banco SQL e aplicações web/geoespaciais, com núcleo comum e adaptadores substituíveis. Nenhum acesso a dados reais, produção, dispositivo, credencial ou outro projeto é concedido por este documento. Preferir fixtures sintéticas, ferramentas locais e componentes existentes.
+
+### Exemplo e matriz de homologação
+
+Caso de referência: melhorar a latência ao cadastrar uma casa com 3.000 registros no HealthAgentForms. Identificar o caminho de inserção e consultas, medir baseline e pós-alteração em volumes controlados (incluindo 3.000 e volumes maiores), latência p50/p95, memória quando relevante, plano SQL/índices se pertinentes, integridade, duplicidade e regressões. Definir limites de aceite antes da correção com base em baseline e requisitos; não presumir que o banco seja a causa. Executar apenas em ambiente autorizado com dados sintéticos.
+
+Fixtures obrigatórias: classificação de mudança pequena versus crítica; risco importante omitido pelo modelo; sugestão irrelevante; evidência forjada, ausente ou vinculada a SHA errado; falha real versus teste que não reproduz o problema; ciclo/conflito de políticas; indisponibilidade de ferramenta/modelo; tentativa de autocertificação; exceção sem autorização; tentativa de cruzar projetos; retomada após interrupção; Shadow sem efeitos colaterais; bloqueio efetivo e rollback no piloto autorizado.
+
+Medir cobertura dos riscos de referência, falsos negativos/positivos, verificações desnecessárias, completude e validade de evidências, custo/latência da governança e concordância com QA independente. Definir limiares de promoção antes do piloto; nenhum falso PASS nos cenários críticos obrigatórios. Comparar com fluxo atual para demonstrar ganho de qualidade sem burocracia desproporcional.
+
+**Próximo passo, quando autorizado:** P56A, auditoria somente leitura da arquitetura certificada e dos contratos atuais; entregar proposta de integração e backlog fatiado. Nenhuma adoção de dependência, alteração de runtime, missão automática, merge ou ativação de gate por este adendo.
