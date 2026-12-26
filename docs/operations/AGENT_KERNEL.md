@@ -152,7 +152,7 @@ Em conflito, vale esta ordem (o item acima vence o de baixo):
 GitHub (código, HEAD, PR, CI, merge) é a fonte de verdade do **estado**;
 documento nenhum substitui essa verificação. Snapshot velho não autoriza nada.
 
-## 5. Modelos e custo — Free First com pool (D-007/D-009/D-013)
+## 5. Modelos e custo — Free First com pool e pago com critério (D-007/D-009/D-013/D-014)
 
 - **Pool de gratuitos com rotação:** A–E (e a coordenação) usam **todos os
   modelos gratuitos disponíveis** no catálogo vigente que atendam ao
@@ -164,19 +164,28 @@ documento nenhum substitui essa verificação. Snapshot velho não autoriza nada
   Disponibilidade de variante gratuita não é permanente. Gratuidade não se
   infere pelo nome: vale a categoria explícita de custo
   (`free` / `included` / `additional` / `unknown`); `unknown` nunca é gratuito.
-- **Limite atingido:** recomenda-se/troca-se para **outro gratuito do pool**.
-  Troca efetiva de modelo de sessão exige autorização do mantenedor e
+- **Limite atingido:** recomenda-se/troca-se para **outro gratuito do pool**;
+  pool esgotado pode cair em **pago da franquia Go** pelo critério abaixo
+  (D-014), sem pausar aguardando autorização caso a caso. Troca efetiva de
+  modelo de sessão fora dos critérios exige autorização do mantenedor e
   executor separado — o motor de seleção só recomenda. Modelo atual
   gratuito, elegível e disponível é preservado; disponibilidade
   desconhecida não é causa confirmada de substituição.
-- **Fallback econômico:** DeepSeek Flash — variante gratuita primeiro;
-  variante OpenCode Go (`opencode-go/deepseek-v4.1-flash`) só quando
-  disponível **e autorizada**. Premium (ex.: GLM-5.3, DeepSeek Pro) só
-  excepcional, com necessidade demonstrada e autorização registrada.
+- **Pago com critério (D-014):** gratuito do pool primeiro, quando
+  disponível **e eficiente** para a tarefa. Pago incluído na franquia Go
+  (ex.: `opencode-go/deepseek-v4.1-flash`) entra quando o pool esgotar,
+  quando a avaliação integrada mostrar gratuito falhando/caro em retrabalho
+  naquele tipo de tarefa, ou quando a tarefa exigir qualidade não entregue
+  pelo gratuito. **Avaliação integrada:** cada missão registra modelo,
+  custo, tokens, sucesso/falha e retrabalho — a nota por tipo de tarefa
+  alimenta o critério. Premium além da franquia (ex.: GLM-5.3, DeepSeek
+  Pro) só excepcional, com necessidade demonstrada e autorização registrada.
 - **Três categorias, distintas:** gratuito (custo nominal 0) ≠ incluído na
-  franquia Go (não equivale necessariamente a cobrança adicional) ≠
-  consumo extraordinário (**não autorizado**). Sem autorização válida,
-  nenhum `included`/`additional` é selecionado (`NEEDS_AUTHORIZATION`).
+  franquia Go (não equivale necessariamente a cobrança adicional; teto do
+  uso pago, custo registrado por missão) ≠ consumo extraordinário
+  (**não autorizado**, sem cobrança extra automática). `included` fora dos
+  critérios da D-014 e qualquer `additional` não são selecionados
+  (`NEEDS_AUTHORIZATION`).
 - **Não observável localmente:** cota da franquia (`usage/limits` nulo);
   `cost: 0` em sessão não prova ausência de consumo. Proxy aceito: tokens
   por sessão no checkpoint. Sessão fora da hierarquia de modelos gera
