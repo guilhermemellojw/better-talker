@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Despachante mínimo da automação (P1.3/P1.4): fila local -> sessão certa.
+"""Despachante mínimo da automação (P1.3/P1.4/P1.5): fila -> sessão certa.
 
 Gatilho **manual** (sem daemon): lê missões JSON de um diretório local no
 Fedora, valida destinatário/escopo/modelo **antes de qualquer POST**,
@@ -41,6 +41,16 @@ Dry-run e despacho compartilham o mesmo caminho de seleção, com
 releitura limitada do catálogo quando o pool vem vazio (instância
 aquecendo após restart devolveu pool vazio no dry-run e modelo no
 despacho, evidência de 26/12/2026).
+
+P1.5 (troca no meio da tarefa): limite durante a execução grava
+checkpoint (missão, sessão, modelo, evidências parciais, confirmado),
+reconcilia por leitura antes de qualquer novo envio e retoma em outro
+modelo do pool — ou pago da franquia com critério D-014 se o pool
+esgotar — com prompt de continuação que manda verificar o estado e
+não repetir o já feito. Escrita ambígua vira ``UNKNOWN`` e bloqueia
+com motivo, sem duplicar. Tentativas por missão têm teto configurável
+com limite seguro; cada tentativa, incluindo a interrompida, entra na
+avaliação integrada.
 """
 from __future__ import annotations
 
@@ -49,6 +59,7 @@ import hashlib
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -67,6 +78,8 @@ ROLES = {"A", "B", "C", "D", "E", "S", "coordenador"}
 PAID_CRITERIA = {"pool_esgotado", "avaliacao", "qualidade"}
 ACTIVE_STATES = {"DISPATCHING", "RUNNING", "UNKNOWN", "RESULT_NOT_OBSERVED"}
 DEFAULT_COOLDOWN_SECONDS = 3600.0
+DEFAULT_MAX_ATTEMPTS = 3
+MAX_ATTEMPTS_CAP = 5  # teto seguro de tentativas por missão (P1.5)
 # Falhas do gratuito no mesmo tipo de tarefa para escalar direto ao pago
 # da franquia pela avaliação integrada (D-014); limiar revisável na P1.7.
 EVALUATION_FAILURE_THRESHOLD = 2
@@ -348,7 +361,9 @@ def _usage_counts(state: dict[str, Any]) -> dict[str, int]:
 
 def select_model(mission: dict[str, Any], catalog: Any,
                  state: Optional[dict[str, Any]] = None,
-                 now: Optional[datetime] = None) -> dict[str, Any]:
+                 now: Optional[datetime] = None,
+                 exclude: Optional[set[str]] = None,
+                 ignore_evaluation: bool = False) -> dict[str, Any]:
     """Gratuito do pool primeiro; pago da franquia só com critério D-014.
 
     P1.4: modelo em cooldown é pulado; rotação por menor uso dentro do
@@ -362,14 +377,16 @@ def select_model(mission: dict[str, Any], catalog: Any,
     live = pool_mod.build_pool(catalog, observed_at=_now())
     pool = live["pool"]
     limited = _active_limits(state, now)
-    available = [e for e in pool if e["ref"] not in limited]
-    skipped = sorted(ref for ref in limited
+    exclude = exclude or set()
+    available = [e for e in pool
+                 if e["ref"] not in limited and e["ref"] not in exclude]
+    skipped = sorted(ref for ref in set(limited) | exclude
                      if any(e["ref"] == ref for e in pool))
     wanted = mission.get("model_ref")
 
     def paid_fallback(criterion: str, justification: str) -> dict[str, Any]:
         for entry in _paid_candidates(catalog):
-            if entry["ref"] in limited:
+            if entry["ref"] in limited or entry["ref"] in exclude:
                 continue
             return {**entry, "selection": f"paid_included:{criterion}",
                     "paid_criterion": criterion,
@@ -381,7 +398,8 @@ def select_model(mission: dict[str, Any], catalog: Any,
             "aguardar cooldown ou registrar model_ref")
 
     if wanted is None:
-        failures = _evaluation_failures(state, mission["task_type"])
+        failures = [] if ignore_evaluation else _evaluation_failures(
+            state, mission["task_type"])
         if len(failures) >= EVALUATION_FAILURE_THRESHOLD:
             cited = ", ".join(
                 f"{e['mission_id']} ({e.get('model_ref')}, "
@@ -409,7 +427,7 @@ def select_model(mission: dict[str, Any], catalog: Any,
             return {**entry, "selection": "pool_free_requested",
                     "skipped_limited": skipped}
     if any(e["ref"] == wanted for e in pool):
-        # Pedido exato em cooldown: substitui por outro gratuito (P1.4)
+        # Pedido exato em cooldown/excluído: substitui por outro gratuito
         # ou cai no pago da franquia se o pool inteiro estiver limitado.
         if available:
             counts = _usage_counts(state)
@@ -428,10 +446,9 @@ def select_model(mission: dict[str, Any], catalog: Any,
         raise DispatchError(
             f"modelo {wanted!r} fora do pool gratuito e fora da franquia "
             "Go; bloqueado sem enviar")
-    if wanted in limited:
+    if wanted in limited or wanted in exclude:
         raise DispatchError(
-            f"modelo {wanted!r} em cooldown até "
-            f"{limited[wanted].get('cooldown_until')}; pausado, "
+            f"modelo {wanted!r} em cooldown/excluído; pausado, "
             "nada enviado")
     criterion = mission.get("paid_criterion")
     justification = mission.get("paid_justification")
@@ -598,6 +615,120 @@ def _limit_error_in_messages(client: Any,
     return None
 
 
+def _session_messages(client: Any, session_id: str) -> list[dict[str, Any]]:
+    payload = _get(
+        client, f"/api/session/{session_id}/message?limit=50&order=desc")
+    messages = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(messages, list):
+        raise DispatchError("mensagens da sessão ilegíveis na reconciliação")
+    return [m for m in messages if isinstance(m, dict)]
+
+
+def _worktree_status(worktree: str) -> Optional[list[str]]:
+    """`git status --porcelain` da worktree, ou None se não for repo."""
+    try:
+        proc = subprocess.run(
+            ["git", "-C", worktree, "status", "--porcelain=v1", "-uall"],
+            capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return sorted(line for line in proc.stdout.splitlines() if line.strip())
+
+
+def _write_capable(policy: list[dict[str, Any]]) -> bool:
+    return any(rule.get("effect") == "allow"
+               and rule.get("action") not in ("question", "read")
+               for rule in policy)
+
+
+def _reconcile_interrupted(client: Any, mission: dict[str, Any],
+                           record: dict[str, Any],
+                           final: dict[str, Any]) -> dict[str, Any]:
+    """Reconciliação somente leitura antes de qualquer retomada (P1.5).
+
+    Seguro retomar só quando está confirmado o que a sessão interrompida
+    fez/não fez: modelo/location conforme o esperado, sem permissão
+    pendente, mensagens legíveis e nenhuma escrita ambígua (ferramenta
+    de escrita em andamento ou em estado desconhecido). Qualquer
+    ambiguidade = não seguro; a missão vira UNKNOWN e bloqueia.
+    """
+    session_id = record["session_id"]
+    reasons = []
+    if final.get("model_observed") != (record.get("model") or {}).get("ref"):
+        reasons.append(
+            f"modelo observado {final.get('model_observed')!r} diverge do "
+            "despachado")
+    if final.get("location") != mission["worktree"]:
+        reasons.append(
+            f"location observada {final.get('location')!r} diverge da "
+            "worktree da missão")
+    pending = final.get("pending_permissions")
+    if pending not in (0, None):
+        reasons.append(f"{pending} permissão(ões) pendente(s) na sessão "
+                       "interrompida")
+    partial_text = ""
+    result = None
+    tool_states = []
+    try:
+        messages = _session_messages(client, session_id)
+    except Exception as exc:  # leitura falhou: não presumir nada
+        messages = []
+        reasons.append(f"mensagens ilegíveis ({type(exc).__name__})")
+    for item in messages:
+        if item.get("type") != "assistant":
+            continue
+        text = "\n".join(
+            part.get("text", "") for part in item.get("content", []) or []
+            if isinstance(part, dict) and part.get("type") == "text")
+        if _result_marker(mission["mission_id"]) in text:
+            result = {"message_id": item.get("id"), "text": text.strip()}
+        elif text.strip() and not partial_text:
+            partial_text = text.strip()[:2000]
+        for part in item.get("content", []) or []:
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") in ("tool", "tool-call", "tool_call",
+                                    "function_call"):
+                state_value = part.get("state") or part.get("status")
+                if isinstance(state_value, dict):
+                    state_value = state_value.get("status")
+                tool_states.append({
+                    "tool": part.get("tool") or part.get("name"),
+                    "state": state_value})
+    write_capable = _write_capable(record.get("permission_policy") or [])
+    for tool in tool_states:
+        state_value = str(tool.get("state") or "").lower()
+        if state_value in ("running", "pending", "in_progress", "unknown"):
+            reasons.append(
+                f"ferramenta {tool.get('tool')!r} em estado "
+                f"{state_value!r}: escrita ambígua")
+        elif write_capable and not state_value:
+            reasons.append(
+                f"ferramenta {tool.get('tool')!r} sem estado observado "
+                "em perfil com escrita: escrita ambígua")
+    before = record.get("worktree_status_before")
+    after = _worktree_status(mission["worktree"])
+    changed = (sorted(set(after) - set(before))
+               if before is not None and after is not None else None)
+    return {
+        "safe_to_resume": not reasons,
+        "reasons": reasons,
+        "result": result,
+        "partial_text": partial_text or None,
+        "tool_states": tool_states,
+        "confirmed": {
+            "prompt_accepted": True,
+            "result_observed": result is not None,
+            "pending_permissions": pending,
+            "changed_files": changed,
+            "worktree_status_known": after is not None,
+        },
+        "reconciled_at": _now(),
+    }
+
+
 def build_prompt(mission: dict[str, Any], kernel_text: str) -> str:
     return (
         f"Missão {mission['mission_id']} para o agente {mission['agent']} "
@@ -615,8 +746,51 @@ def build_prompt(mission: dict[str, Any], kernel_text: str) -> str:
     )
 
 
-def prompt_request_id(mission_id: str) -> str:
-    digest = hashlib.sha256(f"{mission_id}:prompt:1".encode()).hexdigest()
+def build_continuation_prompt(mission: dict[str, Any], kernel_text: str,
+                              checkpoint: dict[str, Any]) -> str:
+    """Prompt de retomada P1.5: kernel + checkpoint, sem repetir o feito."""
+    confirmed = checkpoint.get("confirmed") or {}
+    changed = confirmed.get("changed_files")
+    changed_text = ("\n".join(f"- {entry}" for entry in changed)
+                    if changed else
+                    "(nenhum arquivo novo confirmado no git status)"
+                    if changed is not None else
+                    "(git status indisponível: confira a worktree)")
+    partial = checkpoint.get("partial_text") or "(sem texto parcial)"
+    return (
+        f"RETOMADA da missão {mission['mission_id']} para o agente "
+        f"{mission['agent']} (tipo de tarefa: {mission['task_type']}).\n"
+        f"A tentativa anterior (modelo {checkpoint.get('model_ref')}, "
+        f"sessão {checkpoint.get('session_id')}) foi interrompida por "
+        f"limite do modelo: {checkpoint.get('limit_evidence')}.\n"
+        f"Escopo autorizado: {mission['scope']}\n"
+        "Fora desse escopo, pare e pergunte. Merge, schema, TRUST e "
+        "release só com autorização explícita do mantenedor.\n\n"
+        "=== AGENT_KERNEL (leitura obrigatória de retomada) ===\n"
+        f"{kernel_text}\n"
+        "=== FIM DO KERNEL ===\n\n"
+        "=== CHECKPOINT DA TENTATIVA INTERROMPIDA ===\n"
+        f"Confirmado: prompt aceito; resultado final NÃO observado; "
+        f"permissões pendentes: {confirmed.get('pending_permissions')}.\n"
+        f"Arquivos alterados confirmados na worktree:\n{changed_text}\n"
+        f"Texto parcial da tentativa anterior:\n{partial}\n"
+        "=== FIM DO CHECKPOINT ===\n\n"
+        "Antes de continuar, VERIFIQUE o estado real da worktree "
+        "(git status/diff e os arquivos acima). NÃO repita escrita já "
+        "feita nem refaça o que o checkpoint confirma; continue do "
+        "próximo passo. Se encontrar estado divergente do checkpoint, "
+        "pare e pergunte em vez de improvisar.\n\n"
+        f"Instruções originais da missão:\n{mission['instructions']}\n\n"
+        f"Ao concluir, responda começando com a linha "
+        f"'{_result_marker(mission['mission_id'])}', seguida do resumo "
+        "do que foi feito (incluindo o que já vinha da tentativa "
+        "anterior) e das evidências."
+    )
+
+
+def prompt_request_id(mission_id: str, attempt: int = 1) -> str:
+    digest = hashlib.sha256(
+        f"{mission_id}:prompt:{attempt}".encode()).hexdigest()
     return f"msg_{digest[:32]}"
 
 
@@ -705,31 +879,35 @@ def dry_run(client: Any, *, queue_dir: str, state_path: str,
             "model": prepared["model"]}
 
 
-def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
-                  mission_id: Optional[str] = None,
-                  sleep: Callable[[float], None] = time.sleep,
-                  poll_seconds: float = 5.0,
-                  timeout_seconds: float = 1800.0,
-                  cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
-                  clock: Callable[[], float] = time.monotonic
-                  ) -> dict[str, Any]:
-    """Despacha UMA missão da fila, com estado antes de cada POST."""
-    prepared = _prepare(client, queue_dir=queue_dir,
-                        state_path=state_path, mission_id=mission_id,
-                        sleep=sleep)
-    state, mission, info, model = (prepared["state"], prepared["mission"],
-                                   prepared["info"], prepared["model"])
+def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
+                      state_path: str,
+                      model_override: Optional[dict[str, Any]] = None,
+                      continuation_checkpoint: Optional[dict[str, Any]] = None,
+                      sleep: Callable[[float], None] = time.sleep,
+                      poll_seconds: float = 5.0,
+                      timeout_seconds: float = 1800.0,
+                      cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
+                      clock: Callable[[], float] = time.monotonic
+                      ) -> dict[str, Any]:
+    """Uma tentativa de despacho, com estado antes de cada POST."""
+    state, mission, info = (prepared["state"], prepared["mission"],
+                            prepared["info"])
+    model = model_override or prepared["model"]
     previous = state["missions"].get(mission["mission_id"]) or {}
     attempt = int(previous.get("attempt", 0)) + 1
     with open(os.path.join(mission["worktree"], KERNEL_REL),
               encoding="utf-8") as handle:
         kernel_text = handle.read()
-    prompt = build_prompt(mission, kernel_text)
+    prompt = (build_continuation_prompt(mission, kernel_text,
+                                        continuation_checkpoint)
+              if continuation_checkpoint else
+              build_prompt(mission, kernel_text))
     policy = permission_policy(mission)
     record: dict[str, Any] = {
         **{k: mission[k] for k in (
-            "mission_id", "agent", "worktree", "scope", "task_type",
-            "authorization_reference", "permission_profile", "queue_file")},
+            "mission_id", "agent", "worktree", "scope", "instructions",
+            "task_type", "authorization_reference", "permission_profile",
+            "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
         "instance_id": pilot.instance_identity(info),
@@ -739,6 +917,9 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
         "permission_policy_sha256": pilot.canonical_policy_sha256(policy),
         "state": "PLANNED", "session_id": None,
         "attempt": attempt,
+        "checkpoints": previous.get("checkpoints", []),
+        "resumed_from_checkpoint": bool(continuation_checkpoint),
+        "worktree_status_before": _worktree_status(mission["worktree"]),
         "previous_attempts": previous.get("previous_attempts", []) + (
             [{k: previous.get(k) for k in (
                 "attempt", "state", "block_reason", "session_id",
@@ -823,7 +1004,7 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             f"location={evidence['location']!r}); prompt NÃO enviado",
             evidence=evidence)
 
-    request_id = prompt_request_id(mission["mission_id"])
+    request_id = prompt_request_id(mission["mission_id"], attempt)
     body = {"id": request_id, "text": prompt,
             "metadata": {"mission_id": mission["mission_id"],
                          "agent": mission["agent"]}}
@@ -873,20 +1054,64 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
         _record_evaluation(state, record, outcome="success",
                            evidence=final)
     elif limit_evidence:
-        # Limite durante a execução: marca cooldown para a próxima
-        # missão; retomada desta é a P1.5, sem reenvio aqui.
+        # Limite durante a execução (P1.5): cooldown, checkpoint e
+        # reconciliação por leitura antes de qualquer retomada. Quem
+        # decide retomar/pausar/bloquear é o laço de dispatch_next.
         info = _mark_limited(state, model["ref"],
                              evidence=limit_evidence,
                              mission_id=mission["mission_id"],
                              cooldown_seconds=cooldown_seconds)
         record["model_limit"] = {"ref": model["ref"], "phase": "execucao",
                                  **info}
-        record["state"] = "MODEL_LIMITED"
-        record["block_reason"] = (
-            f"modelo {model['ref']} limitado durante a execução: "
-            f"{limit_evidence}; cooldown até {info['cooldown_until']}")
-        _record_evaluation(state, record, outcome="failure",
-                           evidence=final, reason=record["block_reason"])
+        reconciliation = _reconcile_interrupted(client, mission, record,
+                                                final)
+        checkpoint = {
+            "mission_id": mission["mission_id"],
+            "attempt": attempt,
+            "session_id": session_id,
+            "model_ref": model["ref"],
+            "phase": "execucao",
+            "limit_evidence": limit_evidence,
+            "prompt_request_id": request_id,
+            "evidence_final": final,
+            "partial_text": reconciliation["partial_text"],
+            "confirmed": reconciliation["confirmed"],
+            "reconciliation": {
+                "safe_to_resume": reconciliation["safe_to_resume"],
+                "reasons": reconciliation["reasons"],
+                "tool_states": reconciliation["tool_states"],
+                "reconciled_at": reconciliation["reconciled_at"],
+            },
+            "created_at": _now(),
+        }
+        record["checkpoints"] = record.get("checkpoints", []) + [checkpoint]
+        record["checkpoint"] = checkpoint
+        if reconciliation["result"] is not None:
+            # Resultado apareceu na reconciliação: missão concluída,
+            # nada a retomar nem duplicar.
+            record["result"] = reconciliation["result"]
+            result = reconciliation["result"]
+            record["state"] = "COMPLETED"
+            _record_evaluation(state, record, outcome="success",
+                               evidence=final)
+        elif not reconciliation["safe_to_resume"]:
+            record["state"] = "UNKNOWN"
+            record["block_reason"] = (
+                "escrita ambígua após limite durante a execução; "
+                "UNKNOWN, retomada bloqueada sem duplicar: "
+                + "; ".join(reconciliation["reasons"]))
+            _record_evaluation(state, record, outcome="unknown",
+                               evidence=final,
+                               reason=record["block_reason"])
+        else:
+            record["state"] = "MODEL_LIMITED"
+            record["block_reason"] = (
+                f"modelo {model['ref']} limitado durante a execução: "
+                f"{limit_evidence}; cooldown até {info['cooldown_until']}; "
+                "checkpoint gravado e reconciliação segura")
+            _record_evaluation(state, record, outcome="failure",
+                               evidence=final,
+                               reason=record["block_reason"])
     else:
         record["state"] = "RESULT_NOT_OBSERVED"
         _record_evaluation(state, record, outcome="failure",
@@ -896,8 +1121,79 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
     return {"mode": "dispatch", "state": record["state"],
             "mission_id": mission["mission_id"], "agent": mission["agent"],
             "model": model, "session_id": session_id,
+            "attempt": attempt,
+            "checkpoint": record.get("checkpoint"),
+            "block_reason": record.get("block_reason"),
             "evidence_final": final, "result": result,
             "state_path": state_path}
+
+
+def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
+                  mission_id: Optional[str] = None,
+                  sleep: Callable[[float], None] = time.sleep,
+                  poll_seconds: float = 5.0,
+                  timeout_seconds: float = 1800.0,
+                  cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
+                  max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+                  clock: Callable[[], float] = time.monotonic
+                  ) -> dict[str, Any]:
+    """Despacha UMA missão; limite no meio retoma em outro modelo (P1.5).
+
+    A troca automática dentro do pool — e, pool esgotado, para pago da
+    franquia pelo critério da D-014 — está aprovada pelo plano/D-014 e
+    registrada tentativa a tentativa na avaliação integrada. Teto de
+    tentativas configurável, limitado a ``MAX_ATTEMPTS_CAP``; atingido
+    o teto, pausa avisando com o checkpoint preservado.
+    """
+    if not 1 <= max_attempts <= MAX_ATTEMPTS_CAP:
+        raise DispatchError(
+            f"max_attempts fora do teto seguro 1..{MAX_ATTEMPTS_CAP}: "
+            f"{max_attempts}")
+    prepared = _prepare(client, queue_dir=queue_dir,
+                        state_path=state_path, mission_id=mission_id,
+                        sleep=sleep)
+    state, mission = prepared["state"], prepared["mission"]
+    model = prepared["model"]
+    checkpoint = None
+    for attempt_index in range(1, max_attempts + 1):
+        outcome = _dispatch_attempt(
+            client, prepared, state_path=state_path,
+            model_override=model, continuation_checkpoint=checkpoint,
+            sleep=sleep, poll_seconds=poll_seconds,
+            timeout_seconds=timeout_seconds,
+            cooldown_seconds=cooldown_seconds, clock=clock)
+        if outcome["state"] == "UNKNOWN" and outcome.get("checkpoint"):
+            raise DispatchError(outcome["block_reason"])
+        if outcome["state"] != "MODEL_LIMITED":
+            outcome["attempts_used"] = attempt_index
+            return outcome
+        checkpoint = outcome["checkpoint"]
+        record = state["missions"][mission["mission_id"]]
+        if attempt_index >= max_attempts:
+            record["block_reason"] = (
+                f"teto de {max_attempts} tentativa(s) atingido após "
+                f"limite durante a execução; pausado com checkpoint "
+                f"preservado para decisão do mantenedor "
+                f"(último modelo {model['ref']})")
+            _write_state(state_path, state)
+            outcome["block_reason"] = record["block_reason"]
+            outcome["attempts_used"] = attempt_index
+            outcome["paused"] = True
+            return outcome
+        try:
+            model = select_model(mission, prepared["catalog"], state,
+                                 exclude={model["ref"]},
+                                 ignore_evaluation=True)
+        except DispatchError as exc:
+            record["block_reason"] = (
+                f"retomada pausada sem enviar: {exc}; checkpoint "
+                "preservado para decisão do mantenedor")
+            _write_state(state_path, state)
+            outcome["block_reason"] = record["block_reason"]
+            outcome["attempts_used"] = attempt_index
+            outcome["paused"] = True
+            return outcome
+    raise AssertionError("inalcançável")  # pragma: no cover
 
 
 def list_queue(queue_dir: str, state_path: str) -> dict[str, Any]:
@@ -956,7 +1252,8 @@ def _client(endpoint: str, auth_env: Optional[str], *, write: bool) -> Any:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Despachante mínimo (P1.3/P1.4); sem --dispatch-next é "
+        description="Despachante mínimo (P1.3/P1.4/P1.5); sem "
+                    "--dispatch-next é "
                     "somente leitura")
     parser.add_argument("--endpoint",
                         help="http://127.0.0.1:<porta> da instância")
@@ -978,6 +1275,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--cooldown-seconds", type=float,
                         default=DEFAULT_COOLDOWN_SECONDS,
                         help="cooldown do modelo limitado (P1.4)")
+    parser.add_argument("--max-attempts", type=int,
+                        default=DEFAULT_MAX_ATTEMPTS,
+                        help="teto de tentativas por missão com retomada "
+                             f"em limite (P1.5, máx. {MAX_ATTEMPTS_CAP})")
     args = parser.parse_args(argv)
     try:
         if args.list:
@@ -995,7 +1296,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     client, queue_dir=args.queue_dir, state_path=args.state,
                     mission_id=args.mission_id,
                     timeout_seconds=args.timeout_seconds,
-                    cooldown_seconds=args.cooldown_seconds)
+                    cooldown_seconds=args.cooldown_seconds,
+                    max_attempts=args.max_attempts)
             else:
                 result = dry_run(client, queue_dir=args.queue_dir,
                                  state_path=args.state,

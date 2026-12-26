@@ -39,7 +39,8 @@ class FakeClient:
     def __init__(self, *, model_id=None, provider=None,
                  prompt_status=202, fail_prompt=False, catalog=None,
                  limit_models=(), catalog_sequence=None,
-                 execution_limit=False):
+                 execution_limit=False, execution_limit_models=None,
+                 ambiguous_write=False):
         self.calls = []
         self.model_id = model_id
         self.provider = provider
@@ -49,10 +50,13 @@ class FakeClient:
         self.limit_models = set(limit_models)
         self.catalog_sequence = list(catalog_sequence or [])
         self.execution_limit = execution_limit
+        self.execution_limit_models = execution_limit_models
+        self.ambiguous_write = ambiguous_write
         self.requested_model = None
         self.location = None
         self.prompted = False
         self.mission_id = None
+        self.prompts = []
 
     def posts(self):
         return [c for c in self.calls if c[0] == "POST"]
@@ -82,15 +86,24 @@ class FakeClient:
             if (self.requested_model or {}).get("id") in self.limit_models:
                 return 429, {"error": "quota exceeded for this model"}
             self.prompted = True
+            self.prompts.append(body["text"])
             self.mission_id = body["metadata"]["mission_id"]
             assert "AGENT_KERNEL" in body["text"]
             return self.prompt_status, {"data": {"id": body["id"]}}
         if method == "GET" and "/message" in path:
-            if self.execution_limit and self.prompted:
+            limited = self.execution_limit_models or (
+                {"hy4-flash-free"} if self.execution_limit else set())
+            if self.prompted and \
+                    (self.requested_model or {}).get("id") in limited:
+                content = ([{"type": "tool", "tool": "edit",
+                             "state": "running"}]
+                           if self.ambiguous_write else
+                           [{"type": "text",
+                             "text": "parcial: li o kernel"}])
                 return 200, {"data": [{
                     "id": "msg_err", "type": "assistant",
                     "error": {"message": "rate limit reached"},
-                    "content": []}]}
+                    "content": content}]}
             if not self.prompted:
                 return 200, {"data": []}
             return 200, {"data": [{
@@ -282,18 +295,19 @@ class LimitSwapTest(DispatcherTest):
         outcomes = [e["outcome"] for e in state["evaluations"]]
         self.assertEqual(outcomes, ["failure", "success"])
 
-    def test_execution_limit_marks_cooldown_no_resend(self):
+    def test_execution_limit_marks_cooldown_and_resumes(self):
+        # P1.5: limite na execução marca cooldown e retoma a MESMA
+        # missão em outro modelo, sem reenvio cego.
         self.enqueue()
         client = FakeClient(execution_limit=True)
         result = self.dispatch(client)
-        self.assertEqual(result["state"], "MODEL_LIMITED")
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertEqual(result["attempts_used"], 2)
         state = disp.load_state(self.state)
         self.assertIn("opencode/hy4-flash-free", state["model_limits"])
-        # Missão seguinte (outro agente) sai em outro modelo.
-        self.enqueue("002.json", mission_id="MISS-TESTE-002", agent="B")
-        result2 = self.dispatch(FakeClient())
-        self.assertEqual(result2["model"]["ref"], "opencode/outro-free")
-        self.assertEqual(result2["state"], "COMPLETED")
+        outcomes = [e["outcome"] for e in state["evaluations"]]
+        self.assertEqual(outcomes, ["failure", "success"])
 
     def test_pool_exhausted_falls_to_paid_with_criterion(self):
         now = datetime.now(timezone.utc)
@@ -386,6 +400,92 @@ class LimitSwapTest(DispatcherTest):
         self.assertIsNone(disp.classify_limit(
             400, {"error": "invalid prompt id"}))
         self.assertIsNone(disp.classify_limit(500, {"error": "boom"}))
+
+
+class MidTaskResumeTest(DispatcherTest):
+    """P1.5: troca no meio da tarefa, com checkpoint e reconciliação."""
+
+    def test_resume_other_model_completes_without_duplicating(self):
+        self.enqueue()
+        client = FakeClient(execution_limit=True)
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertEqual(result["attempts_used"], 2)
+        # Prompt de continuação carrega checkpoint e manda não repetir.
+        self.assertEqual(len(client.prompts), 2)
+        continuation = client.prompts[1]
+        self.assertIn("RETOMADA", continuation)
+        self.assertIn("CHECKPOINT", continuation)
+        self.assertIn("NÃO repita escrita já feita", continuation)
+        self.assertIn("parcial: li o kernel", continuation)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["attempt"], 2)
+        self.assertTrue(record["resumed_from_checkpoint"])
+        [checkpoint] = record["checkpoints"]
+        self.assertEqual(checkpoint["model_ref"], "opencode/hy4-flash-free")
+        self.assertTrue(
+            checkpoint["reconciliation"]["safe_to_resume"])
+        self.assertTrue(checkpoint["confirmed"]["prompt_accepted"])
+        self.assertFalse(checkpoint["confirmed"]["result_observed"])
+        outcomes = [(e["attempt"], e["outcome"])
+                    for e in state["evaluations"]]
+        self.assertEqual(outcomes, [(1, "failure"), (2, "success")])
+
+    def test_ambiguous_write_blocks_unknown(self):
+        self.enqueue(
+            permission_profile="declared",
+            permissions=[
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "edit", "resource": "*", "effect": "allow"}])
+        client = FakeClient(execution_limit=True, ambiguous_write=True)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.dispatch(client)
+        self.assertIn("UNKNOWN", str(ctx.exception))
+        self.assertIn("escrita ambígua", str(ctx.exception))
+        # Nenhuma retomada: só criação + prompt da tentativa interrompida.
+        self.assertEqual(len(client.posts()), 2)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["state"], "UNKNOWN")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "unknown")
+
+    def test_pool_exhausted_resumes_on_paid_with_criterion(self):
+        self.enqueue()
+        client = FakeClient(
+            execution_limit_models={"hy4-flash-free", "outro-free"})
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"],
+                         "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(result["model"]["selection"],
+                         "paid_included:pool_esgotado")
+        self.assertEqual(result["attempts_used"], 3)
+        state = disp.load_state(self.state)
+        self.assertEqual(len(state["evaluations"]), 3)
+        self.assertEqual(state["evaluations"][-1]["cost_category"],
+                         "included")
+
+    def test_attempt_cap_pauses_with_checkpoint(self):
+        self.enqueue()
+        client = FakeClient(
+            execution_limit_models={"hy4-flash-free", "outro-free"})
+        result = self.dispatch(client, max_attempts=2)
+        self.assertEqual(result["state"], "MODEL_LIMITED")
+        self.assertTrue(result["paused"])
+        self.assertEqual(result["attempts_used"], 2)
+        self.assertIn("teto de 2", result["block_reason"])
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(len(record["checkpoints"]), 2)
+        self.assertEqual(len(state["evaluations"]), 2)
+
+    def test_max_attempts_outside_safe_cap_rejected(self):
+        self.enqueue()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(FakeClient(), max_attempts=99)
 
 
 if __name__ == "__main__":

@@ -1,4 +1,4 @@
-# Despachante mínimo (P1.3/P1.4) — fila local, gatilho manual
+# Despachante mínimo (P1.3/P1.4/P1.5) — fila local, gatilho manual
 
 Script: `.opencode/scripts/coord_dispatcher.py`. Sem daemon: cada
 execução com `--dispatch-next` despacha **uma** missão. Sem a flag, é
@@ -83,8 +83,32 @@ missões citadas. Cooldown expirado libera o modelo.
 
 Rejeição definitiva antes da aceitação do prompt deixa a missão em
 `BLOCKED_LIMIT`, elegível para novo despacho em outro modelo (tentativa
-registrada, sem reenvio cego). Limite durante a execução deixa a
-missão em `MODEL_LIMITED` e só afeta a seleção seguinte — retomada da
-mesma tarefa é a P1.5. Dry-run e despacho usam o mesmo caminho de
-seleção, com releitura limitada do catálogo quando o pool vem vazio
+registrada, sem reenvio cego). Dry-run e despacho usam o mesmo caminho
+de seleção, com releitura limitada do catálogo quando o pool vem vazio
 (instância aquecendo após restart).
+
+## Troca no meio da tarefa (P1.5)
+
+Limite durante a execução não mata a missão: o despachante marca o
+cooldown, grava **checkpoint** no estado (missão, tentativa, sessão,
+modelo, evidência do limite, evidências finais, texto parcial e o que
+está confirmado — prompt aceito, resultado não observado, arquivos
+alterados no `git status` da worktree) e **reconcilia por leitura**
+antes de qualquer novo envio: modelo/location observados, permissões
+pendentes, mensagens legíveis e nenhuma escrita ambígua (ferramenta de
+escrita em andamento ou sem estado observado em perfil com escrita).
+
+- Reconciliação segura: retoma automaticamente em outro modelo do
+  pool — ou pago da franquia com critério D-014 se o pool esgotar —
+  com prompt de continuação (kernel + checkpoint) que manda verificar
+  o estado real da worktree e **não repetir o já feito**. A troca
+  automática dentro do pool/franquia pelo critério está aprovada pelo
+  plano/D-014; cada tentativa, incluindo a interrompida, entra na
+  avaliação integrada.
+- Escrita ambígua ou divergência na reconciliação: missão vira
+  `UNKNOWN`, bloqueia com motivo e nada é reenviado — decisão do
+  mantenedor, sem duplicar escrita.
+- Resultado que aparece na reconciliação conclui a missão sem retomar.
+- Teto de tentativas por missão: `--max-attempts` (default 3, máximo
+  seguro 5). Atingido o teto, pausa avisando com checkpoint
+  preservado; pool esgotado sem pago elegível também pausa sem enviar.
