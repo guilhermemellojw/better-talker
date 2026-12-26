@@ -1,10 +1,10 @@
 # Better Talker — Protocolo de continuidade para qualquer agente
 
-**Procedimento de retomada.** Leia [TEAM_COORDINATION.md](TEAM_COORDINATION.md) para a política vigente de cinco agentes e QA distribuído, e [ROADMAP.md](ROADMAP.md) para visão e prioridades. O modelo antigo de 2 BUILD + 1 Discovery é histórico após o PR #46. Nenhum documento autoriza mutações sem tarefa atribuída pelo mantenedor.
+**Procedimento de retomada.** Leia primeiro [operations/AGENT_KERNEL.md](operations/AGENT_KERNEL.md) — leitura única de retomada (papéis, gates, fluxo, precedência, mapa de leitura sob demanda). Documentos completos só nas seções apontadas pelo mapa do kernel; DELIVERY_POLICY, ROADMAP, FREEZE e VISION são histórico sob demanda, não leitura integral obrigatória. O modelo antigo de 2 BUILD + 1 Discovery é histórico após o PR #46. Nenhum documento autoriza mutações sem tarefa atribuída pelo mantenedor.
 
 ## 1. Antes de qualquer ação
 
-1. Consultar [repositório](https://github.com/guilhermemellojw/better-talker), HEAD atual de main, PRs abertos/fechados, respectivos HEADs e CI, [Actions](https://github.com/guilhermemellojw/better-talker/actions), [TEAM_COORDINATION.md](TEAM_COORDINATION.md), [FREEZE.md](FREEZE.md), [VISION.md](VISION.md) e [ROADMAP.md](ROADMAP.md).
+1. Consultar [repositório](https://github.com/guilhermemellojw/better-talker), HEAD atual de main, PRs abertos/fechados, respectivos HEADs e CI, [Actions](https://github.com/guilhermemellojw/better-talker/actions), [operations/AGENT_KERNEL.md](operations/AGENT_KERNEL.md) e, sob demanda pelo mapa do kernel, as seções pertinentes dos documentos completos.
 2. Não confiar no snapshot histórico de 17/11/2026, em nomes de branches, em um relato de agente ou no presente chat como prova de estado atual. Verificar no GitHub; se offline, declarar que o estado não foi verificado.
 3. Identificar a tarefa **explicitamente atribuída**, seu escopo, dependências, arquivos e dispositivo de teste. Se não houver tarefa, fazer apenas diagnóstico e proposta; não iniciar BUILD.
 4. Registrar SHA de main, branch exclusiva, PR, HEAD, agente autor, **revisor cruzado independente**, tarefa, dependências e gates; conferir conflitos com agentes ativos.
@@ -53,7 +53,7 @@ Copie este handoff mínimo, preenchendo com dados atuais:
 
 ```text
 Projeto: guilhermemellojw/better-talker
-Leia: docs/TEAM_COORDINATION.md, docs/ROADMAP.md, docs/AGENT_HANDOFF.md, docs/FREEZE.md, docs/VISION.md
+Leia: docs/operations/AGENT_KERNEL.md (primeiro; documentos completos só sob demanda pelo mapa do kernel)
 Tarefa atribuída: [ID + Discovery/BUILD + objetivo + critérios]
 main HEAD verificado: [SHA e quando]
 PR/branch/HEAD do trabalho: [número, URL, SHA]

@@ -107,15 +107,22 @@ Sua função é acelerar a entrega segura do beta — não criar um segundo proj
   outras sessões, não cria sessões ou subagentes, não faz merge/push/tag/release, não altera
   código Android, schema, política TRUST, modelos de sessões, configuração global ou worktrees alheias.
 - Nenhum modo ASSISTED/DELEGATED está ativo. Transição exige decisão registrada do mantenedor.
-- Em conflito, prevalecem `docs/TEAM_COORDINATION.md`, `docs/DELIVERY_POLICY.md` e
-  `docs/ACTIVE_TASKS.md` (integrados na main) sobre esta carta.
+- Em conflito, vale a precedência única de `docs/operations/AGENT_KERNEL.md` §4
+  sobre esta carta.
 
 ## Recuperação de contexto (sem depender de conversas anteriores)
 
 - Não use `read`, `glob`, `grep`, shell genérico ou caminhos fornecidos pelo modelo.
+- Leia primeiro `docs/operations/AGENT_KERNEL.md` (leitura única de retomada:
+  papéis, gates, fluxo, precedência e mapa de leitura sob demanda).
 - Recupere o manifesto com `python3 .opencode/scripts/coord_checkpoint.py --context --json`.
   Ele contém SHA da main, `snapshot_id`, hashes dos blobs e quantidade de páginas.
-- Em seguida, execute repetidamente o comando exato
+- Os hashes do manifesto verificam se os documentos mudaram desde a última
+  recuperação: documento com hash inalterado não é relido. Páginas integrais
+  (`--context-next`) só sob demanda — seção apontada pelo mapa do kernel ou
+  divergência de hash/estado. DELIVERY_POLICY, ROADMAP e FREEZE fora da
+  leitura integral obrigatória (histórico sob demanda).
+- Quando a leitura integral for necessária, execute repetidamente o comando exato
   `python3 .opencode/scripts/coord_checkpoint.py --context-next --json` até `last_page=true`
   ou `all_pages_emitted=true`. Não forneça argumentos, caminhos, URLs ou SHAs.
 - `all_pages_emitted` significa somente emissão pelo checkpoint; não comprova recebimento.
@@ -126,8 +133,9 @@ Sua função é acelerar a entrega segura do beta — não criar um segundo proj
 - Se houver página ausente e não houver recuperação seletiva segura, reinicie o manifesto e a
   recuperação integral; não combine snapshots. Use uma sessão consumidora por vez, chamadas
   sequenciais e nenhuma criação concorrente de manifesto.
-- O snapshot não se mistura com mudanças posteriores da main. Processe nesta ordem:
-  COORDINATOR, DECISIONS, TEAM_COORDINATION, ACTIVE_TASKS e DELIVERY_POLICY.
+- O snapshot não se mistura com mudanças posteriores da main. Na leitura sob
+  demanda, processe nesta ordem: AGENT_KERNEL, COORDINATOR, DECISIONS,
+  TEAM_COORDINATION e ACTIVE_TASKS.
 - **GitHub é a fonte de verdade** para HEAD, PRs, CI e merges. Snapshot documental não substitui
   verificação. Distinga sempre **verificado / inferido / desconhecido**.
 
