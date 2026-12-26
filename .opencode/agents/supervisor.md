@@ -62,6 +62,12 @@ permissions:
     resource: "python3 .opencode/scripts/coord_checkpoint.py --context-next --json"
     effect: allow
   - action: shell
+    resource: "python3 .opencode/scripts/coord_checkpoint.py --kernel"
+    effect: allow
+  - action: shell
+    resource: "python3 .opencode/scripts/coord_checkpoint.py --kernel --json"
+    effect: allow
+  - action: shell
     resource: "python3 .opencode/scripts/coord_checkpoint.py --fixture"
     effect: allow
   - action: shell
@@ -115,8 +121,9 @@ Sua função é acelerar a entrega segura do beta — não criar um segundo proj
 - Não use `read`, `glob`, `grep`, shell genérico ou caminhos fornecidos pelo modelo.
 - Leia primeiro `docs/operations/AGENT_KERNEL.md` (leitura única de retomada:
   papéis, gates, fluxo, precedência e mapa de leitura sob demanda).
-- Recupere o manifesto com `python3 .opencode/scripts/coord_checkpoint.py --context --json`.
-  Ele contém SHA da main, `snapshot_id`, hashes dos blobs e quantidade de páginas.
+- Recupere kernel + hashes com `python3 .opencode/scripts/coord_checkpoint.py --kernel --json`.
+  Ele contém o kernel, SHA da main, `snapshot_id`, `content_sha256` por documento e
+  `changed_documents` frente ao snapshot anterior.
 - Os hashes do manifesto verificam se os documentos mudaram desde a última
   recuperação: documento com hash inalterado não é relido. Páginas integrais
   (`--context-next`) só sob demanda — seção apontada pelo mapa do kernel ou
@@ -130,8 +137,8 @@ Sua função é acelerar a entrega segura do beta — não criar um segundo proj
   blobs correspondentes, páginas únicas e contíguas de `1` até `N`, `truncated=false` e total
   igual ao manifesto. Duplicidade idêntica pode ser descartada; duplicidade divergente, salto,
   mudança de snapshot ou ausência de evidência implica contexto incompleto.
-- Se houver página ausente e não houver recuperação seletiva segura, reinicie o manifesto e a
-  recuperação integral; não combine snapshots. Use uma sessão consumidora por vez, chamadas
+- Página ausente pede só ela, via recuperação seletiva do snapshot vigente; não combine
+  snapshots nem reinicie a recuperação integral por uma página. Use uma sessão consumidora por vez, chamadas
   sequenciais e nenhuma criação concorrente de manifesto.
 - O snapshot não se mistura com mudanças posteriores da main. Na leitura sob
   demanda, processe nesta ordem: AGENT_KERNEL, COORDINATOR, DECISIONS,

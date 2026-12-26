@@ -630,7 +630,7 @@ def test_context_pagination():
     for index, name in enumerate(cc.GOVERNANCE_DOCS):
         text = f"# {name}\n"
         if index == 0:
-            text += "".join(f"linha sintética {n} — conteúdo de governança\n" for n in range(140))
+            text += "".join(f"linha sintética {n} — conteúdo de governança\n" for n in range(500))
         raw = text.encode("utf-8")
         docs.append({"path": f"docs/{name}", "blob_sha": hashlib.sha1(
             f"blob {len(raw)}\0".encode("ascii") + raw).hexdigest(),
@@ -956,7 +956,7 @@ def test_docs():
               "evidência positiva", "autorização humana", "ledger completo não é implementado")
     check("incidente e protocolo UNKNOWN formalizados", all(term in readme for term in checks))
     check("paginação e reinício do host documentados",
-          all(term in readme for term in ("--context-next", "10.000 bytes", "16 linhas",
+          all(term in readme for term in ("--context-next", "10.000 bytes", "200 linhas",
                                           "INC-COORD-03-OP1-HOST-RESTART", "causa é desconhecida")))
 
 
