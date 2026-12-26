@@ -487,6 +487,54 @@ class MidTaskResumeTest(DispatcherTest):
         with self.assertRaises(disp.DispatchError):
             self.dispatch(FakeClient(), max_attempts=99)
 
+    def test_classify_risk_closed_list(self):
+        low = disp.classify_risk(
+            ["docs/operations/DISPATCHER.md",
+             ".opencode/scripts/test_coord_dispatcher.py"])
+        # teste dentro de .opencode/ é governança/automação: alto
+        self.assertEqual(low["risk"], "high")
+        low = disp.classify_risk(
+            ["docs/operations/DISPATCHER.md", "app/src/test/FooTest.kt"])
+        self.assertEqual(low, {"risk": "low",
+                               "qa_required": "one_reviewer",
+                               "risk_reason":
+                               "só docs não-governança e/ou testes"})
+        for paths in (None, [], ["docs/DECISIONS.md"],
+                      ["docs/operations/AGENT_KERNEL.md"],
+                      [".github/workflows/ci.yml"],
+                      ["app/src/main/java/Foo.kt"],
+                      ["docs/operations/DISPATCHER.md",
+                       "app/src/main/java/Foo.kt"]):
+            result = disp.classify_risk(paths)
+            self.assertEqual(result["risk"], "high", paths)
+            self.assertEqual(result["qa_required"],
+                             "author_ne_reviewer_full", paths)
+
+    def test_risk_recorded_in_mission_and_evaluation(self):
+        self.enqueue(paths=["docs/operations/DISPATCHER.md"])
+        result = self.dispatch(FakeClient())
+        self.assertEqual(result["state"], "COMPLETED")
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["risk"], "low")
+        self.assertEqual(record["qa_required"], "one_reviewer")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["risk"], "low")
+        self.assertEqual(evaluation["qa_required"], "one_reviewer")
+
+    def test_no_paths_defaults_high_and_list_shows_risk(self):
+        self.enqueue()
+        listing = disp.list_queue(self.queue, self.state)
+        [pending] = listing["pending"]
+        self.assertEqual(pending["risk"], "high")
+        self.assertEqual(pending["qa_required"],
+                         "author_ne_reviewer_full")
+
+    def test_invalid_paths_rejected(self):
+        self.enqueue(paths="docs/x.md")
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(FakeClient())
+
 
 if __name__ == "__main__":
     unittest.main()

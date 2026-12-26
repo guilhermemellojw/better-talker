@@ -51,6 +51,17 @@ não repetir o já feito. Escrita ambígua vira ``UNKNOWN`` e bloqueia
 com motivo, sem duplicar. Tentativas por missão têm teto configurável
 com limite seguro; cada tentativa, incluindo a interrompida, entra na
 avaliação integrada.
+
+P1.6 (coordenador único e QA por risco, D-015): o despachante é o
+único coordenador de despacho; o supervisor S só observa (SHADOW),
+sem proposta paralela obrigatória por missão. Cada missão declara os
+caminhos que pretende tocar (``paths``) e o classificador de risco
+por **lista fechada** grava ``risk`` e ``qa_required`` no registro e
+na avaliação: baixo risco (docs não-governança, testes, comentários)
+= um revisor, sem camadas; alto risco (código de produto, schema,
+TRUST, workflows, governança, permissões — e qualquer caminho fora
+da lista ou missão sem ``paths``) = autor≠revisor e gates completos.
+Tamanho de diff não entra no critério.
 """
 from __future__ import annotations
 
@@ -92,6 +103,51 @@ DEFAULT_QUEUE = os.path.expanduser("~/.local/state/better-talker/queue")
 DEFAULT_STATE = os.path.expanduser(
     "~/.local/state/better-talker/dispatcher/state.json")
 _MISSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$")
+
+# QA por risco (P1.6/D-015): lista fechada de caminhos de baixo risco.
+# Qualquer caminho fora dela — ou missão sem paths declarados — é alto
+# risco (falha fechado). Governança é alto mesmo sendo .md.
+_GOVERNANCE_DOCS = {
+    "docs/operations/AGENT_KERNEL.md", "docs/COORDINATOR.md",
+    "docs/TEAM_COORDINATION.md", "docs/DECISIONS.md",
+    "docs/AGENT_HANDOFF.md", "docs/ACTIVE_TASKS.md",
+    "docs/DELIVERY_POLICY.md", "docs/FREEZE.md",
+}
+_LOW_RISK_PREFIXES = ("docs/",)  # exceto _GOVERNANCE_DOCS
+_LOW_RISK_TEST_MARKERS = ("/test_", "Test.kt", "Test.java", "_test.py")
+
+
+def classify_risk(paths: Optional[Sequence[str]]) -> dict[str, Any]:
+    """Risco da missão por lista fechada de caminhos (P1.6/D-015).
+
+    Baixo: docs não-governança, arquivos de teste. Alto: todo o resto
+    (código de produto, schema, TRUST, workflows, governança,
+    permissões, caminho desconhecido) e missão sem paths declarados.
+    Comentário em código de produto segue o caminho: alto.
+    """
+    if not paths:
+        return {"risk": "high", "qa_required": "author_ne_reviewer_full",
+                "risk_reason": "sem paths declarados; falha fechado"}
+    high = []
+    for raw in paths:
+        path = str(raw).replace("\\", "/")
+        while path.startswith("./"):
+            path = path[2:]
+        if path in _GOVERNANCE_DOCS or path.startswith(".github/") \
+                or path.startswith(".opencode/"):
+            high.append(path)
+        elif path.startswith(_LOW_RISK_PREFIXES) and path.endswith(".md"):
+            continue
+        elif any(marker in f"/{path}" for marker in _LOW_RISK_TEST_MARKERS) \
+                or "/test/" in path or "/androidTest/" in path:
+            continue
+        else:
+            high.append(path)
+    if high:
+        return {"risk": "high", "qa_required": "author_ne_reviewer_full",
+                "risk_reason": f"caminhos de alto risco: {', '.join(high)}"}
+    return {"risk": "low", "qa_required": "one_reviewer",
+            "risk_reason": "só docs não-governança e/ou testes"}
 
 
 class DispatchError(Exception):
@@ -261,6 +317,12 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
     model_ref = mission.get("model_ref")
     if model_ref is not None and not isinstance(model_ref, str):
         raise DispatchError("model_ref deve ser texto ou ausente")
+    paths = mission.get("paths")
+    if paths is not None and (not isinstance(paths, list) or not paths
+                              or not all(isinstance(p, str) and p.strip()
+                                         for p in paths)):
+        raise DispatchError(
+            "paths deve ser lista não vazia de caminhos ou ausente")
     return {
         "mission_id": mission_id,
         "agent": role,
@@ -274,6 +336,8 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
         "paid_justification": mission.get("paid_justification"),
         "permission_profile": profile,
         "permissions": permissions,
+        "paths": paths,
+        **classify_risk(paths),
         "queue_file": mission.get("_queue_file"),
     }
 
@@ -528,6 +592,8 @@ def _record_evaluation(state: dict[str, Any], record: dict[str, Any],
         "model_ref": (record.get("model") or {}).get("ref"),
         "cost_category": (record.get("model") or {}).get("cost_category"),
         "selection": (record.get("model") or {}).get("selection"),
+        "risk": record.get("risk"),
+        "qa_required": record.get("qa_required"),
         "outcome": outcome,  # success | failure | blocked | unknown
         "reason": reason,
         "cost": evidence.get("cost"),
@@ -875,7 +941,8 @@ def dry_run(client: Any, *, queue_dir: str, state_path: str,
             "catalog_reads": prepared["catalog_reads"],
             "mission": {k: mission[k] for k in (
                 "mission_id", "agent", "worktree", "task_type",
-                "permission_profile", "authorization_reference")},
+                "permission_profile", "authorization_reference",
+                "risk", "qa_required", "risk_reason")},
             "model": prepared["model"]}
 
 
@@ -907,7 +974,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         **{k: mission[k] for k in (
             "mission_id", "agent", "worktree", "scope", "instructions",
             "task_type", "authorization_reference", "permission_profile",
-            "queue_file")},
+            "paths", "risk", "qa_required", "risk_reason", "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
         "instance_id": pilot.instance_identity(info),
@@ -1210,7 +1277,8 @@ def list_queue(queue_dir: str, state_path: str) -> dict[str, Any]:
         existing = state["missions"].get(mission["mission_id"])
         if existing is None or existing.get("state") == "BLOCKED_LIMIT":
             pending.append({k: mission[k] for k in (
-                "mission_id", "agent", "worktree", "task_type")})
+                "mission_id", "agent", "worktree", "task_type",
+                "risk", "qa_required")})
     return {"mode": "list", "pending": pending, "invalid": invalid,
             "missions": {mid: r.get("state")
                          for mid, r in state["missions"].items()},

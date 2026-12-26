@@ -35,6 +35,7 @@ A hierarquia acima descreve o período de transição e **não constitui depend�
 | **DELEGATED** (futuro) | Agente S, dentro de escopos delegados | organizar e distribuir missões elegíveis sem aprovação individual do ChatGPT, sob contrato de delegação (§10.1) | consultor e auditor **opcional** |
 
 - **Nenhum modo novo entra em vigor por este PR**; o estado atual é SHADOW.
+- **Atualização D-015 (26/12/2026):** o despacho de missões da fila passou ao **despachante** (`coord_dispatcher.py`), coordenador único de despacho dentro do escopo autorizado de cada missão, com gatilho manual. Isso **não** muda o modo do S: ele continua em SHADOW, somente observando e propondo sob demanda, sem proposta paralela obrigatória por missão e sem despachar. ASSISTED/DELEGATED continuam exigindo decisão registrada própria.
 - A transição para ASSISTED exige decisão registrada do mantenedor; a transição para DELEGATED exige, adicionalmente, certificação prévia (critérios de auditoria, §9) e contrato de delegação (§10.1).
 - Em qualquer modo, o mantenedor conserva a autoridade final sobre merges, releases, schema, custo e dispositivo (§5).
 

@@ -31,6 +31,7 @@
 | D-012 | 2026-12-07 | Reaproveitamento seletivo de soluções Open Source na automação | PROPOSTA |
 | D-013 | 2026-12-26 | Pool de modelos gratuitos com rotação (Free First) | PROPOSTA |
 | D-014 | 2026-12-26 | Modelos pagos do OpenCode Go com critério e avaliação integrada (evolução de D-007/D-009/D-013) | PROPOSTA |
+| D-015 | 2026-12-26 | Coordenador único de despacho e QA por risco em lista fechada (P1.6) | PROPOSTA |
 
 ---
 
@@ -173,3 +174,18 @@
 - **Evidências:** determinação do mantenedor em 26/12/2026 (citada no contexto); D-007 (três categorias de custo e fallback DeepSeek Flash inclusive variante Go), D-009 (Free First, cota da franquia não observável, tokens como proxy) e D-013 (pool de gratuitos com rotação); pool vivo provado na instância do mantenedor em 26/12/2026 (P1.1, PR #127: 61 entradas gratuitas no catálogo real).
 - **Escopo:** política de seleção de modelos da automação/coordenação e registro de avaliação por missão; a integração ao despachante e à troca em limite ocorre nas missões do plano P1 autorizadas; sem alteração imediata de sessões existentes.
 - **Condições para revisão:** notas da avaliação integrada por tipo de tarefa; consumo da franquia observado nos registros por missão; disponibilidade e limites dos gratuitos no catálogo; deliberação do mantenedor.
+
+## D-015 — Coordenador único de despacho e QA por risco em lista fechada (P1.6)
+
+- **Data:** 26/12/2026 · **Autoridade:** mantenedor (aprovação da P1.6 em 26/12/2026, com as recomendações aceitas sem ressalva) · **Estado:** PROPOSTA (aguardando revisão e merge autorizados)
+- **Contexto:** dois coordenadores conviviam — um despachava, o supervisor S propunha sem decidir — somando um salto extra por missão; e o QA, embora proporcional no papel, não tinha limiar escrito, então o rigor uniforme prevalecia na prática ("não falta rigor, sobra rigor uniforme", análise de 19/12/2026). Com o despachante provado em operação (P1.3–P1.5), o salto extra perdeu a função.
+- **Decisão:**
+  1. **Coordenador único de despacho:** o despachante (`coord_dispatcher.py`) é quem despacha missões da fila, dentro do escopo autorizado de cada missão. O supervisor S permanece em **SHADOW, somente observando** (verificação e proposta sob demanda), sem proposta paralela obrigatória por missão e sem despachar. Direção operacional (prioridades, atribuição) continua da coordenação/mantenedor; merge/schema/TRUST/release continuam só do mantenedor.
+  2. **QA por risco em lista fechada de caminhos**, não por tamanho de diff. **Baixo risco:** docs não-governança (`docs/**/*.md` fora da lista de governança) e arquivos de teste fora de `.opencode/` — um revisor, sem camadas. **Alto risco:** código de produto, schema, TRUST, workflows (`.github/`), automação/permissões (`.opencode/`), documentos de governança (kernel, COORDINATOR, TEAM_COORDINATION, DECISIONS, AGENT_HANDOFF, ACTIVE_TASKS, DELIVERY_POLICY, FREEZE) e qualquer caminho fora da lista — autor≠revisor e gates completos. Missão sem caminhos declarados (`paths`) é alto risco por falha fechada. Comentário em código de produto segue o caminho do arquivo: alto.
+  3. **Registro:** o despachante classifica cada missão pelos `paths` declarados e grava `risk`/`qa_required` no registro da missão e na avaliação integrada; a classificação é determinística e auditável, não julgamento do modelo.
+- **O que não muda:** gates duros intocados (autorização do mantenedor, autor≠revisor em risco alto, CI verde no HEAD exato, UNKNOWN sem reenvio, A34, falha segura TRUST); S continua sem despachar; nenhum modo novo de coordenação (ASSISTED/DELEGATED, D-005) entra em vigor por esta decisão — o despachante opera com gatilho manual e escopo autorizado por missão.
+- **Fundamentação:** um salto e, na maioria dos PRs pequenos, um revisor a menos por missão, sem perder a segunda opinião onde ela importa: risco alto mantém tudo. Lista fechada é verificável por máquina e não depende de estimar tamanho de diff antes de ele existir; falha fechada (desconhecido = alto) evita que caminho novo escape do rigor por omissão.
+- **Alternativas consideradas:** S assumindo o despacho (rejeitada: S é observador por desenho, somente leitura; o despachante já provou a operação); baixo risco por tamanho de diff (rejeitada: diff pequeno em schema/TRUST é mais perigoso que diff grande em docs); manter proposta paralela do S por missão (rejeitada: é o salto extra que a P1.6 remove; S sob demanda preserva a opinião).
+- **Evidências:** aprovação do mantenedor em 26/12/2026; análise da automação de 19/12/2026 (dois coordenadores, rigor uniforme); despachante em operação nas P1.3–P1.5 (PRs #130, #131, #132 mergeados; primeira missão real concluída em 26/12/2026).
+- **Escopo:** governança de coordenação e QA da automação; classificador no despachante e registro de risco por missão; sem alteração de produto.
+- **Condições para revisão:** medição da P1.7 (saltos até autorização, retrabalho por classe de risco); defeito que escape por classificação de baixo risco; deliberação do mantenedor.

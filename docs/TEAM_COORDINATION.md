@@ -12,7 +12,7 @@ O Better Talker mantém a mesma arquitetura Android nativa/Compose, Room, Biblio
 
 Esta é a **política operacional vigente após integração à main**. A [política anterior com quatro agentes](DELIVERY_POLICY.md) preserva as decisões de produto, os critérios do beta e o histórico; em caso de conflito **sobre papéis, revisão e capacidade**, prevalece este documento. O [roadmap em revisão, PR #10](https://github.com/guilhermemellojw/better-talker/pull/10) e o respectivo AGENT_HANDOFF antigo precisam ser reconciliados antes de integração, sem apagar o histórico. Nenhum snapshot em documento substitui PR/HEAD/CI atuais no GitHub.
 
-A coordenação técnica central acompanha evidências e propõe prioridades, atribuições e gates; **o mantenedor continua autorizando merges, releases, mudanças de schema, versões e ações potencialmente destrutivas**. A coordenação não equivale a execução automática ou assíncrona dos agentes.
+A coordenação técnica central acompanha evidências e propõe prioridades, atribuições e gates; **o mantenedor continua autorizando merges, releases, mudanças de schema, versões e ações potencialmente destrutivas**. O despacho de missões da fila é do **despachante** (`coord_dispatcher.py`), coordenador único de despacho dentro do escopo autorizado de cada missão; o supervisor S observa em SHADOW e propõe sob demanda, sem proposta paralela obrigatória por missão (D-015, 26/12/2026).
 
 ## 2. Papéis e responsabilidades
 
@@ -57,9 +57,10 @@ Nunca autocertificar seu próprio PR. O revisor deve ser competente para aquele 
 
 ### Proporcionalidade do QA
 
-- **Baixo risco** (docs, mudanças puras/localizadas): revisão curta, consistência de links/contratos e testes que fizerem sentido.
-- **Médio** (UX/reader/Mentor): fixtures adversariais, regressões funcionais e verificação de contexto/consentimento.
-- **Alto/crítico** (Room, transação, dados do usuário, TNM/TRUST, script de dispositivo): provas negativas que **falhem sem o mecanismo protegido**, isolamento/atomicidade, erro/cancelamento, segurança factual, testes reais quando exigidos e validação independente. Teste compilado **não** equivale a instrumentado executado; CI verde **não** prova semântica nem segurança física.
+Classificação por **lista fechada de caminhos** (D-015, 26/12/2026), não por tamanho de diff; o despachante classifica pelos `paths` declarados da missão e registra `risk`/`qa_required`. Caminho fora da lista — ou missão sem `paths` — é alto risco (falha fechado).
+
+- **Baixo risco** (docs não-governança: `docs/**/*.md` fora de kernel/COORDINATOR/TEAM_COORDINATION/DECISIONS/AGENT_HANDOFF/ACTIVE_TASKS/DELIVERY_POLICY/FREEZE; arquivos de teste fora de `.opencode/`): **um revisor, sem camadas** — revisão curta, consistência de links/contratos e testes que fizerem sentido.
+- **Alto risco** (código de produto, Room/schema, transação, dados do usuário, TNM/TRUST, workflows `.github/`, automação/permissões `.opencode/`, documentos de governança, script de dispositivo): autor≠revisor e gates completos, com provas negativas que **falhem sem o mecanismo protegido**, isolamento/atomicidade, erro/cancelamento, segurança factual, testes reais quando exigidos e validação independente. Teste compilado **não** equivale a instrumentado executado; CI verde **não** prova semântica nem segurança física.
 - Se o PR for experimental e desconectado de produção, é possível aprovar **o código experimental com ressalvas**, mas não certificar propriedade ainda não comprovada nem ativar a funcionalidade em produção.
 
 **Fato sem evidência e integridade de autoria não são negociáveis:** só TNM e publicações jw.org efetivamente recuperadas e elegíveis podem sustentar conteúdo bíblico; memória, S-34 estrutural e conhecimento do modelo não são provas. Não gravar alterações de texto/decisão sem aceite. Falhar de modo conservador.
