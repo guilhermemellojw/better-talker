@@ -108,6 +108,39 @@ def select_model(snapshot: Any, catalog: Any) -> dict[str, Any]:
             "cost_category": "free"}
 
 
+def prompt_request_id(attempt: int = 1) -> str:
+    """ID no formato da API v2: prefixo ``msg_`` + alfanuméricos.
+
+    O id anterior (``msg-p12-OP-...``, com hífens) foi recusado com
+    HTTP 400 na instância real 2.6.7 em 26/12/2026; os ids observados
+    da API são ``msg_<alfanumérico>``. Determinístico por tentativa:
+    reenviar o mesmo id devolve o item original, sem duplicar.
+    """
+    digest = hashlib.sha256(
+        f"{OPERATION_ID}:prompt:{attempt}".encode()).hexdigest()
+    return f"msg_{digest[:32]}"
+
+
+def _error_summary(response: Any) -> Optional[str]:
+    """Resumo sanitizado do corpo de erro HTTP, para diagnóstico."""
+    if not isinstance(response, dict):
+        return None
+    parts = []
+    for key in ("_tag", "name", "message", "error"):
+        value = response.get(key)
+        if isinstance(value, str) and value:
+            parts.append(f"{key}={value}")
+    data = response.get("data")
+    if isinstance(data, dict):
+        for key in ("message", "name", "code"):
+            value = data.get(key)
+            if isinstance(value, (str, int)) and str(value):
+                parts.append(f"data.{key}={value}")
+    if not parts:
+        return None
+    return "; ".join(parts)[:500]
+
+
 def _data(payload: Any) -> dict[str, Any]:
     data = payload.get("data") if isinstance(payload, dict) else None
     return data if isinstance(data, dict) else {}
@@ -272,13 +305,30 @@ def execute(client: Any, *, snapshot: Any, location: str, state_path: str,
             f"custo inicial observado {evidence['cost']!r} != 0; "
             "prompt NÃO enviado")
 
-    # POST único do prompt somente leitura.
-    request_id = f"msg-p12-{OPERATION_ID}"
+    result, final = _dispatch_prompt(
+        client, state=state, state_path=state_path,
+        session_id=session_id, attempt=1, sleep=sleep,
+        poll_seconds=poll_seconds, timeout_seconds=timeout_seconds,
+        clock=clock)
+    return {"mode": "execute", "state": state["state"],
+            "session_id": session_id, "model": check["model"],
+            "evidence_after_create": evidence, "evidence_final": final,
+            "result": result, "state_path": state_path}
+
+
+def _dispatch_prompt(client: Any, *, state: dict[str, Any], state_path: str,
+                     session_id: str, attempt: int,
+                     sleep: Callable[[float], None],
+                     poll_seconds: float, timeout_seconds: float,
+                     clock: Callable[[], float]):
+    """Um POST de prompt com estado antes; ambiguidade vira UNKNOWN."""
+    request_id = prompt_request_id(attempt)
     body = {"id": request_id, "text": PROMPT,
             "metadata": {"operation_id": OPERATION_ID,
                          "mission_id": MISSION_ID}}
     state["state"] = "PROMPT_DISPATCHING"
     state["prompt_request_id"] = request_id
+    state["prompt_attempt"] = attempt
     _write_state(state_path, state)
     try:
         status, response = client.request(
@@ -295,14 +345,15 @@ def execute(client: Any, *, snapshot: Any, location: str, state_path: str,
         state["state"] = "UNKNOWN"
         state["unknown_phase"] = "prompt"
         state["http_status"] = status
+        state["http_error"] = _error_summary(response)
         state["observed_message_id"] = observed_id
         _write_state(state_path, state)
         raise ProvaError(
             f"prompt sem confirmação exata (HTTP {status}, "
-            f"id={observed_id!r}); UNKNOWN, não reenviar")
+            f"id={observed_id!r}, erro={state['http_error']!r}); "
+            "UNKNOWN, não reenviar")
     state["state"] = "PROMPT_ACCEPTED"
     _write_state(state_path, state)
-
     deadline = clock() + timeout_seconds
     result = None
     while clock() < deadline:
@@ -315,10 +366,74 @@ def execute(client: Any, *, snapshot: Any, location: str, state_path: str,
     state["result"] = result
     state["state"] = "COMPLETED" if result else "RESULT_NOT_OBSERVED"
     _write_state(state_path, state)
-    return {"mode": "execute", "state": state["state"],
-            "session_id": session_id, "model": check["model"],
-            "evidence_after_create": evidence, "evidence_final": final,
-            "result": result, "state_path": state_path}
+    return result, final
+
+
+def resume(client: Any, *, state_path: str,
+           authorization_reference: str,
+           sleep: Callable[[float], None] = time.sleep,
+           poll_seconds: float = 5.0, timeout_seconds: float = 300.0,
+           clock: Callable[[], float] = time.monotonic) -> dict[str, Any]:
+    """Retomada única reusando a sessão, com nova autorização explícita.
+
+    Só quando a evidência prova que nenhum prompt foi aceito: estado
+    UNKNOWN na fase prompt, sessão registrada, custo e tokens zerados,
+    nenhuma mensagem na sessão e nenhuma retomada anterior. Qualquer
+    divergência bloqueia sem POST.
+    """
+    if not authorization_reference:
+        raise ProvaError("nova referência de autorização obrigatória")
+    with open(state_path, encoding="utf-8") as handle:
+        state = json.load(handle)
+    if state.get("state") != "UNKNOWN" \
+            or state.get("unknown_phase") != "prompt":
+        raise ProvaError(
+            "retomada só a partir de UNKNOWN na fase prompt; "
+            f"estado atual={state.get('state')!r}")
+    if state.get("resume_attempts"):
+        raise ProvaError("retomada já utilizada; não repetir")
+    if authorization_reference == state.get("authorization_reference"):
+        raise ProvaError(
+            "retomada exige referência de autorização nova, "
+            "diferente da original")
+    session_id = state.get("session_id")
+    if not session_id:
+        raise ProvaError("sem sessão registrada; nada a retomar")
+    evidence = _session_evidence(client, session_id)
+    tokens = evidence.get("tokens") or {}
+    token_total = sum(v for v in tokens.values() if isinstance(v, (int, float)))
+    cache = tokens.get("cache") or {}
+    token_total += sum(v for v in cache.values()
+                       if isinstance(v, (int, float)))
+    if evidence["model_observed"] != MODEL_REF \
+            or evidence["agent_id"] != AGENT_ID \
+            or evidence["location"] != state.get("location") \
+            or evidence["cost"] not in (0, 0.0) or token_total != 0:
+        raise ProvaError(
+            "evidência diverge do esperado para retomada "
+            f"(modelo={evidence['model_observed']!r}, "
+            f"custo={evidence['cost']!r}, tokens={token_total}); "
+            "prompt NÃO enviado")
+    payload = _get(
+        client, f"/api/session/{session_id}/message?limit=20&order=desc")
+    messages = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(messages, list) or messages:
+        raise ProvaError(
+            "sessão já tem mensagens; prompt pode ter sido aceito, "
+            "retomada bloqueada sem POST")
+    state["resume_attempts"] = 1
+    state["resume_authorization_reference"] = authorization_reference
+    state["evidence_before_resume"] = evidence
+    _write_state(state_path, state)
+    result, final = _dispatch_prompt(
+        client, state=state, state_path=state_path,
+        session_id=session_id, attempt=2, sleep=sleep,
+        poll_seconds=poll_seconds, timeout_seconds=timeout_seconds,
+        clock=clock)
+    return {"mode": "resume", "state": state["state"],
+            "session_id": session_id, "evidence_before_resume": evidence,
+            "evidence_final": final, "result": result,
+            "state_path": state_path}
 
 
 def status(client: Any, *, state_path: str) -> dict[str, Any]:
@@ -367,12 +482,20 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="referência da autorização do mantenedor")
     parser.add_argument("--execute", action="store_true",
                         help="cria a sessão e envia o prompt (1x cada)")
+    parser.add_argument("--resume", action="store_true",
+                        help="retomada única reusando a sessão registrada, "
+                             "com nova referência de autorização")
     parser.add_argument("--status", action="store_true",
                         help="reconcilia por evidência, somente leitura")
     args = parser.parse_args(argv)
     try:
-        client = _client(args.endpoint, args.auth_env, write=args.execute)
-        if args.status:
+        client = _client(args.endpoint, args.auth_env,
+                         write=args.execute or args.resume)
+        if args.resume:
+            result = resume(
+                client, state_path=args.state,
+                authorization_reference=args.authorization_reference or "")
+        elif args.status:
             result = status(client, state_path=args.state)
         else:
             with open(args.snapshot, encoding="utf-8") as handle:

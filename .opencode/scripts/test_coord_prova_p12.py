@@ -147,6 +147,63 @@ class ProvaP12Test(unittest.TestCase):
         self.assertEqual(state["state"], "UNKNOWN")
         self.assertEqual(state["unknown_phase"], "prompt")
 
+    def test_id_do_prompt_no_formato_da_api(self):
+        import re
+        for attempt in (1, 2):
+            self.assertRegex(prova.prompt_request_id(attempt),
+                             r"^msg_[0-9a-f]{32}$")
+        self.assertNotEqual(prova.prompt_request_id(1),
+                            prova.prompt_request_id(2))
+
+    def test_erro_http_capturado_no_estado(self):
+        client = FakeClient(prompt_status=400)
+        orig = client.request
+        def request(method, path, body=None):
+            status, payload = orig(method, path, body)
+            if path.endswith("/prompt"):
+                return 400, {"_tag": "InvalidRequest",
+                             "message": "id invalido"}
+            return status, payload
+        client.request = request
+        with self.assertRaises(prova.ProvaError) as ctx:
+            self._execute(client)
+        self.assertIn("id invalido", str(ctx.exception))
+        with open(self.state, encoding="utf-8") as handle:
+            self.assertIn("InvalidRequest", json.load(handle)["http_error"])
+
+    def _unknown_state(self):
+        client = FakeClient(prompt_status=400)
+        with self.assertRaises(prova.ProvaError):
+            self._execute(client)
+        return client
+
+    def test_retomada_reusa_sessao_com_nova_autorizacao(self):
+        self._unknown_state()
+        client = FakeClient()
+        client.created = True
+        result = prova.resume(
+            client, state_path=self.state,
+            authorization_reference="P1.2-retomada-2026-12-26",
+            sleep=lambda _: None, poll_seconds=0, timeout_seconds=10)
+        self.assertEqual(result["state"], "COMPLETED")
+        posts = [(m, p) for m, p, _ in client.calls if m == "POST"]
+        self.assertEqual(posts, [("POST", "/api/session/ses_p12/prompt")])
+        body = [b for m, _, b in client.calls if m == "POST"][0]
+        self.assertEqual(body["id"], prova.prompt_request_id(2))
+
+    def test_retomada_exige_autorizacao_nova_e_unica(self):
+        self._unknown_state()
+        with self.assertRaises(prova.ProvaError):
+            prova.resume(FakeClient(), state_path=self.state,
+                         authorization_reference="P1.2-2026-12-26")
+        prova.resume(FakeClient(), state_path=self.state,
+                     authorization_reference="nova-ref",
+                     sleep=lambda _: None, poll_seconds=0,
+                     timeout_seconds=10)
+        with self.assertRaises(prova.ProvaError):
+            prova.resume(FakeClient(), state_path=self.state,
+                         authorization_reference="outra-ref")
+
     def test_modelo_ausente_do_snapshot_bloqueia(self):
         with self.assertRaises(prova.ProvaError):
             prova.preflight(FakeClient(), snapshot={"pool": []})
