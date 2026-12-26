@@ -3,15 +3,8 @@ name: QA safe instrument (host-only)
 # Validação do executor seguro SEM dispositivo: ADB simulado, APKs de fixture
 # gerados no workdir e nenhuma chamada a connected*AndroidTest.
 
+# P0 (M1): gatilho único — pull_request + workflow_dispatch.
 on:
-  push:
-    paths:
-      - 'scripts/safe-instrument.sh'
-      - 'scripts/lib/**'
-      - 'scripts/preflight-install.sh'
-      - 'scripts/tests/**'
-      - '.github/workflows/qa-safe-instrument-host-only.yml'
-      - 'docs/qa-safe-instrument.md'
   pull_request:
     paths:
       - 'scripts/safe-instrument.sh'

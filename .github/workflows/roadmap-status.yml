@@ -1,19 +1,9 @@
 name: Roadmap status (proposal)
 
+# P0 (M1): gerador de proposta desligado — só execução manual. O PR automático
+# de roadmap (#54) não serve como fonte de verdade e não deve renascer.
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '17 4 * * *'
-  push:
-    branches: [main]
-    # A merge que só integra o relatório gerado não deve disparar nova proposta.
-    paths-ignore:
-      - 'docs/ROADMAP_STATUS.md'
-  pull_request_target:
-    types: [opened, reopened, synchronize, edited, closed, ready_for_review]
-  workflow_run:
-    workflows: ['Build Android APK']
-    types: [completed]
 
 permissions:
   contents: write

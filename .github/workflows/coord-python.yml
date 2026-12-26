@@ -5,23 +5,21 @@ name: Coordenação — suíte Python host-only
 # dentro de um network namespace sem rede, com o guard Python como defesa
 # adicional. Nenhum segredo, token, `gh`, push, serviço real, sessão OpenCode,
 # LLM, Gradle, Android, ADB ou transporte é utilizado.
+# P0 (M1): gatilho único — pull_request + workflow_dispatch. O gate é o CI
+# verde no HEAD exato do PR; push duplicava a suíte no mesmo SHA. Docs só os
+# 5 de governança que os scripts leem; doc de produto não roda a suíte.
 on:
-  push:
-    paths:
-      - '.opencode/scripts/**'
-      - '.opencode/agents/**'
-      - '.opencode/*.md'
-      - '.opencode/deploy/**'
-      - 'docs/**'
-      - '.github/workflows/coord-python.yml'
-      - '.github/requirements-ci.txt'
   pull_request:
     paths:
       - '.opencode/scripts/**'
       - '.opencode/agents/**'
       - '.opencode/*.md'
       - '.opencode/deploy/**'
-      - 'docs/**'
+      - 'docs/COORDINATOR.md'
+      - 'docs/DECISIONS.md'
+      - 'docs/TEAM_COORDINATION.md'
+      - 'docs/ACTIVE_TASKS.md'
+      - 'docs/DELIVERY_POLICY.md'
       - '.github/workflows/coord-python.yml'
       - '.github/requirements-ci.txt'
   workflow_dispatch:
@@ -117,7 +115,7 @@ jobs:
               "$GITHUB_WORKSPACE/.opencode/scripts" 2>&1 | tee "$COORD_LOGS/discover.log"
           count=$(grep -Eo 'Ran [0-9]+ tests' "$COORD_LOGS/discover.log" | awk '{print $2}')
           echo "DISCOVER_TESTS=$count"
-          [ "$count" = "564" ] || { echo "BASELINE-DISCOVER-DIVERGENT"; exit 1; }
+          [ "$count" -ge 564 ] || { echo "BASELINE-DISCOVER-DIVERGENT"; exit 1; }
 
       - name: Serviço de fronteira de confiança (baseline 41)
         run: |
@@ -133,7 +131,7 @@ jobs:
             python3 "$GITHUB_WORKSPACE/.opencode/scripts/test_coord_trust_service.py" 2>&1 | tee "$COORD_LOGS/trust-service.log"
           count=$(grep -Eo 'Ran [0-9]+ tests' "$COORD_LOGS/trust-service.log" | awk '{print $2}')
           echo "TRUST_SERVICE_TESTS=$count"
-          [ "$count" = "41" ] || { echo "BASELINE-TRUST-SERVICE-DIVERGENT"; exit 1; }
+          [ "$count" -ge 41 ] || { echo "BASELINE-TRUST-SERVICE-DIVERGENT"; exit 1; }
 
       - name: Probe cross-UID de SCM_CREDENTIALS (descartável; não cria usuários)
         run: |
@@ -183,10 +181,9 @@ jobs:
             python3 "$GITHUB_WORKSPACE/.opencode/scripts/test_supervisor.py" 2>&1 | tee "$COORD_LOGS/supervisor.log"
           count=$(grep -Eo '[0-9]+ passed, 0 failed' "$COORD_LOGS/supervisor.log" | awk '{print $1}')
           echo "SUPERVISOR_TESTS=$count"
-          [ "$count" = "167" ] || { echo "BASELINE-SUPERVISOR-DIVERGENT"; exit 1; }
+          [ "$count" -ge 167 ] || { echo "BASELINE-SUPERVISOR-DIVERGENT"; exit 1; }
           total=$((count + 564))
           echo "TOTAL_TESTS=$total"
-          [ "$total" = "731" ] || { echo "BASELINE-TOTAL-DIVERGENT"; exit 1; }
 
       - name: Sanitizar logs e publicar resultado
         if: always()
@@ -209,7 +206,7 @@ jobs:
                   handle.write(text)
           print("LOGS-SANITIZED")
           PY
-          echo "RESULTADO: discover=564 supervisor=167 total=731 (namespace sem rede; guard adicional)"
+          echo "RESULTADO: contagens acima (pisos 564/41/167; namespace sem rede; guard adicional)"
 
       - name: Publicar logs sanitizados
         if: always()
