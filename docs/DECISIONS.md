@@ -29,6 +29,7 @@
 | D-008 | 2026-11-24 | Permissões efetivas: política × configuração × controle testado (F5) | PROPOSTA |
 | D-009 | 2026-11-24 | Estratégia Free First de coordenação; identidade ≠ modelo (evolução de D-007) | PROPOSTA |
 | D-012 | 2026-12-07 | Reaproveitamento seletivo de soluções Open Source na automação | PROPOSTA |
+| D-013 | 2026-12-26 | Pool de modelos gratuitos com rotação (Free First) | PROPOSTA |
 
 ---
 
@@ -143,3 +144,14 @@
 - **Autoridade:** mantenedor; implementação e integração somente mediante autorização aplicável.
 - **Estado:** PROPOSTA (incorporação documental em PR; diretriz determinada pelo mantenedor; vigência na main condicionada à revisão e merge autorizados).
 - **Condições para revisão:** mudança material de custo, segurança, licença, compatibilidade ou prazo; nova decisão registrada sem apagar histórico.
+
+## D-013 — Pool de modelos gratuitos com rotação (Free First)
+
+- **Data:** 26/12/2026 · **Autoridade:** mantenedor (determinação de 26/12/2026) · **Estado:** PROPOSTA (aguardando revisão e merge autorizados; evolução de D-007/D-009, que permanecem como registro histórico)
+- **Contexto:** a estratégia Free First vigente (D-007/D-009; [COORDINATOR.md](COORDINATOR.md) §13) define modelos gratuitos como primeira opção para os agentes A–E, com `opencode/hy4-flash-free` como padrão observado nas sessões em 24/11/2026. Na prática, concentrar todos os agentes num único modelo gratuito concentra também o rate limit desse modelo: ao atingir o limite, param todos os agentes juntos, mesmo havendo outros modelos gratuitos disponíveis no catálogo.
+- **Decisão:** utilizar **todos os modelos gratuitos disponíveis** como um **pool com rotação/distribuição entre os agentes**, em vez de exclusivamente o `hy4-flash-free`. O pool é **lido do catálogo vigente** a cada ciclo — disponibilidade de variante gratuita não é permanente, portanto **nenhuma lista de modelos é cravada** neste registro. A entrada no pool exige critério mínimo (janela de contexto e suporte a ferramentas compatíveis com a missão), conforme [.opencode/MODEL_POLICY.md](../.opencode/MODEL_POLICY.md). Permanecem inalterados: fallback DeepSeek Flash na variante gratuita, variante OpenCode Go somente quando disponível e autorizada; modelos premium apenas em uso excepcional e autorizado; consumo extraordinário além da assinatura **não autorizado**; nenhuma troca de modelo de sessão sem autorização do mantenedor.
+- **Fundamentação:** distribuir os agentes pelo pool dilui o rate limit por modelo, reduzindo paradas simultâneas e aproveitando capacidade gratuita já disponível; o critério mínimo evita alocar missão a modelo sem contexto ou ferramentas suficientes; ler o pool do catálogo evita presumir disponibilidade permanente de variantes gratuitas.
+- **Alternativas consideradas:** manter padrão único `hy4-flash-free` (rejeitada: concentra rate limit e para todos os agentes juntos); cravar lista fixa de modelos gratuitos no documento (rejeitada: variantes podem ser limitadas ou retiradas pelo provedor); pool sem critério mínimo (rejeitada: janela de contexto e suporte a ferramentas variam entre modelos).
+- **Evidências:** determinação do mantenedor em 26/12/2026; D-007 e D-009 (estratégia Free First e três categorias de custo); inventário de catálogo de 24/11/2026 registrando 10 modelos gratuitos no provedor OpenCode, incluindo `hy4-flash-free` e `deepseek-v4.1-flash-free` (D-003/D-007); [.opencode/MODEL_POLICY.md](../.opencode/MODEL_POLICY.md) (critério mínimo e rotação previstos, proposta ainda não integrada às sessões).
+- **Escopo:** política de seleção de modelos da automação/coordenação; sem alteração imediata de sessões, configuração ou custo; a integração do pool ao despachante/seleção ocorre em missão própria autorizada.
+- **Condições para revisão:** disponibilidade e limites dos modelos gratuitos no catálogo; qualidade observada por modelo nas missões; baseline de tokens e paradas por rate limit nos checkpoints; deliberação do mantenedor.

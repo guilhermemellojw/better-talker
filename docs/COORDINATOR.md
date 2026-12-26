@@ -247,7 +247,7 @@ A API de despacho **não é segura apenas por estar autenticada ou disponível l
 
 Estratégia estabelecida pelo mantenedor (registro [DECISIONS.md](DECISIONS.md) D-007, que substitui D-003):
 
-1. **Agentes A–E:** modelos gratuitos como primeira opção — `opencode/hy4-flash-free` (padrão observado nas sessões A–E em 24/11).
+1. **Agentes A–E:** modelos gratuitos como primeira opção, em **pool com rotação/distribuição entre os agentes** (D-013) — utilizar todos os modelos gratuitos disponíveis no catálogo vigente que atendam ao critério mínimo (janela de contexto, suporte a ferramentas), sem concentrar todos os agentes num único modelo (o `opencode/hy4-flash-free` foi o padrão observado nas sessões A–E em 24/11, não exclusividade).
 2. **Fallback:** ao atingir limites ou houver indisponibilidade, **DeepSeek Flash** — inclusive a variante OpenCode Go (`opencode-go/deepseek-v4.1-flash`) **quando disponível e autorizada**; a variante gratuita (`opencode/deepseek-v4.1-flash-free`) tem precedência enquanto disponível.
 3. **Coordenador em avaliação:** `opencode-go/glm-5.3` (custo nominal US$ 1,40/4,40 por 1M tokens entrada/saída) — avaliar qualidade das consolidações frente a alternativas gratuitas (ex.: `opencode/big-pickle`); nenhuma troca sem autorização.
 4. **Modelos premium adicionais:** uso excepcional e controlado, com necessidade demonstrada e autorização explícita registrada.
