@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Despachante mínimo da automação (P1.3): fila local -> sessão certa.
+"""Despachante mínimo da automação (P1.3/P1.4): fila local -> sessão certa.
 
 Gatilho **manual** (sem daemon): lê missões JSON de um diretório local no
 Fedora, valida destinatário/escopo/modelo **antes de qualquer POST**,
@@ -28,6 +28,19 @@ Garantias:
 - Estado numa fonte única local (JSON 0600): missões + avaliações.
 - Merge/schema/TRUST/release continuam só com autorização do mantenedor;
   o despachante não mergeia nada.
+
+P1.4 (troca em limite entre missões): erro de rate limit/quota na
+criação, no prompt ou na execução marca o modelo como limitado com
+cooldown registrado no estado; a missão seguinte seleciona outro
+gratuito do pool (rotação por menor uso no tier de contexto), pool
+esgotado cai em pago da franquia Go pelo critério da D-014 ou pausa
+avisando. Rejeição definitiva antes da aceitação do prompt
+(``BLOCKED_LIMIT``) deixa a missão elegível para novo despacho em outro
+modelo; limite durante a execução não reenvia (retomada é a P1.5).
+Dry-run e despacho compartilham o mesmo caminho de seleção, com
+releitura limitada do catálogo quando o pool vem vazio (instância
+aquecendo após restart devolveu pool vazio no dry-run e modelo no
+despacho, evidência de 26/12/2026).
 """
 from __future__ import annotations
 
@@ -38,7 +51,7 @@ import os
 import re
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
 
@@ -53,6 +66,15 @@ AGENT_ID = "build"  # agente OpenCode das sessões; papel vai no prompt/estado
 ROLES = {"A", "B", "C", "D", "E", "S", "coordenador"}
 PAID_CRITERIA = {"pool_esgotado", "avaliacao", "qualidade"}
 ACTIVE_STATES = {"DISPATCHING", "RUNNING", "UNKNOWN", "RESULT_NOT_OBSERVED"}
+DEFAULT_COOLDOWN_SECONDS = 3600.0
+# Falhas do gratuito no mesmo tipo de tarefa para escalar direto ao pago
+# da franquia pela avaliação integrada (D-014); limiar revisável na P1.7.
+EVALUATION_FAILURE_THRESHOLD = 2
+_LIMIT_PATTERNS = (
+    "rate limit", "rate_limit", "ratelimit", "too many requests",
+    "quota", "usage limit", "limit reached", "limit exceeded",
+    "insufficient_quota", "overloaded", "capacity",
+)
 DEFAULT_QUEUE = os.path.expanduser("~/.local/state/better-talker/queue")
 DEFAULT_STATE = os.path.expanduser(
     "~/.local/state/better-talker/dispatcher/state.json")
@@ -90,6 +112,76 @@ def _error_summary(response: Any) -> Optional[str]:
     if not parts:
         return None
     return "; ".join(parts)[:500]
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def classify_limit(status: Optional[int], response: Any = None,
+                   exc: Optional[BaseException] = None) -> Optional[str]:
+    """Evidência de limite/indisponibilidade, ou None.
+
+    HTTP 429 é limite por definição; 402/503 só com texto de
+    quota/limite/capacidade no corpo. Nunca classifica erro genérico.
+    """
+    texts = []
+    summary = _error_summary(response)
+    if summary:
+        texts.append(summary)
+    if isinstance(response, dict):
+        for key in ("message", "error", "detail"):
+            value = response.get(key)
+            if isinstance(value, str):
+                texts.append(value)
+            elif isinstance(value, dict):
+                texts.append(json.dumps(value, ensure_ascii=False))
+    if exc is not None:
+        texts.append(f"{type(exc).__name__}: {exc}")
+    blob = " ".join(texts).lower()
+    matched = next((p for p in _LIMIT_PATTERNS if p in blob), None)
+    if status == 429:
+        return f"HTTP 429 ({matched or 'rate limit'})"
+    if status in (402, 503) and matched:
+        return f"HTTP {status} ({matched})"
+    if status is None and matched:
+        return f"limite detectado ({matched})"
+    return None
+
+
+def _active_limits(state: dict[str, Any],
+                   now: Optional[datetime] = None) -> dict[str, dict]:
+    """Modelos em cooldown vigente; expirado libera o modelo."""
+    now = now or datetime.now(timezone.utc)
+    active = {}
+    for ref, info in (state.get("model_limits") or {}).items():
+        until = _parse_time((info or {}).get("cooldown_until"))
+        if until is not None and until > now:
+            active[ref] = info
+    return active
+
+
+def _mark_limited(state: dict[str, Any], ref: str, *, evidence: str,
+                  mission_id: str,
+                  cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
+                  now: Optional[datetime] = None) -> dict[str, Any]:
+    now = now or datetime.now(timezone.utc)
+    info = {
+        "limited_at": now.isoformat(),
+        "cooldown_until": (now + timedelta(seconds=cooldown_seconds)
+                           ).isoformat(),
+        "cooldown_seconds": cooldown_seconds,
+        "evidence": evidence,
+        "source_mission_id": mission_id,
+    }
+    state.setdefault("model_limits", {})[ref] = info
+    return info
 
 
 # ---------------------------------------------------------------- fila
@@ -203,26 +295,144 @@ def _parse_ref(ref: str) -> tuple[str, str, str]:
     return provider, model, variant or "none"
 
 
-def select_model(mission: dict[str, Any], catalog: Any) -> dict[str, Any]:
-    """Gratuito do pool primeiro; pago da franquia só com critério D-014."""
+def _paid_candidates(catalog: Any) -> list[dict[str, Any]]:
+    """Pagos da franquia Go elegíveis (ferramentas + disponibilidade)."""
+    candidates = []
+    for row in _catalog_rows(catalog):
+        if str(row.get("providerID")) != "opencode-go":
+            continue
+        model = str(row.get("modelID") or row.get("id") or "")
+        if not model:
+            continue
+        free, _ = pool_mod._zero_cost(row)
+        if free or pool_mod._availability(row) is not None or \
+                pool_mod._tools(row) is not True:
+            continue
+        for variant in pool_mod._variants(row):
+            ref = f"opencode-go/{model}" + (
+                "" if variant == "none" else f"#{variant}")
+            candidates.append({
+                "ref": ref, "provider_id": "opencode-go",
+                "model_id": model, "variant": variant,
+                "context_window_tokens": pool_mod._context(row),
+                "tools": True, "cost_category": "included",
+            })
+    # DeepSeek Flash primeiro (exemplo da D-014), depois contexto/lexical.
+    candidates.sort(key=lambda e: (
+        0 if e["model_id"] == "deepseek-v4.1-flash" else 1,
+        -(e["context_window_tokens"] or 0), e["ref"]))
+    return candidates
+
+
+def _evaluation_failures(state: dict[str, Any],
+                         task_type: str) -> list[dict[str, Any]]:
+    return [e for e in state.get("evaluations", [])
+            if e.get("task_type") == task_type
+            and e.get("cost_category") == "free"
+            and e.get("outcome") in ("failure", "blocked", "unknown")]
+
+
+def _usage_counts(state: dict[str, Any]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for evaluation in state.get("evaluations", []):
+        ref = evaluation.get("model_ref")
+        if ref:
+            counts[ref] = counts.get(ref, 0) + 1
+    for record in state.get("missions", {}).values():
+        if record.get("state") in ACTIVE_STATES:
+            ref = (record.get("model") or {}).get("ref")
+            if ref:
+                counts[ref] = counts.get(ref, 0) + 1
+    return counts
+
+
+def select_model(mission: dict[str, Any], catalog: Any,
+                 state: Optional[dict[str, Any]] = None,
+                 now: Optional[datetime] = None) -> dict[str, Any]:
+    """Gratuito do pool primeiro; pago da franquia só com critério D-014.
+
+    P1.4: modelo em cooldown é pulado; rotação por menor uso dentro do
+    melhor tier de contexto; pool esgotado (vazio ou todo em cooldown)
+    cai em pago da franquia com critério ``pool_esgotado`` registrado,
+    ou pausa avisando quando nenhum pago elegível existe. Avaliação
+    integrada com falhas repetidas do gratuito no tipo de tarefa escala
+    direto ao pago com critério ``avaliacao`` e evidência citada.
+    """
+    state = state or {"missions": {}, "evaluations": [], "model_limits": {}}
     live = pool_mod.build_pool(catalog, observed_at=_now())
     pool = live["pool"]
+    limited = _active_limits(state, now)
+    available = [e for e in pool if e["ref"] not in limited]
+    skipped = sorted(ref for ref in limited
+                     if any(e["ref"] == ref for e in pool))
     wanted = mission.get("model_ref")
+
+    def paid_fallback(criterion: str, justification: str) -> dict[str, Any]:
+        for entry in _paid_candidates(catalog):
+            if entry["ref"] in limited:
+                continue
+            return {**entry, "selection": f"paid_included:{criterion}",
+                    "paid_criterion": criterion,
+                    "paid_justification": justification,
+                    "skipped_limited": skipped}
+        raise DispatchError(
+            "pool gratuito esgotado e nenhum pago da franquia Go "
+            "elegível no catálogo vivo; pausado, nada enviado — "
+            "aguardar cooldown ou registrar model_ref")
+
     if wanted is None:
-        if not pool:
-            raise DispatchError(
-                "pool gratuito vazio no catálogo vivo; sem seleção "
-                "automática de pago — registre model_ref + critério D-014")
-        entry = pool[0]
-        return {**entry, "selection": "pool_free_first"}
-    for entry in pool:
+        failures = _evaluation_failures(state, mission["task_type"])
+        if len(failures) >= EVALUATION_FAILURE_THRESHOLD:
+            cited = ", ".join(
+                f"{e['mission_id']} ({e.get('model_ref')}, "
+                f"{e.get('outcome')})" for e in failures)
+            return paid_fallback(
+                "avaliacao",
+                f"avaliação integrada: {len(failures)} falhas do "
+                f"gratuito em '{mission['task_type']}': {cited}")
+        if not available:
+            return paid_fallback(
+                "pool_esgotado",
+                "pool gratuito vazio ou todo em cooldown no catálogo "
+                f"vivo (limitados: {skipped or 'nenhum'}); pago da "
+                "franquia pelo critério da D-014")
+        tier = [e for e in available
+                if (e.get("context_window_tokens") or 0) >= 1_000_000] \
+            or available
+        counts = _usage_counts(state)
+        entry = min(tier, key=lambda e: (counts.get(e["ref"], 0),
+                                         tier.index(e)))
+        return {**entry, "selection": "pool_free_first",
+                "skipped_limited": skipped}
+    for entry in available:
         if entry["ref"] == wanted:
-            return {**entry, "selection": "pool_free_requested"}
+            return {**entry, "selection": "pool_free_requested",
+                    "skipped_limited": skipped}
+    if any(e["ref"] == wanted for e in pool):
+        # Pedido exato em cooldown: substitui por outro gratuito (P1.4)
+        # ou cai no pago da franquia se o pool inteiro estiver limitado.
+        if available:
+            counts = _usage_counts(state)
+            entry = min(available,
+                        key=lambda e: (counts.get(e["ref"], 0),
+                                       available.index(e)))
+            return {**entry, "selection": "pool_free_substitute_limited",
+                    "requested_model_ref": wanted,
+                    "skipped_limited": skipped}
+        return paid_fallback(
+            "pool_esgotado",
+            f"modelo pedido {wanted} em cooldown e pool esgotado; "
+            "pago da franquia pelo critério da D-014")
     provider, model, variant = _parse_ref(wanted)
     if provider != "opencode-go":
         raise DispatchError(
             f"modelo {wanted!r} fora do pool gratuito e fora da franquia "
             "Go; bloqueado sem enviar")
+    if wanted in limited:
+        raise DispatchError(
+            f"modelo {wanted!r} em cooldown até "
+            f"{limited[wanted].get('cooldown_until')}; pausado, "
+            "nada enviado")
     criterion = mission.get("paid_criterion")
     justification = mission.get("paid_justification")
     if criterion not in PAID_CRITERIA or not (
@@ -249,7 +459,8 @@ def select_model(mission: dict[str, Any], catalog: Any) -> dict[str, Any]:
                 "cost_category": "included",
                 "selection": f"paid_included:{criterion}",
                 "paid_criterion": criterion,
-                "paid_justification": justification.strip()}
+                "paid_justification": justification.strip(),
+                "skipped_limited": skipped}
     raise DispatchError(f"modelo {wanted!r} ausente do catálogo vivo")
 
 
@@ -257,13 +468,15 @@ def select_model(mission: dict[str, Any], catalog: Any) -> dict[str, Any]:
 
 def load_state(state_path: str) -> dict[str, Any]:
     if not os.path.exists(state_path):
-        return {"missions": {}, "evaluations": []}
+        return {"missions": {}, "evaluations": [], "model_limits": {}}
     with open(state_path, encoding="utf-8") as handle:
         state = json.load(handle)
     if not isinstance(state, dict) or \
             not isinstance(state.get("missions"), dict) or \
             not isinstance(state.get("evaluations"), list):
         raise DispatchError(f"estado inválido: {state_path}")
+    if not isinstance(state.get("model_limits"), dict):
+        state["model_limits"] = {}
     return state
 
 
@@ -284,12 +497,15 @@ def _record_evaluation(state: dict[str, Any], record: dict[str, Any],
                        *, outcome: str, evidence: Optional[dict] = None,
                        reason: Optional[str] = None) -> None:
     """Coleta da avaliação integrada (D-014), uma por missão terminal."""
+    attempt = record.get("attempt", 1)
     if any(e.get("mission_id") == record["mission_id"]
+           and e.get("attempt", 1) == attempt
            for e in state["evaluations"]):
         return
     evidence = evidence or {}
     state["evaluations"].append({
         "mission_id": record["mission_id"],
+        "attempt": attempt,
         "task_type": record["task_type"],
         "agent": record["agent"],
         "model_ref": (record.get("model") or {}).get("ref"),
@@ -352,6 +568,36 @@ def _assistant_result(client: Any, session_id: str,
     return None
 
 
+def _limit_error_in_messages(client: Any,
+                             session_id: str) -> Optional[str]:
+    """Erro estruturado de limite nas mensagens; texto livre não conta."""
+    payload = _get(
+        client, f"/api/session/{session_id}/message?limit=20&order=desc")
+    messages = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(messages, list):
+        return None
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        candidates = []
+        if item.get("type") == "error" or item.get("error"):
+            candidates.append(item.get("error") or item)
+        for part in item.get("content", []) or []:
+            if isinstance(part, dict) and part.get("type") == "error":
+                candidates.append(part)
+        for candidate in candidates:
+            evidence = classify_limit(None, candidate)
+            if evidence:
+                return evidence
+            if isinstance(candidate, dict):
+                blob = json.dumps(candidate, ensure_ascii=False).lower()
+                matched = next((p for p in _LIMIT_PATTERNS if p in blob),
+                               None)
+                if matched:
+                    return f"erro na execução ({matched})"
+    return None
+
+
 def build_prompt(mission: dict[str, Any], kernel_text: str) -> str:
     return (
         f"Missão {mission['mission_id']} para o agente {mission['agent']} "
@@ -383,8 +629,12 @@ def _pick_mission(queue: list[dict[str, Any]], state: dict[str, Any],
     validated = []
     for raw in queue:
         mission = validate_mission(raw)
-        if mission["mission_id"] in state["missions"]:
+        existing = state["missions"].get(mission["mission_id"])
+        if existing is not None and \
+                existing.get("state") != "BLOCKED_LIMIT":
             continue  # já despachada/terminal: nunca reenviar
+        # BLOCKED_LIMIT = rejeição definitiva antes da aceitação do
+        # prompt; elegível para novo despacho em outro modelo (P1.4).
         validated.append(mission)
     if mission_id:
         for mission in validated:
@@ -408,22 +658,51 @@ def _check_wip(state: dict[str, Any], role: str) -> None:
                 "nada enviado")
 
 
-def dry_run(client: Any, *, queue_dir: str, state_path: str,
-            mission_id: Optional[str] = None) -> dict[str, Any]:
-    """Somente leitura: valida fila, WIP e modelo; nenhum POST."""
+def _prepare(client: Any, *, queue_dir: str, state_path: str,
+             mission_id: Optional[str] = None,
+             sleep: Callable[[float], None] = time.sleep,
+             catalog_retries: int = 2,
+             catalog_retry_seconds: float = 2.0) -> dict[str, Any]:
+    """Caminho único de seleção do dry-run e do despacho.
+
+    Evidência de 26/12/2026: logo após restart da instância, o dry-run
+    bloqueou com pool vazio e o despacho, segundos depois, achou modelo
+    — catálogo ainda aquecendo. Pool vazio relê o catálogo um número
+    limitado de vezes, igual nos dois modos, antes de concluir.
+    """
     state = load_state(state_path)
     mission = _pick_mission(load_queue(queue_dir), state, mission_id)
     _check_wip(state, mission["agent"])
     info = _get(client, pilot.INFO_PATH)
     catalog = _get(client, "/api/model")
-    model = select_model(mission, catalog)
+    reads = 1
+    while reads <= catalog_retries and \
+            not pool_mod.build_pool(catalog, observed_at=_now())["pool"]:
+        sleep(catalog_retry_seconds)
+        catalog = _get(client, "/api/model")
+        reads += 1
+    model = select_model(mission, catalog, state)
+    return {"state": state, "mission": mission, "info": info,
+            "catalog": catalog, "catalog_reads": reads, "model": model}
+
+
+def dry_run(client: Any, *, queue_dir: str, state_path: str,
+            mission_id: Optional[str] = None,
+            sleep: Callable[[float], None] = time.sleep
+            ) -> dict[str, Any]:
+    """Somente leitura: valida fila, WIP e modelo; nenhum POST."""
+    prepared = _prepare(client, queue_dir=queue_dir,
+                        state_path=state_path, mission_id=mission_id,
+                        sleep=sleep)
+    mission = prepared["mission"]
     return {"mode": "dry_run", "read_only": True, "posts": 0,
             "endpoint": pilot.client_endpoint(client),
-            "instance_id": pilot.instance_identity(info),
+            "instance_id": pilot.instance_identity(prepared["info"]),
+            "catalog_reads": prepared["catalog_reads"],
             "mission": {k: mission[k] for k in (
                 "mission_id", "agent", "worktree", "task_type",
                 "permission_profile", "authorization_reference")},
-            "model": model}
+            "model": prepared["model"]}
 
 
 def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
@@ -431,15 +710,17 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
                   sleep: Callable[[float], None] = time.sleep,
                   poll_seconds: float = 5.0,
                   timeout_seconds: float = 1800.0,
+                  cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
                   clock: Callable[[], float] = time.monotonic
                   ) -> dict[str, Any]:
     """Despacha UMA missão da fila, com estado antes de cada POST."""
-    state = load_state(state_path)
-    mission = _pick_mission(load_queue(queue_dir), state, mission_id)
-    _check_wip(state, mission["agent"])
-    info = _get(client, pilot.INFO_PATH)
-    catalog = _get(client, "/api/model")
-    model = select_model(mission, catalog)
+    prepared = _prepare(client, queue_dir=queue_dir,
+                        state_path=state_path, mission_id=mission_id,
+                        sleep=sleep)
+    state, mission, info, model = (prepared["state"], prepared["mission"],
+                                   prepared["info"], prepared["model"])
+    previous = state["missions"].get(mission["mission_id"]) or {}
+    attempt = int(previous.get("attempt", 0)) + 1
     with open(os.path.join(mission["worktree"], KERNEL_REL),
               encoding="utf-8") as handle:
         kernel_text = handle.read()
@@ -457,19 +738,45 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
         "permission_policy": policy,
         "permission_policy_sha256": pilot.canonical_policy_sha256(policy),
         "state": "PLANNED", "session_id": None,
+        "attempt": attempt,
+        "previous_attempts": previous.get("previous_attempts", []) + (
+            [{k: previous.get(k) for k in (
+                "attempt", "state", "block_reason", "session_id",
+                "dispatched_at")}
+             | {"model_ref": (previous.get("model") or {}).get("ref")}]
+            if previous else []),
+        "catalog_reads": prepared["catalog_reads"],
         "dispatched_at": _now(),
     }
     state["missions"][mission["mission_id"]] = record
     _write_state(state_path, state)
 
     def block(reason: str, outcome: str = "blocked",
-              evidence: Optional[dict] = None) -> DispatchError:
-        record["state"] = "BLOCKED" if outcome == "blocked" else "UNKNOWN"
+              evidence: Optional[dict] = None,
+              state_override: Optional[str] = None) -> DispatchError:
+        record["state"] = state_override or (
+            "BLOCKED" if outcome == "blocked" else "UNKNOWN")
         record["block_reason"] = reason
         _record_evaluation(state, record, outcome=outcome,
                            evidence=evidence, reason=reason)
         _write_state(state_path, state)
         return DispatchError(reason)
+
+    def block_limit(evidence_text: str, *, phase: str,
+                    evidence: Optional[dict] = None) -> DispatchError:
+        """Limite detectado: marca cooldown; sem reenvio cego (P1.4)."""
+        info = _mark_limited(state, model["ref"],
+                             evidence=evidence_text,
+                             mission_id=mission["mission_id"],
+                             cooldown_seconds=cooldown_seconds)
+        record["model_limit"] = {"ref": model["ref"], "phase": phase,
+                                 **info}
+        reason = (f"modelo {model['ref']} limitado na fase {phase}: "
+                  f"{evidence_text}; cooldown até "
+                  f"{info['cooldown_until']}; próxima missão seleciona "
+                  "outro modelo")
+        return block(reason, outcome="failure", evidence=evidence,
+                     state_override="BLOCKED_LIMIT")
 
     payload = {
         "title": f"{mission['mission_id']} ({mission['agent']})",
@@ -484,6 +791,9 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
     try:
         status, response = client.request("POST", "/api/session", payload)
     except Exception as exc:
+        limit = classify_limit(None, exc=exc)
+        if limit:
+            raise block_limit(limit, phase="criacao") from exc
         raise block(f"criação indeterminada ({type(exc).__name__}); "
                     "UNKNOWN, não repetir", outcome="unknown") from exc
     session_id = _data(response).get("id")
@@ -491,6 +801,9 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             or not session_id:
         record["http_status"] = status
         record["http_error"] = _error_summary(response)
+        limit = classify_limit(status, response)
+        if limit:
+            raise block_limit(limit, phase="criacao")
         raise block(f"criação sem sessão identificada (HTTP {status}); "
                     "UNKNOWN, não repetir", outcome="unknown")
     record["session_id"] = session_id
@@ -520,6 +833,10 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
         status, response = client.request(
             "POST", f"/api/session/{session_id}/prompt", body)
     except Exception as exc:
+        limit = classify_limit(None, exc=exc)
+        if limit:
+            raise block_limit(limit, phase="prompt",
+                              evidence=evidence) from exc
         raise block(f"prompt indeterminado ({type(exc).__name__}); "
                     "UNKNOWN, não reenviar", outcome="unknown",
                     evidence=evidence) from exc
@@ -527,6 +844,11 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
     if status not in (200, 201, 202) or observed_id != request_id:
         record["http_status"] = status
         record["http_error"] = _error_summary(response)
+        limit = classify_limit(status, response)
+        if limit:
+            # Rejeição definitiva: prompt não aceito, missão elegível
+            # para novo despacho em outro modelo (sem reenvio cego).
+            raise block_limit(limit, phase="prompt", evidence=evidence)
         raise block(f"prompt sem confirmação exata (HTTP {status}, "
                     f"id={observed_id!r}, erro={record['http_error']!r}); "
                     "UNKNOWN, não reenviar", outcome="unknown",
@@ -534,20 +856,42 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
 
     deadline = clock() + timeout_seconds
     result = None
+    limit_evidence = None
     while clock() < deadline:
         result = _assistant_result(client, session_id, mission["mission_id"])
         if result is not None:
+            break
+        limit_evidence = _limit_error_in_messages(client, session_id)
+        if limit_evidence:
             break
         sleep(poll_seconds)
     final = _session_evidence(client, session_id)
     record["evidence_final"] = final
     record["result"] = result
-    record["state"] = "COMPLETED" if result else "RESULT_NOT_OBSERVED"
-    _record_evaluation(
-        state, record,
-        outcome="success" if result else "failure",
-        evidence=final,
-        reason=None if result else "resultado não observado no prazo")
+    if result:
+        record["state"] = "COMPLETED"
+        _record_evaluation(state, record, outcome="success",
+                           evidence=final)
+    elif limit_evidence:
+        # Limite durante a execução: marca cooldown para a próxima
+        # missão; retomada desta é a P1.5, sem reenvio aqui.
+        info = _mark_limited(state, model["ref"],
+                             evidence=limit_evidence,
+                             mission_id=mission["mission_id"],
+                             cooldown_seconds=cooldown_seconds)
+        record["model_limit"] = {"ref": model["ref"], "phase": "execucao",
+                                 **info}
+        record["state"] = "MODEL_LIMITED"
+        record["block_reason"] = (
+            f"modelo {model['ref']} limitado durante a execução: "
+            f"{limit_evidence}; cooldown até {info['cooldown_until']}")
+        _record_evaluation(state, record, outcome="failure",
+                           evidence=final, reason=record["block_reason"])
+    else:
+        record["state"] = "RESULT_NOT_OBSERVED"
+        _record_evaluation(state, record, outcome="failure",
+                           evidence=final,
+                           reason="resultado não observado no prazo")
     _write_state(state_path, state)
     return {"mode": "dispatch", "state": record["state"],
             "mission_id": mission["mission_id"], "agent": mission["agent"],
@@ -567,12 +911,14 @@ def list_queue(queue_dir: str, state_path: str) -> dict[str, Any]:
             invalid.append({"file": raw.get("_queue_file"),
                             "reason": str(exc)})
             continue
-        if mission["mission_id"] not in state["missions"]:
+        existing = state["missions"].get(mission["mission_id"])
+        if existing is None or existing.get("state") == "BLOCKED_LIMIT":
             pending.append({k: mission[k] for k in (
                 "mission_id", "agent", "worktree", "task_type")})
     return {"mode": "list", "pending": pending, "invalid": invalid,
             "missions": {mid: r.get("state")
                          for mid, r in state["missions"].items()},
+            "model_limits": _active_limits(state),
             "evaluations": len(state["evaluations"])}
 
 
@@ -610,7 +956,7 @@ def _client(endpoint: str, auth_env: Optional[str], *, write: bool) -> Any:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Despachante mínimo (P1.3); sem --dispatch-next é "
+        description="Despachante mínimo (P1.3/P1.4); sem --dispatch-next é "
                     "somente leitura")
     parser.add_argument("--endpoint",
                         help="http://127.0.0.1:<porta> da instância")
@@ -629,6 +975,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--status", metavar="MISSION_ID",
                         help="reconcilia uma missão, somente leitura")
     parser.add_argument("--timeout-seconds", type=float, default=1800.0)
+    parser.add_argument("--cooldown-seconds", type=float,
+                        default=DEFAULT_COOLDOWN_SECONDS,
+                        help="cooldown do modelo limitado (P1.4)")
     args = parser.parse_args(argv)
     try:
         if args.list:
@@ -645,7 +994,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = dispatch_next(
                     client, queue_dir=args.queue_dir, state_path=args.state,
                     mission_id=args.mission_id,
-                    timeout_seconds=args.timeout_seconds)
+                    timeout_seconds=args.timeout_seconds,
+                    cooldown_seconds=args.cooldown_seconds)
             else:
                 result = dry_run(client, queue_dir=args.queue_dir,
                                  state_path=args.state,
