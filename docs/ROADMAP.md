@@ -1,5 +1,7 @@
 # Better Talker — Roadmap estratégico e operacional
 
+> **Fila viva:** a próxima tarefa vem de `docs/operations/BACKLOG.md` (fonte única, 26/12/2026). Este arquivo é histórico/estratégia, não fonte de próxima tarefa.
+
 **Referência de produto:** 17/11/2026 · **Revisão de governança:** 23/11/2026 · **Reconciliação estratégica:** 25/11/2026 (ROADMAP-STRATEGIC-P2) · **Estado:** proposta estratégica no PR #10; integração pendente · **Owner:** mantenedor do repositório
 
 > **LEIA PRIMEIRO:** Este documento preserva a visão e a sequência de desenvolvimento. Não autoriza executar funcionalidades, fazer merge, criar release ou alterar versões. Antes de agir, consulte o estado *atual* de `main`, PRs e CI. O snapshot abaixo é histórico e pode ficar desatualizado em minutos.
