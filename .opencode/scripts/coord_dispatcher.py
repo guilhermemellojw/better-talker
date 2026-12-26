@@ -62,6 +62,15 @@ na avaliação: baixo risco (docs não-governança, testes, comentários)
 TRUST, workflows, governança, permissões — e qualquer caminho fora
 da lista ou missão sem ``paths``) = autor≠revisor e gates completos.
 Tamanho de diff não entra no critério.
+
+Falhas de campo de 26/12/2026 (operação de produto do PR #114):
+modelo que devolve vazio (idle imediato, zero tokens) entra em
+quarentena/cooldown e a missão retoma reconciliada em outro modelo,
+sem depender de Ctrl+C; ``--close-unknown`` encerra oficialmente
+missão UNKNOWN reconciliada somente leitura, liberando o WIP do
+agente sem reenvio; timeout de polling configurável fecha em UNKNOWN
+honesto com evidência de progresso, distinguindo sessão trabalhando
+de sessão travada/vazia.
 """
 from __future__ import annotations
 
@@ -89,6 +98,13 @@ ROLES = {"A", "B", "C", "D", "E", "S", "coordenador"}
 PAID_CRITERIA = {"pool_esgotado", "avaliacao", "qualidade"}
 ACTIVE_STATES = {"DISPATCHING", "RUNNING", "UNKNOWN", "RESULT_NOT_OBSERVED"}
 DEFAULT_COOLDOWN_SECONDS = 3600.0
+DEFAULT_TIMEOUT_SECONDS = 1800.0
+# Graça antes de declarar resposta vazia: sessão idle imediato com zero
+# tokens (caso iceman-contributor-free, 26/12/2026) só conta depois
+# desse prazo desde o aceite do prompt, para não confundir com a
+# transição normal busy -> idle de uma resposta muito rápida ainda
+# sem tokens contabilizados.
+DEFAULT_EMPTY_GRACE_SECONDS = 15.0
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_ATTEMPTS_CAP = 5  # teto seguro de tentativas por missão (P1.5)
 # Falhas do gratuito no mesmo tipo de tarefa para escalar direto ao pago
@@ -251,6 +267,27 @@ def _mark_limited(state: dict[str, Any], ref: str, *, evidence: str,
     }
     state.setdefault("model_limits", {})[ref] = info
     return info
+
+
+def _empty_response_evidence(evidence: dict[str, Any]) -> Optional[str]:
+    """Evidência de resposta vazia do modelo, ou None.
+
+    Assinatura do caso real de 26/12/2026 (iceman-contributor-free):
+    prompt aceito, sessão ``busy`` e ``idle`` quase simultâneos, zero
+    tokens em todas as categorias e nenhum resultado. Só declara vazio
+    com ``idle`` observado depois do ``busy`` — sessão ainda trabalhando
+    (sem idle) nunca é vazia, e qualquer token observado também não.
+    """
+    time_info = evidence.get("time") or {}
+    busy = time_info.get("busy")
+    idle = time_info.get("idle")
+    if not isinstance(busy, (int, float)) \
+            or not isinstance(idle, (int, float)) or idle < busy:
+        return None
+    if _tokens_total(evidence) > 0:
+        return None
+    return (f"resposta vazia do modelo: sessão idle {int(idle - busy)} ms "
+            "após busy, zero tokens e nenhum resultado observado")
 
 
 # ---------------------------------------------------------------- fila
@@ -1024,7 +1061,9 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                       continuation_checkpoint: Optional[dict[str, Any]] = None,
                       sleep: Callable[[float], None] = time.sleep,
                       poll_seconds: float = 5.0,
-                      timeout_seconds: float = 1800.0,
+                      timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+                      empty_grace_seconds: float =
+                      DEFAULT_EMPTY_GRACE_SECONDS,
                       cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
                       clock: Callable[[], float] = time.monotonic
                       ) -> dict[str, Any]:
@@ -1174,17 +1213,42 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                     "UNKNOWN, não reenviar", outcome="unknown",
                     evidence=evidence)
 
-    deadline = clock() + timeout_seconds
+    started = clock()
+    deadline = started + timeout_seconds
     result = None
     limit_evidence = None
+    interruption_kind = None
+    polls = 0
+    last_evidence = evidence
+    initial_updated = (evidence.get("time") or {}).get("updated")
+    progress_observed = False
+    last_progress_elapsed = None
     try:
         while clock() < deadline:
+            polls += 1
             result = _assistant_result(client, session_id,
                                        mission["mission_id"])
             if result is not None:
                 break
             limit_evidence = _limit_error_in_messages(client, session_id)
             if limit_evidence:
+                interruption_kind = "limit"
+                break
+            last_evidence = _session_evidence(client, session_id)
+            elapsed = clock() - started
+            if _tokens_total(last_evidence) > 0 or \
+                    (last_evidence.get("time") or {}).get("updated") \
+                    != initial_updated:
+                progress_observed = True
+                last_progress_elapsed = elapsed
+            empty = _empty_response_evidence(last_evidence)
+            if empty and elapsed >= empty_grace_seconds:
+                # Falha de campo 26/12/2026: modelo devolveu vazio e a
+                # missão só fechou com Ctrl+C. Vazio é quarentena do
+                # modelo (cooldown como limitado) + checkpoint e
+                # reconciliação, igual ao limite no meio da tarefa.
+                limit_evidence = empty
+                interruption_kind = "empty_response"
                 break
             sleep(poll_seconds)
     except KeyboardInterrupt:
@@ -1205,9 +1269,25 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                            evidence=evidence, reason=reason)
         _write_state(state_path, state)
         raise DispatchError(reason) from None
-    final = _final_evidence(client, session_id, sleep=sleep,
-                            poll_seconds=poll_seconds, clock=clock,
-                            deadline=deadline)
+    if interruption_kind == "empty_response":
+        final = last_evidence  # reler não faz tokens aparecerem
+    else:
+        final = _final_evidence(client, session_id, sleep=sleep,
+                                poll_seconds=poll_seconds, clock=clock,
+                                deadline=deadline)
+    record["polling"] = {
+        "timeout_seconds": timeout_seconds,
+        "empty_grace_seconds": empty_grace_seconds,
+        "polls": polls,
+        "elapsed_seconds": round(clock() - started, 3),
+        "progress_observed": progress_observed,
+        "last_progress_elapsed_seconds": (
+            round(last_progress_elapsed, 3)
+            if last_progress_elapsed is not None else None),
+        "tokens_observed": _tokens_total(final),
+        "session_time": final.get("time"),
+        "interruption_kind": interruption_kind,
+    }
     record["evidence_final"] = final
     record["result"] = result
     if result:
@@ -1233,6 +1313,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             "model_ref": model["ref"],
             "phase": "execucao",
             "limit_evidence": limit_evidence,
+            "interruption_kind": interruption_kind,
             "prompt_request_id": request_id,
             "evidence_final": final,
             "partial_text": reconciliation["partial_text"],
@@ -1258,26 +1339,45 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         elif not reconciliation["safe_to_resume"]:
             record["state"] = "UNKNOWN"
             record["block_reason"] = (
-                "escrita ambígua após limite durante a execução; "
-                "UNKNOWN, retomada bloqueada sem duplicar: "
-                + "; ".join(reconciliation["reasons"]))
+                "escrita ambígua após interrupção durante a execução "
+                f"({interruption_kind}); UNKNOWN, retomada bloqueada "
+                "sem duplicar: " + "; ".join(reconciliation["reasons"]))
             _record_evaluation(state, record, outcome="unknown",
                                evidence=final,
                                reason=record["block_reason"])
         else:
             record["state"] = "MODEL_LIMITED"
             record["block_reason"] = (
-                f"modelo {model['ref']} limitado durante a execução: "
-                f"{limit_evidence}; cooldown até {info['cooldown_until']}; "
-                "checkpoint gravado e reconciliação segura")
+                f"modelo {model['ref']} em quarentena/cooldown durante "
+                f"a execução ({interruption_kind}): {limit_evidence}; "
+                f"cooldown até {info['cooldown_until']}; checkpoint "
+                "gravado e reconciliação segura")
             _record_evaluation(state, record, outcome="failure",
                                evidence=final,
                                reason=record["block_reason"])
     else:
-        record["state"] = "RESULT_NOT_OBSERVED"
-        _record_evaluation(state, record, outcome="failure",
-                           evidence=final,
-                           reason="resultado não observado no prazo")
+        # Timeout de polling: UNKNOWN honesto (não falha presumida nem
+        # RESULT_NOT_OBSERVED segurando o WIP sem saída). A evidência
+        # distingue missão trabalhando de missão sem progresso.
+        record["state"] = "UNKNOWN"
+        if progress_observed:
+            detail = (
+                f"havia progresso observado (tokens="
+                f"{record['polling']['tokens_observed']}, último "
+                f"progresso aos {last_progress_elapsed:.0f}s); a sessão "
+                "pode ainda estar trabalhando no servidor")
+        else:
+            detail = ("nenhum progresso observado (zero tokens e "
+                      "updated inalterado); sessão travada ou vazia "
+                      "sem idle")
+        record["block_reason"] = (
+            f"timeout de polling após {timeout_seconds:.0f}s sem "
+            f"resultado; {detail} — UNKNOWN, não reenviar; reconcilie "
+            f"somente leitura com --status {mission['mission_id']} e "
+            f"encerre com --close-unknown {mission['mission_id']} "
+            "se confirmado")
+        _record_evaluation(state, record, outcome="unknown",
+                           evidence=final, reason=record["block_reason"])
     _write_state(state_path, state)
     return {"mode": "dispatch", "state": record["state"],
             "mission_id": mission["mission_id"], "agent": mission["agent"],
@@ -1293,7 +1393,9 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
                   mission_id: Optional[str] = None,
                   sleep: Callable[[float], None] = time.sleep,
                   poll_seconds: float = 5.0,
-                  timeout_seconds: float = 1800.0,
+                  timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+                  empty_grace_seconds: float =
+                  DEFAULT_EMPTY_GRACE_SECONDS,
                   cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
                   max_attempts: int = DEFAULT_MAX_ATTEMPTS,
                   clock: Callable[[], float] = time.monotonic
@@ -1306,6 +1408,13 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
     tentativas configurável, limitado a ``MAX_ATTEMPTS_CAP``; atingido
     o teto, pausa avisando com o checkpoint preservado.
     """
+    if timeout_seconds <= 0:
+        raise DispatchError(
+            f"timeout_seconds deve ser positivo: {timeout_seconds}")
+    if empty_grace_seconds < 0:
+        raise DispatchError(
+            f"empty_grace_seconds não pode ser negativo: "
+            f"{empty_grace_seconds}")
     if not 1 <= max_attempts <= MAX_ATTEMPTS_CAP:
         raise DispatchError(
             f"max_attempts fora do teto seguro 1..{MAX_ATTEMPTS_CAP}: "
@@ -1322,6 +1431,7 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             model_override=model, continuation_checkpoint=checkpoint,
             sleep=sleep, poll_seconds=poll_seconds,
             timeout_seconds=timeout_seconds,
+            empty_grace_seconds=empty_grace_seconds,
             cooldown_seconds=cooldown_seconds, clock=clock)
         if outcome["state"] == "UNKNOWN" and outcome.get("checkpoint"):
             raise DispatchError(outcome["block_reason"])
@@ -1333,7 +1443,7 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
         if attempt_index >= max_attempts:
             record["block_reason"] = (
                 f"teto de {max_attempts} tentativa(s) atingido após "
-                f"limite durante a execução; pausado com checkpoint "
+                f"interrupção durante a execução; pausado com checkpoint "
                 f"preservado para decisão do mantenedor "
                 f"(último modelo {model['ref']})")
             _write_state(state_path, state)
@@ -1397,6 +1507,80 @@ def status(client: Any, *, state_path: str,
             "result": _assistant_result(client, session_id, mission_id)}
 
 
+CLOSABLE_STATES = {"UNKNOWN", "RESULT_NOT_OBSERVED", "RUNNING",
+                   "DISPATCHING"}
+
+
+def close_unknown(client: Any, *, state_path: str, mission_id: str,
+                  reason: Optional[str] = None) -> dict[str, Any]:
+    """Encerra oficialmente missão UNKNOWN reconciliada, sem reenvio.
+
+    Falha de campo 26/12/2026: UNKNOWN (e RUNNING interrompido)
+    segurava o WIP 1 do agente indefinidamente, consumindo agentes.
+    O encerramento é decisão explícita do operador, precedida de
+    reconciliação somente leitura (GET de sessão/mensagens): se o
+    resultado aparecer, a missão fecha COMPLETED; senão fecha
+    CLOSED_UNKNOWN com a evidência registrada, liberando o WIP.
+    Nenhum POST é feito e a missão nunca volta a ser despachável.
+    """
+    state = load_state(state_path)
+    record = state["missions"].get(mission_id)
+    if record is None:
+        raise DispatchError(f"missão {mission_id!r} sem registro no estado")
+    previous_state = record.get("state")
+    if previous_state not in CLOSABLE_STATES:
+        raise DispatchError(
+            f"missão {mission_id!r} está em {previous_state}; "
+            "--close-unknown só encerra UNKNOWN/RESULT_NOT_OBSERVED/"
+            "RUNNING/DISPATCHING reconciliados")
+    session_id = record.get("session_id")
+    evidence = None
+    result = None
+    if session_id:
+        evidence = _session_evidence(client, session_id)
+        result = _assistant_result(client, session_id, mission_id)
+    closure = {
+        "closed_at": _now(),
+        "previous_state": previous_state,
+        "reason": reason or "encerrado pelo operador após reconciliação",
+        "read_only_reconciliation": True,
+        "evidence": evidence,
+        "result_observed": result is not None,
+    }
+    record["closure"] = closure
+    if result is not None:
+        record["state"] = "COMPLETED"
+        record["result"] = result
+        record["evidence_final"] = evidence
+        outcome = "success"
+    else:
+        record["state"] = "CLOSED_UNKNOWN"
+        outcome = "unknown"
+    record["block_reason"] = (
+        f"encerrado oficialmente de {previous_state} para "
+        f"{record['state']}: {closure['reason']}; sem reenvio, "
+        "WIP do agente liberado")
+    # Avaliação: registra se faltava (ex.: RUNNING interrompido) e
+    # anota o encerramento na existente, sem duplicar a contagem.
+    _record_evaluation(state, record, outcome=outcome, evidence=evidence,
+                       reason=record["block_reason"])
+    for evaluation in state["evaluations"]:
+        if evaluation.get("mission_id") == mission_id and \
+                evaluation.get("attempt", 1) == record.get("attempt", 1):
+            evaluation["closed_at"] = closure["closed_at"]
+            evaluation["closure_reason"] = closure["reason"]
+            evaluation["closed_from_state"] = previous_state
+            if result is not None:
+                evaluation["outcome"] = "success"
+    _write_state(state_path, state)
+    return {"mode": "close_unknown", "read_only_reconciliation": True,
+            "posts": 0, "mission_id": mission_id,
+            "agent": record.get("agent"),
+            "previous_state": previous_state,
+            "state": record["state"], "closure": closure,
+            "result": result, "state_path": state_path}
+
+
 def _client(endpoint: str, auth_env: Optional[str], *, write: bool) -> Any:
     endpoint = pilot.canonical_endpoint(endpoint)
     auth = None
@@ -1433,7 +1617,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="despacha UMA missão (gatilho manual)")
     parser.add_argument("--status", metavar="MISSION_ID",
                         help="reconcilia uma missão, somente leitura")
-    parser.add_argument("--timeout-seconds", type=float, default=1800.0)
+    parser.add_argument("--close-unknown", metavar="MISSION_ID",
+                        help="encerra oficialmente missão UNKNOWN "
+                             "reconciliada (somente leitura, sem "
+                             "reenvio), liberando o WIP do agente")
+    parser.add_argument("--close-reason",
+                        help="motivo registrado no encerramento "
+                             "(--close-unknown)")
+    parser.add_argument("--timeout-seconds", type=float,
+                        default=DEFAULT_TIMEOUT_SECONDS,
+                        help="timeout de polling por tentativa; ao "
+                             "estourar, a missão fecha UNKNOWN honesto "
+                             f"(default {DEFAULT_TIMEOUT_SECONDS:.0f}s)")
+    parser.add_argument("--empty-grace-seconds", type=float,
+                        default=DEFAULT_EMPTY_GRACE_SECONDS,
+                        help="graça antes de declarar resposta vazia "
+                             "do modelo (idle + zero tokens)")
     parser.add_argument("--cooldown-seconds", type=float,
                         default=DEFAULT_COOLDOWN_SECONDS,
                         help="cooldown do modelo limitado (P1.4)")
@@ -1450,7 +1649,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                 raise DispatchError("--endpoint obrigatório fora de --list")
             client = _client(args.endpoint, args.auth_env,
                              write=args.dispatch_next)
-            if args.status:
+            if args.close_unknown:
+                result = close_unknown(
+                    client, state_path=args.state,
+                    mission_id=args.close_unknown,
+                    reason=args.close_reason)
+            elif args.status:
                 result = status(client, state_path=args.state,
                                 mission_id=args.status)
             elif args.dispatch_next:
@@ -1458,6 +1662,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                     client, queue_dir=args.queue_dir, state_path=args.state,
                     mission_id=args.mission_id,
                     timeout_seconds=args.timeout_seconds,
+                    empty_grace_seconds=args.empty_grace_seconds,
                     cooldown_seconds=args.cooldown_seconds,
                     max_attempts=args.max_attempts)
             else:

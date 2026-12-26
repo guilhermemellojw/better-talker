@@ -42,7 +42,8 @@ class FakeClient:
                  limit_models=(), catalog_sequence=None,
                  execution_limit=False, execution_limit_models=None,
                  ambiguous_write=False, delay_result=0,
-                 stale_evidence_reads=0):
+                 stale_evidence_reads=0, empty_models=(),
+                 silent_models=(), silent_tokens=None):
         self.calls = []
         self.model_id = model_id
         self.provider = provider
@@ -54,6 +55,9 @@ class FakeClient:
         self.execution_limit = execution_limit
         self.execution_limit_models = execution_limit_models
         self.ambiguous_write = ambiguous_write
+        self.empty_models = set(empty_models)
+        self.silent_models = set(silent_models)
+        self.silent_tokens = silent_tokens
         self.delay_result = delay_result
         self.stale_evidence_reads = stale_evidence_reads
         self.requested_model = None
@@ -110,6 +114,9 @@ class FakeClient:
                     "content": content}]}
             if not self.prompted:
                 return 200, {"data": []}
+            if (self.requested_model or {}).get("id") in \
+                    self.empty_models | self.silent_models:
+                return 200, {"data": []}
             if self.delay_result:
                 self.delay_result -= 1
                 return 200, {"data": []}
@@ -136,11 +143,28 @@ class FakeClient:
             "location": {"directory": self.location},
             "permissions": [],
             "cost": 0,
-            "tokens": ({"input": 0, "output": 0} if stale
-                       else {"input": 10, "output": 5}),
-            "time": ({"created": 1, "updated": 1} if stale else
-                     {"created": 1, "updated": 2, "idle": 2}),
+            "tokens": self._tokens(stale),
+            "time": self._time(stale),
         }
+
+    def _tokens(self, stale=False):
+        model = (self.requested_model or {}).get("id")
+        if stale or model in self.empty_models:
+            return {"input": 0, "output": 0, "reasoning": 0,
+                    "cache": {"read": 0, "write": 0}}
+        if model in self.silent_models and self.silent_tokens is not None:
+            return self.silent_tokens
+        return {"input": 10, "output": 5}
+
+    def _time(self, stale=False):
+        model = (self.requested_model or {}).get("id")
+        if model in self.empty_models:
+            # Assinatura do caso iceman: busy e idle quase simultâneos.
+            return {"created": 1000, "busy": 1000, "idle": 1025,
+                    "updated": 1025}
+        if stale:
+            return {"created": 1, "updated": 1}
+        return {"created": 1, "updated": 2, "idle": 2}
 
 
 class DispatcherTest(unittest.TestCase):
@@ -625,6 +649,136 @@ class MeasurementFixesTest(DispatcherTest):
         [evaluation] = disp.load_state(self.state)["evaluations"]
         self.assertEqual(evaluation["tokens"],
                          {"input": 10, "output": 5})
+
+class FieldFailureTest(DispatcherTest):
+    """Falhas de campo de 26/12/2026: vazio, UNKNOWN preso, timeout."""
+
+    def test_empty_response_quarantined_and_resumed(self):
+        self.enqueue()
+        client = FakeClient(empty_models={"hy4-flash-free"})
+        result = self.dispatch(client, empty_grace_seconds=0)
+        # Sem Ctrl+C: quarentena do modelo vazio e retomada em outro.
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertEqual(result["attempts_used"], 2)
+        state = disp.load_state(self.state)
+        limit = state["model_limits"]["opencode/hy4-flash-free"]
+        self.assertIn("resposta vazia", limit["evidence"])
+        self.assertTrue(limit["cooldown_until"] > limit["limited_at"])
+        record = state["missions"]["MISS-TESTE-001"]
+        [checkpoint] = record["checkpoints"]
+        self.assertEqual(checkpoint["interruption_kind"],
+                         "empty_response")
+        outcomes = [e["outcome"] for e in state["evaluations"]]
+        self.assertEqual(outcomes, ["failure", "success"])
+
+    def test_empty_evidence_requires_idle_and_zero_tokens(self):
+        base = {"time": {"busy": 1000, "idle": 1025},
+                "tokens": {"input": 0, "output": 0}}
+        self.assertIsNotNone(disp._empty_response_evidence(base))
+        working = {"time": {"busy": 1000}, "tokens": {"input": 0}}
+        self.assertIsNone(disp._empty_response_evidence(working))
+        answered = {"time": {"busy": 1000, "idle": 2000},
+                    "tokens": {"input": 10, "output": 5}}
+        self.assertIsNone(disp._empty_response_evidence(answered))
+
+    def test_close_unknown_frees_wip_without_resend(self):
+        self.enqueue()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(FakeClient(fail_prompt=True))
+        self.assertEqual(disp.load_state(self.state)
+                         ["missions"]["MISS-TESTE-001"]["state"],
+                         "UNKNOWN")
+        close_client = FakeClient()
+        result = disp.close_unknown(
+            close_client, state_path=self.state,
+            mission_id="MISS-TESTE-001",
+            reason="reconciliado: sessão vazia, nada executado")
+        self.assertEqual(result["state"], "CLOSED_UNKNOWN")
+        self.assertEqual(result["previous_state"], "UNKNOWN")
+        self.assertEqual(close_client.posts(), [])
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertTrue(record["closure"]["read_only_reconciliation"])
+        [evaluation] = state["evaluations"]  # anotada, não duplicada
+        self.assertEqual(evaluation["outcome"], "unknown")
+        self.assertEqual(evaluation["closed_from_state"], "UNKNOWN")
+        # WIP liberado: nova missão do mesmo agente despacha.
+        self.enqueue("002.json", mission_id="MISS-TESTE-002")
+        result = self.dispatch(FakeClient())
+        self.assertEqual(result["state"], "COMPLETED")
+
+    def test_close_unknown_with_result_completes(self):
+        state = {"missions": {"MISS-TESTE-001": {
+            "mission_id": "MISS-TESTE-001", "agent": "A",
+            "state": "RUNNING", "session_id": "ses_p13",
+            "task_type": "docs", "attempt": 1,
+            "model": {"ref": "opencode/hy4-flash-free"}}},
+            "evaluations": [], "model_limits": {}}
+        disp._write_state(self.state, state)
+        client = FakeClient()
+        client.prompted = True
+        client.mission_id = "MISS-TESTE-001"
+        result = disp.close_unknown(client, state_path=self.state,
+                                    mission_id="MISS-TESTE-001")
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(client.posts(), [])
+        [evaluation] = disp.load_state(self.state)["evaluations"]
+        self.assertEqual(evaluation["outcome"], "success")
+
+    def test_close_terminal_rejected(self):
+        self.enqueue()
+        self.dispatch(FakeClient())
+        with self.assertRaises(disp.DispatchError):
+            disp.close_unknown(FakeClient(), state_path=self.state,
+                               mission_id="MISS-TESTE-001")
+
+    def _fake_clock(self, step=1.0):
+        ticks = {"now": 0.0}
+
+        def clock():
+            return ticks["now"]
+
+        def sleep(seconds):
+            ticks["now"] += step
+        return clock, sleep
+
+    def test_polling_timeout_unknown_with_progress(self):
+        self.enqueue()
+        clock, sleep = self._fake_clock()
+        result = disp.dispatch_next(
+            FakeClient(silent_models={"hy4-flash-free"}),
+            queue_dir=self.queue, state_path=self.state, sleep=sleep,
+            poll_seconds=0, timeout_seconds=3, clock=clock)
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertIn("timeout de polling", result["block_reason"])
+        self.assertIn("progresso observado", result["block_reason"])
+        self.assertIn("--close-unknown", result["block_reason"])
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertTrue(record["polling"]["progress_observed"])
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "unknown")
+
+    def test_polling_timeout_unknown_without_progress(self):
+        self.enqueue()
+        clock, sleep = self._fake_clock()
+        result = disp.dispatch_next(
+            FakeClient(silent_models={"hy4-flash-free"},
+                       silent_tokens={"input": 0, "output": 0}),
+            queue_dir=self.queue, state_path=self.state, sleep=sleep,
+            poll_seconds=0, timeout_seconds=3, clock=clock)
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertIn("nenhum progresso", result["block_reason"])
+        record = disp.load_state(self.state)["missions"]["MISS-TESTE-001"]
+        self.assertFalse(record["polling"]["progress_observed"])
+
+    def test_timeout_must_be_positive(self):
+        self.enqueue()
+        with self.assertRaises(disp.DispatchError):
+            disp.dispatch_next(
+                FakeClient(), queue_dir=self.queue,
+                state_path=self.state, timeout_seconds=0)
 
 
 if __name__ == "__main__":
