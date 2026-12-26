@@ -26,7 +26,7 @@
 | --- | --- | --- | --- |
 | [#122 — docs: D-013 — pool de modelos gratuitos com rotação (Free First)](https://github.com/guilhermemellojw/better-talker/pull/122) | Documentação | `94ee8252010c` | Verde (com ignorados) |
 | [#121 — docs: baseline de métricas dos cortes P0 da automação (M2)](https://github.com/guilhermemellojw/better-talker/pull/121) | Documentação | `372fdc9751ce` | Verde (com ignorados) |
-| [#120 — ci: P0 enxuto — gatilho único, docs fora da suíte, roadmap-status só manual (M1)](https://github.com/guilhermemellojw/better-talker/pull/120) | Documentação | `9ecef8331e8e` | Pendente |
+| [#120 — ci: P0 enxuto — gatilho único, docs fora da suíte, roadmap-status só manual (M1)](https://github.com/guilhermemellojw/better-talker/pull/120) | Documentação | `9ecef8331e8e` | Verde (com ignorados) |
 | [#119 — docs(coord): P56 — Governança Inteligente de Engenharia (Draft)](https://github.com/guilhermemellojw/better-talker/pull/119) | Documentação | `6a2e87a69eaa` | Verde (com ignorados) |
 | [#116 — test(mentor): P2.3 canonical benchmark + block metrics (stacked on #109) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/116) | Mentor | `cc59da765e3f` | Verde (com ignorados) |
 | [#115 — feat(stage): TRAINING-UX/P1 feedback acionável para leigos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/115) | Referências e UX | `5ebb8f971cfe` | Verde |
@@ -92,7 +92,7 @@
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-12=1, 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
 - Mediana de idade dos PRs abertos: 25.8 dias (referência fixa: 2026-12-26).
-- Estados de check dos PRs abertos: Pendente=1, Verde=9, Verde (com ignorados)=13.
+- Estados de check dos PRs abertos: Verde=9, Verde (com ignorados)=14.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
