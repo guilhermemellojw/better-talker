@@ -448,122 +448,14 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
 
 ## Decisões aguardando Guilherme
 
-Cada item: opções, recomendação e consequência de adiar. Sem decisão,
-o item não anda e não bloqueia o restante da fila.
-
-### BL-091 — Pacote de testes físicos ProviderSource/AI-09/CAS (PR #91)
-
-- **Tipo/prioridade:** decisão · P2 · **Estado:** `aguardando-decisão`
-- **Contexto:** composição #90 + testes físicos + fechamento P9.2,
-  delta contra o #90 de +2.538 em 16 arquivos sobre base antiga.
-- **Opções:** (a) fechar e recriar só os testes que faltam, menores,
-  sobre o BL-090 retomado — **recomendado**; (b) retomar o pacote
-  rebaseado, pagando revisão inteira de pacote velho.
-- **Adiar:** PR aberto cobrando contexto; nenhum defeito de produto
-  depende dele.
-- **Próxima ação após decisão:** (a) fechar com comentário e semear
-  item de testes sobre BL-090; (b) ciclo pelo template de correção.
-
-### BL-112 — Walkie volta a ouvir sozinho após TTS (PR #112)
-
-- **Tipo/prioridade:** decisão de produto · P2 ·
-  **Estado:** `aguardando-decisão`
-- **Contexto:** turno conversacional no PTT com guard anti-eco de
-  700 ms; delta +495/−15, 10 arquivos. Não é defeito: é comportamento
-  de UX com risco de eco/falso positivo em ambiente real.
-- **Opções:** (a) retomar atrás de flag e testar fisicamente no A34;
-  (b) fechar e manter PTT manual — **recomendado salvo se Guilherme
-  sente falta no uso real**.
-- **Adiar:** decisão de uso real continua aberta; código envelhece
-  sobre base antiga (514 commits atrás).
-- **Próxima ação após decisão:** (a) template UX com validação
-  física autorizada; (b) fechamento sem perda.
-
-### BL-113+116 — Pacote "eficiência do mentor" (PRs #113 e #116)
-
-- **Tipo/prioridade:** decisão · P2 · **Estado:** `aguardando-decisão`
-- **Contexto:** #113 memória seletiva de decisões + métricas
-  (+685/−3, 7 arquivos); #116 benchmark canônico test-only sem
-  consumidor produtivo (+324, 4 arquivos sobre o #109) e propõe
-  superseder arquiteturalmente o #113 pela memória canônica do #109.
-- **Opções:** (a) fechar os dois e medir de novo depois do BL-109,
-  sobre a arquitetura final — **recomendado**; (b) pacote vira missão
-  própria após BL-109, com baseline registrada.
-- **Adiar:** duas arquiteturas de memória concorrentes na fila;
-  benchmark medindo arquitetura que ainda pode mudar.
-- **Próxima ação após decisão:** (a) fechamento sem perda dos dois;
-  (b) item novo semeado após BL-109.
-
-### BL-119 — P56 Governança Inteligente de Engenharia (PR #119)
-
-- **Tipo/prioridade:** decisão de governança · P3 ·
-  **Estado:** `aguardando-decisão`
-- **Contexto:** proposta de 10/12/2026 (+37, só `ROADMAP.md`); o
-  próprio PR diz que nenhuma execução da P56 está autorizada por ele.
-- **Opções:** (a) fechar/adiar até as fases da visão do aprovador
-  estarem provadas — **recomendado**; (b) mergear como registro de
-  intenção, com a P56 explicitamente atrás das fases.
-- **Adiar:** mais uma fase para todo agente ler, sem execução
-  autorizada; contradiz em espírito "não construir a próxima camada
-  antes de provar a atual".
-- **Próxima ação após decisão:** (a) fechamento sem perda; (b) merge
-  documental com autorização expressa.
-
-### BL-099 — Oficializar DEBUG FIRST (PR #99)
-
-- **Tipo/prioridade:** decisão de governança · P2 ·
-  **Estado:** `aguardando-decisão`
-- **Contexto:** único PR não-draft da fila antiga além do automático;
-  só docs (+41/−1), registra a decisão como **D-010**, número já usado
-  na main pela política Open Source. Exige renumeração para o próximo
-  D livre e conferência de conflito em `DECISIONS.md` antes do merge.
-- **Opções:** (a) renumerar e mergear — **recomendado**, é o merge
-  mais barato da fila e a decisão já foi tomada em 29/11/2026;
-  (b) fechar se DEBUG FIRST não vale mais.
-- **Adiar:** decisão tomada sem registro vigente; agentes seguem sem
-  saber se DEBUG FIRST é regra.
-- **Próxima ação após decisão:** (a) ciclo documental curto +
-  autorização de merge; (b) fechamento sem perda.
-
-### BL-111 — Continuidade mensal e Free First adaptativo (PR #111)
-
-- **Tipo/prioridade:** decisão de governança · P2 ·
-  **Estado:** `aguardando-decisão`
-- **Contexto:** registra D-011 (continuidade mensal, reserva de 20%,
-  telemetria) em `DECISIONS.md`/`ROADMAP.md` (+72, 2 arquivos);
-  conferir numeração contra D-010/D-012 e contra o BL-099.
-- **Opções:** (a) mergear junto do BL-099 numa passada só de
-  renumeração, se D-011 continua valendo — **recomendado**;
-  (b) fechar se a política foi superada por D-013/D-014.
-- **Adiar:** decisão de custo sem registro; risco de agente aplicar
-  política velha.
-- **Próxima ação após decisão:** conforme BL-099.
-
-### BL-073 — Inventário read-only de worktrees (PR #73)
-
-- **Tipo/prioridade:** decisão · P3 · **Estado:** `aguardando-decisão`
-- **Contexto:** política de retenção + inventário determinístico
-  (+2.446, 3 arquivos), read-only, risco baixo; contra: tamanho para
-  inventariar o que `git worktree list` já mostra.
-- **Opções:** (a) retomar enxuto, só inventário; (b) fechar e resolver
-  com script curto quando a dor aparecer — **recomendado**.
-- **Adiar:** PR aberto desde 27/11/2026 cobrando contexto.
-- **Próxima ação após decisão:** (a) ciclo de automação enxuto;
-  (b) fechamento sem perda.
-
-### BL-123 — Relatório automático de progresso do roadmap (PR #123)
-
-- **Tipo/prioridade:** decisão/housekeeping · P3 ·
-  **Estado:** `aguardando-decisão`
-- **Contexto:** PR do `github-actions[bot]` (26/12/2026) atualizando
-  `docs/ROADMAP_STATUS.md` (+100/−3), gerado pelo workflow de status
-  que a triagem recomendou desligar por criar verdade paralela. Com
-  este backlog como fonte única e o reconciliador somente leitura, o
-  relatório automático perde a função.
-- **Opções:** (a) fechar o PR e desligar o workflow que o gera —
-  **recomendado**; (b) mergear o relatório como snapshot datado.
-- **Adiar:** o workflow pode gerar novos PRs de status concorrendo com
-  o backlog.
-- **Próxima ação após decisão:** (a) fechamento + missão curta de
-  desligar o workflow (alteração em `.github/workflows/` exige push
-  de Guilherme pelo Fedora); (b) merge documental autorizado.
+Nenhuma pendente em 26/12/2026. O bloco recomendado foi aprovado por
+Guilherme e executado: PRs #91, #112, #113, #116, #119, #73 e #123
+fechados sem perda (branches preservadas); #99 renumerado para D-017
+(DEBUG FIRST) e #111 para D-018 (continuidade mensal), mergeados
+nesta passada, com D-018 reconciliada com D-013/D-014. Testes físicos
+do antigo #91 serão recriados menores sobre o BL-090 quando ele for
+retomado; eficiência do mentor será remedida após o BL-109; P56 fica
+adiada até as fases da visão do aprovador estarem provadas. O
+desligamento do workflow de status (`.github/workflows/roadmap-status.yml`)
+aguarda push de Guilherme pelo Fedora com o patch preparado — até lá,
+o workflow segue só manual (`workflow_dispatch`), sem gerar PR sozinho.
