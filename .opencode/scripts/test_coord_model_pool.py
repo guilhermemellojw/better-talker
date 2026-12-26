@@ -112,6 +112,110 @@ class PoolTests(unittest.TestCase):
             pool.fetch_catalog("http://example.com:49999")
 
 
+def real_row(model_id, *, provider="opencode", cost="zero", toolcall=True,
+             context=1_048_576, enabled=True, status="active",
+             variants=("none", "high")):
+    """Item no formato real de GET /api/model (observado em 26/12/2026)."""
+    entry = {
+        "id": model_id, "modelID": model_id, "providerID": provider,
+        "type": "model", "family": "synthetic", "name": model_id,
+        "compatibility": {}, "package": "@ai-sdk/openai-compatible",
+        "settings": {}, "headers": {}, "time": {},
+        "status": status, "enabled": enabled,
+        "variants": [{"id": v} for v in variants],
+        "limit": {"context": context, "input": 983_040, "output": 65_536},
+    }
+    if cost == "zero":
+        entry["cost"] = [{"input": 0, "output": 0,
+                          "cache": {"read": 0, "write": 0}}]
+    elif cost == "paid":
+        entry["cost"] = [{"input": 0.15, "output": 0.6, "cache": {}}]
+    elif cost == "dict-zero":
+        entry["cost"] = {"input": 0, "output": 0}
+    # cost == "absent": sem campo cost
+    if toolcall is not None:
+        entry["capabilities"] = {"toolcall": toolcall, "reasoning": True}
+    return entry
+
+
+REAL_CATALOG = {"location": {"directory": "/synthetic"}, "data": [
+    real_row("hy4-flash-free"),
+    real_row("curto-free", context=128_000, variants=("none",)),
+    real_row("sem-limit-free", context=None, variants=("none",)),
+    real_row("pago-free", cost="paid", variants=("none",)),
+    real_row("sem-custo-free", cost="absent", variants=("none",)),
+    real_row("custo-dict-free", cost="dict-zero", variants=("none",)),
+    real_row("sem-tools-free", toolcall=False, variants=("none",)),
+    real_row("tools-desconhecidas-free", toolcall=None, variants=("none",)),
+    real_row("desabilitado-free", enabled=False, variants=("none",)),
+    real_row("depreciado-free", status="deprecated", variants=("none",)),
+    real_row("sem-enabled-free", enabled=None, variants=("none",)),
+]}
+
+
+class RealFormatTests(unittest.TestCase):
+    def setUp(self):
+        self.snapshot = pool.build_pool(copy.deepcopy(REAL_CATALOG),
+                                        observed_at=OBSERVED)
+        self.refs = [e["ref"] for e in self.snapshot["pool"]]
+        self.excluded = {e["ref"]: e["reasons"]
+                         for e in self.snapshot["excluded"]}
+
+    def test_envelope_data_unwrapped(self):
+        self.assertIn("opencode/hy4-flash-free", self.refs)
+        self.assertIn("opencode/hy4-flash-free#high", self.refs)
+        # Grupo 1M+ primeiro, desempate lexical dentro dele.
+        self.assertEqual(set(self.refs[:3]), {
+            "opencode/hy4-flash-free", "opencode/hy4-flash-free#high",
+            "opencode/custo-dict-free"})
+
+    def test_direct_list_accepted(self):
+        snapshot = pool.build_pool(copy.deepcopy(REAL_CATALOG["data"]),
+                                   observed_at=OBSERVED)
+        self.assertEqual([e["ref"] for e in snapshot["pool"]], self.refs)
+
+    def test_real_cost_mapping(self):
+        self.assertEqual(self.excluded["opencode/pago-free"],
+                         ["cost_not_zero"])
+        self.assertEqual(self.excluded["opencode/sem-custo-free"],
+                         ["cost_unknown"])
+        self.assertIn("opencode/custo-dict-free", self.refs)
+
+    def test_real_capabilities_mapping(self):
+        self.assertEqual(self.excluded["opencode/sem-tools-free"],
+                         ["tools_unsupported"])
+        self.assertEqual(self.excluded["opencode/tools-desconhecidas-free"],
+                         ["tools_unknown"])
+
+    def test_real_availability_mapping(self):
+        self.assertEqual(self.excluded["opencode/desabilitado-free"],
+                         ["unavailable_in_catalog"])
+        self.assertEqual(self.excluded["opencode/depreciado-free"],
+                         ["unavailable_in_catalog"])
+        self.assertEqual(self.excluded["opencode/sem-enabled-free"],
+                         ["availability_unknown"])
+
+    def test_real_limit_mapping(self):
+        by_ref = {e["ref"]: e for e in self.snapshot["pool"]}
+        self.assertEqual(
+            by_ref["opencode/hy4-flash-free"]["context_window_tokens"],
+            1_048_576)
+        self.assertIsNone(
+            by_ref["opencode/sem-limit-free"]["context_window_tokens"])
+        # 1M primeiro; janela menor e desconhecida entram depois.
+        self.assertLess(self.refs.index("opencode/curto-free"),
+                        self.refs.index("opencode/sem-limit-free"))
+
+    def test_duplicate_ref_excluded_not_crash(self):
+        catalog = {"data": [real_row("dup-free", variants=("none",)),
+                            real_row("dup-free", variants=("none",))]}
+        snapshot = pool.build_pool(catalog, observed_at=OBSERVED)
+        self.assertEqual([e["ref"] for e in snapshot["pool"]],
+                         ["opencode/dup-free"])
+        self.assertEqual(snapshot["excluded"][0]["reasons"],
+                         ["duplicate_catalog_ref"])
+
+
 SECRET = "segredo-sintetico-do-teste"
 ENDPOINT = "http://127.0.0.1:42623"
 

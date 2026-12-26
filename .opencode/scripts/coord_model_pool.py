@@ -10,9 +10,15 @@ Critério mínimo de entrada no pool (explícito, sem inferência por nome):
 
 - custo nominal zero no catálogo (``cost[].input/output/cache`` numéricos e
   explicitamente 0; lista ausente/vazia é custo desconhecido, não gratuito);
-- suporte a ferramentas declarado no catálogo (campo ausente é desconhecido,
-  não suporte presumido);
-- modelo ativo no catálogo (``active is True`` e ``enabled is not False``).
+- suporte a ferramentas declarado no catálogo (``capabilities.toolcall``
+  booleano; campo ausente é desconhecido, não suporte presumido);
+- modelo ativo no catálogo (``enabled is True`` e ``status`` não terminal;
+  ``active``, quando presente, precisa ser ``True``).
+
+Formato real observado em 26/12/2026: envelope ``{"location": ..., "data":
+[...]}`` (lista direta também aceita), identidade ``providerID`` +
+``modelID``/``id``, ``cost`` lista de preços, ``capabilities`` objeto,
+``limit.context`` e ``enabled``/``status`` — sem campo ``active``.
 
 Contexto de 1M é **preferência** de ordenação (Free First / 1M Preferred),
 não exigência: gratuito válido com janela menor ou desconhecida entra no
@@ -96,6 +102,8 @@ def fetch_catalog(endpoint: str, *, timeout: float = 10.0,
 
 def _zero_cost(row: Mapping[str, Any]) -> tuple[bool, str | None]:
     costs = row.get("cost")
+    if isinstance(costs, dict):  # preço único, sem lista
+        costs = [costs]
     if not isinstance(costs, list) or not costs:
         return False, "cost_unknown"
     for item in costs:
@@ -134,32 +142,73 @@ def _tools(row: Mapping[str, Any]) -> bool | None:
 def _context(row: Mapping[str, Any]) -> int | None:
     limit = row.get("limit")
     value = limit.get("context") if isinstance(limit, dict) else None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
 
 
+_TERMINAL_STATUS = {"deprecated", "disabled", "inactive", "unavailable"}
+
+
+def _availability(row: Mapping[str, Any]) -> str | None:
+    """Motivo de exclusão por disponibilidade, ou None se ativo.
+
+    Formato real: ``enabled`` booleano + ``status`` textual, sem ``active``.
+    ``enabled`` ausente/não booleano é disponibilidade desconhecida — nunca
+    presumida. ``active`` presente e diferente de True também exclui
+    (compatibilidade com catálogos sintéticos anteriores).
+    """
+    if "active" in row and row.get("active") is not True:
+        return "unavailable_in_catalog"
+    if row.get("enabled") is False:
+        return "unavailable_in_catalog"
+    status = row.get("status")
+    if isinstance(status, str) and status.strip().lower() in _TERMINAL_STATUS:
+        return "unavailable_in_catalog"
+    if row.get("enabled") is not True:
+        return "availability_unknown"
+    return None
+
+
 def _variants(row: Mapping[str, Any]) -> list[str]:
     variants = row.get("variants")
-    ids = [str(v["id"]) for v in variants
-           if isinstance(v, dict) and v.get("id")] if isinstance(variants, list) else []
+    ids: list[str] = []
+    if isinstance(variants, list):
+        for v in variants:
+            if isinstance(v, dict) and v.get("id"):
+                ids.append(str(v["id"]))
+            elif isinstance(v, str) and v:
+                ids.append(v)
+    elif isinstance(variants, dict):
+        ids = [str(k) for k in variants if k]
     return sorted(set(ids)) or ["none"]
 
 
 def build_pool(catalog: Any, *, observed_at: str,
                source: str = "GET /api/model") -> dict[str, Any]:
     """Monta pool + excluídos com motivos; determinístico para o mesmo catálogo."""
-    rows = catalog.get("data") if isinstance(catalog, dict) else None
+    if isinstance(catalog, list):
+        rows = catalog
+    elif isinstance(catalog, dict):
+        rows = catalog.get("data")
+    else:
+        rows = None
     if not isinstance(rows, list):
-        raise ValueError("catálogo inválido: esperado objeto com lista 'data'")
+        raise ValueError(
+            "catálogo inválido: esperado envelope com lista 'data' ou lista direta")
     pool: list[dict[str, Any]] = []
     excluded: list[dict[str, Any]] = []
     inventory_models: list[dict[str, Any]] = []
+    seen_refs: set[str] = set()
     for row in rows:
-        if not isinstance(row, dict) or not row.get("providerID") or not row.get("id"):
+        model_raw = row.get("modelID") or row.get("id") if isinstance(row, dict) else None
+        if (not isinstance(row, dict) or not row.get("providerID")
+                or not model_raw):
             excluded.append({"ref": None, "reasons": ["identity_unknown"]})
             continue
-        provider, model = str(row["providerID"]), str(row["id"])
+        provider, model = str(row["providerID"]), str(model_raw)
         reasons: list[str] = []
         free, cost_reason = _zero_cost(row)
         if not free and cost_reason:
@@ -169,11 +218,17 @@ def build_pool(catalog: Any, *, observed_at: str,
             reasons.append("tools_unsupported")
         elif tools is None:
             reasons.append("tools_unknown")
-        if row.get("active") is not True or row.get("enabled") is False:
-            reasons.append("unavailable_in_catalog")
+        availability = _availability(row)
+        if availability:
+            reasons.append(availability)
         context = _context(row)
         for variant in _variants(row):
             ref = f"{provider}/{model}" + ("" if variant == "none" else f"#{variant}")
+            if ref in seen_refs:
+                excluded.append({"ref": ref,
+                                 "reasons": ["duplicate_catalog_ref"]})
+                continue
+            seen_refs.add(ref)
             if reasons:
                 excluded.append({"ref": ref, "reasons": sorted(set(reasons))})
                 continue
