@@ -2,6 +2,7 @@
 """Testes host-only do despachante P1.3/P1.4, cliente falso (sem rede)."""
 from __future__ import annotations
 
+import fnmatch
 import json
 import os
 import sys
@@ -40,7 +41,8 @@ class FakeClient:
                  prompt_status=202, fail_prompt=False, catalog=None,
                  limit_models=(), catalog_sequence=None,
                  execution_limit=False, execution_limit_models=None,
-                 ambiguous_write=False):
+                 ambiguous_write=False, delay_result=0,
+                 stale_evidence_reads=0):
         self.calls = []
         self.model_id = model_id
         self.provider = provider
@@ -52,6 +54,8 @@ class FakeClient:
         self.execution_limit = execution_limit
         self.execution_limit_models = execution_limit_models
         self.ambiguous_write = ambiguous_write
+        self.delay_result = delay_result
+        self.stale_evidence_reads = stale_evidence_reads
         self.requested_model = None
         self.location = None
         self.prompted = False
@@ -106,6 +110,9 @@ class FakeClient:
                     "content": content}]}
             if not self.prompted:
                 return 200, {"data": []}
+            if self.delay_result:
+                self.delay_result -= 1
+                return 200, {"data": []}
             return 200, {"data": [{
                 "id": "msg_resp", "type": "assistant",
                 "content": [{"type": "text",
@@ -113,6 +120,9 @@ class FakeClient:
         return 404, {"error": "not_found"}
 
     def _session(self):
+        stale = bool(self.prompted and self.stale_evidence_reads)
+        if stale:
+            self.stale_evidence_reads -= 1
         return {
             "id": "ses_p13", "agent": "build",
             "model": {"providerID": self.provider or
@@ -125,8 +135,11 @@ class FakeClient:
                           "variant", "none")},
             "location": {"directory": self.location},
             "permissions": [],
-            "cost": 0, "tokens": {"input": 10, "output": 5},
-            "time": {"created": 1, "updated": 1},
+            "cost": 0,
+            "tokens": ({"input": 0, "output": 0} if stale
+                       else {"input": 10, "output": 5}),
+            "time": ({"created": 1, "updated": 1} if stale else
+                     {"created": 1, "updated": 2, "idle": 2}),
         }
 
 
@@ -534,6 +547,84 @@ class MidTaskResumeTest(DispatcherTest):
         self.enqueue(paths="docs/x.md")
         with self.assertRaises(disp.DispatchError):
             self.dispatch(FakeClient())
+
+
+class MeasurementFixesTest(DispatcherTest):
+    """Correções da medição real P1.7 (26/12/2026)."""
+
+    @staticmethod
+    def _effect(policy, action, resource):
+        # Última regra que casa vence; `*` casa inclusive `/`.
+        effect = "ask"
+        for rule in policy:
+            if fnmatch.fnmatchcase(action, rule["action"]) and \
+                    fnmatch.fnmatchcase(resource, rule["resource"]):
+                effect = rule["effect"]
+        return effect
+
+    def test_read_only_allows_relative_internal_read(self):
+        # MISS-P17-MEDICAO-001: recurso interno é relativo à location.
+        mission = disp.validate_mission({
+            "mission_id": "MISS-TESTE-001", "agent": "A",
+            "worktree": self.worktree, "scope": "somente leitura",
+            "instructions": "Leia.", "task_type": "docs",
+            "authorization_reference": "teste-1",
+            "paths": ["docs/operations/DISPATCHER.md"]})
+        policy = disp.permission_policy(mission)
+        self.assertEqual(self._effect(
+            policy, "read", "docs/operations/DISPATCHER.md"), "allow")
+        self.assertEqual(self._effect(
+            policy, "read", "docs/operations/AGENT_KERNEL.md"), "allow")
+        self.assertEqual(self._effect(
+            policy, "read", "/etc/passwd"), "deny")
+        self.assertEqual(self._effect(
+            policy, "read", "../segredo.txt"), "deny")
+        self.assertEqual(self._effect(policy, "read", ".env"), "deny")
+        self.assertEqual(self._effect(
+            policy, "read", "config/.env.local"), "deny")
+        self.assertEqual(self._effect(
+            policy, "edit", "docs/operations/DISPATCHER.md"), "deny")
+        self.assertEqual(self._effect(
+            policy, "shell", "cat docs/operations/DISPATCHER.md"),
+            "deny")
+        self.assertFalse(disp._write_capable(policy))
+
+    def test_keyboard_interrupt_polling_records_unknown(self):
+        # MISS-P17-MEDICAO-002: Ctrl+C no polling, sem traceback.
+        self.enqueue()
+        client = FakeClient(delay_result=5)
+
+        def interrupt(_seconds):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(disp.DispatchError) as ctx:
+            disp.dispatch_next(
+                client, queue_dir=self.queue, state_path=self.state,
+                sleep=interrupt, poll_seconds=0, timeout_seconds=5)
+        self.assertIn("--status MISS-TESTE-001", str(ctx.exception))
+        self.assertIn("UNKNOWN", str(ctx.exception))
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["state"], "UNKNOWN")
+        self.assertTrue(record["interrupted_by_operator"])
+        self.assertEqual(record["session_id"], "ses_p13")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "unknown")
+        # Nada reenviado: só criação + prompt já aceito.
+        self.assertEqual(len(client.posts()), 2)
+
+    def test_final_evidence_rereads_until_tokens_settle(self):
+        # MISS-P17-MEDICAO-003: resultado antes de idle/tokens.
+        self.enqueue()
+        client = FakeClient(stale_evidence_reads=2)
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["evidence_final"]["tokens"],
+                         {"input": 10, "output": 5})
+        self.assertEqual(result["evidence_final"]["time"]["idle"], 2)
+        [evaluation] = disp.load_state(self.state)["evaluations"]
+        self.assertEqual(evaluation["tokens"],
+                         {"input": 10, "output": 5})
 
 
 if __name__ == "__main__":

@@ -346,13 +346,46 @@ def permission_policy(mission: dict[str, Any]) -> list[dict[str, str]]:
     if mission["permission_profile"] == "declared":
         return mission["permissions"]
     worktree = mission["worktree"]
-    return [
+    # O recurso de `read` para arquivo interno é o caminho RELATIVO à
+    # location da sessão (docs/...), não o absoluto — liberar só
+    # worktree e worktree/* negava a leitura real (medição P1.7,
+    # MISS-P17-MEDICAO-001). `*` casa qualquer caminho relativo
+    # interno; as negações seguintes (última regra que casa vence)
+    # fecham caminho absoluto externo, fuga com `..` e `.env`.
+    # Escrita continua negada pelo deny inicial: nenhuma regra libera
+    # edit/shell/subagent.
+    policy = [
         {"action": "*", "resource": "*", "effect": "deny"},
         {"action": "question", "resource": "*", "effect": "allow"},
-        {"action": "read", "resource": worktree, "effect": "allow"},
-        {"action": "read", "resource": os.path.join(worktree, "*"),
-         "effect": "allow"},
+        {"action": "read", "resource": "*", "effect": "allow"},
+        {"action": "glob", "resource": "*", "effect": "allow"},
+        {"action": "grep", "resource": "*", "effect": "allow"},
     ]
+    # Caminhos declarados explicitamente, nas duas formas, como
+    # reforço auditável do escopo da missão.
+    for declared in mission.get("paths") or []:
+        rel = declared.strip().lstrip("./")
+        if rel:
+            policy.append({"action": "read", "resource": rel,
+                           "effect": "allow"})
+            policy.append({"action": "read",
+                           "resource": os.path.join(worktree, rel),
+                           "effect": "allow"})
+    policy += [
+        {"action": "read", "resource": "/*", "effect": "deny"},
+        {"action": "read", "resource": "..", "effect": "deny"},
+        {"action": "read", "resource": "../*", "effect": "deny"},
+        {"action": "read", "resource": "*/../*", "effect": "deny"},
+        {"action": "glob", "resource": "/*", "effect": "deny"},
+        {"action": "glob", "resource": "../*", "effect": "deny"},
+        {"action": "read", "resource": "*.env", "effect": "deny"},
+        {"action": "read", "resource": "*.env.*", "effect": "deny"},
+        {"action": "read", "resource": "*.env.example",
+         "effect": "allow"},
+        {"action": "external_directory", "resource": "*",
+         "effect": "deny"},
+    ]
+    return policy
 
 
 # ------------------------------------------------------------- modelos
@@ -629,6 +662,44 @@ def _session_evidence(client: Any, session_id: str) -> dict[str, Any]:
     }
 
 
+def _tokens_total(evidence: dict[str, Any]) -> float:
+    tokens = evidence.get("tokens") or {}
+    total = 0.0
+    for value in tokens.values():
+        if isinstance(value, (int, float)):
+            total += value
+        elif isinstance(value, dict):
+            total += sum(v for v in value.values()
+                         if isinstance(v, (int, float)))
+    return total
+
+
+def _final_evidence(client: Any, session_id: str, *,
+                    sleep: Callable[[float], None],
+                    poll_seconds: float,
+                    clock: Callable[[], float],
+                    deadline: float) -> dict[str, Any]:
+    """Evidência final com releitura até idle/tokens assentarem.
+
+    A mensagem de resultado pode aparecer antes de a sessão gravar
+    idle e tokens/custo (medição P1.7, MISS-P17-MEDICAO-003: resultado
+    presente, tokens 0/0/0). Relê de forma limitada — no máximo 10
+    leituras extras, sem passar do prazo da missão — até haver idle
+    e tokens observados; esgotado o limite, devolve a última leitura
+    como está, sem inventar número.
+    """
+    evidence = _session_evidence(client, session_id)
+    for _ in range(10):
+        idle = (evidence.get("time") or {}).get("idle")
+        if idle and _tokens_total(evidence) > 0:
+            break
+        if clock() >= deadline:
+            break
+        sleep(poll_seconds)
+        evidence = _session_evidence(client, session_id)
+    return evidence
+
+
 def _result_marker(mission_id: str) -> str:
     return f"RESULTADO {mission_id}"
 
@@ -705,7 +776,8 @@ def _worktree_status(worktree: str) -> Optional[list[str]]:
 
 def _write_capable(policy: list[dict[str, Any]]) -> bool:
     return any(rule.get("effect") == "allow"
-               and rule.get("action") not in ("question", "read")
+               and rule.get("action") not in (
+                   "question", "read", "glob", "grep")
                for rule in policy)
 
 
@@ -1105,15 +1177,37 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
     deadline = clock() + timeout_seconds
     result = None
     limit_evidence = None
-    while clock() < deadline:
-        result = _assistant_result(client, session_id, mission["mission_id"])
-        if result is not None:
-            break
-        limit_evidence = _limit_error_in_messages(client, session_id)
-        if limit_evidence:
-            break
-        sleep(poll_seconds)
-    final = _session_evidence(client, session_id)
+    try:
+        while clock() < deadline:
+            result = _assistant_result(client, session_id,
+                                       mission["mission_id"])
+            if result is not None:
+                break
+            limit_evidence = _limit_error_in_messages(client, session_id)
+            if limit_evidence:
+                break
+            sleep(poll_seconds)
+    except KeyboardInterrupt:
+        # Ctrl+C do operador durante o polling (medição P1.7,
+        # MISS-P17-MEDICAO-002): o prompt já foi aceito e a sessão
+        # pode seguir rodando no servidor. Registra UNKNOWN
+        # reconciliável, sem traceback e sem reenvio; a reconciliação
+        # é somente leitura via --status.
+        reason = (
+            "interrompido pelo operador (Ctrl+C) durante o polling; "
+            "prompt já aceito, estado da sessão desconhecido — "
+            "UNKNOWN, não reenviar; reconcilie somente leitura com "
+            f"--status {mission['mission_id']}")
+        record["state"] = "UNKNOWN"
+        record["block_reason"] = reason
+        record["interrupted_by_operator"] = True
+        _record_evaluation(state, record, outcome="unknown",
+                           evidence=evidence, reason=reason)
+        _write_state(state_path, state)
+        raise DispatchError(reason) from None
+    final = _final_evidence(client, session_id, sleep=sleep,
+                            poll_seconds=poll_seconds, clock=clock,
+                            deadline=deadline)
     record["evidence_final"] = final
     record["result"] = result
     if result:
@@ -1370,6 +1464,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = dry_run(client, queue_dir=args.queue_dir,
                                  state_path=args.state,
                                  mission_id=args.mission_id)
+    except KeyboardInterrupt:
+        print(json.dumps(
+            {"blocked": True, "interrupted": True,
+             "reason": "interrompido pelo operador (Ctrl+C); nada foi "
+                       "reenviado — confira o estado com --list e "
+                       "reconcilie a missão somente leitura com "
+                       "--status <mission_id>"},
+            ensure_ascii=False))
+        return 130
     except (DispatchError, OSError, ValueError) as exc:
         print(json.dumps({"blocked": True, "reason": str(exc)},
                          ensure_ascii=False))
