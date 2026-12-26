@@ -497,7 +497,8 @@ def select_model(mission: dict[str, Any], catalog: Any,
                  state: Optional[dict[str, Any]] = None,
                  now: Optional[datetime] = None,
                  exclude: Optional[set[str]] = None,
-                 ignore_evaluation: bool = False) -> dict[str, Any]:
+                 ignore_evaluation: bool = False,
+                 allow_paid: bool = True) -> dict[str, Any]:
     """Gratuito do pool primeiro; pago da franquia só com critério D-014.
 
     P1.4: modelo em cooldown é pulado; rotação por menor uso dentro do
@@ -519,6 +520,14 @@ def select_model(mission: dict[str, Any], catalog: Any,
     wanted = mission.get("model_ref")
 
     def paid_fallback(criterion: str, justification: str) -> dict[str, Any]:
+        if not allow_paid:
+            # Fase 2 (D-016): teto de custo pago do dia é 0 (default) ou
+            # já atingido — pool esgotado pausa, nunca cai em pago.
+            raise DispatchError(
+                "pool gratuito esgotado e orçamento de custo pago do "
+                "dia é zero ou já atingido (Fase 2/D-016); pausado, "
+                "nada enviado — aguardar cooldown ou o mantenedor "
+                "elevar o teto")
         for entry in _paid_candidates(catalog):
             if entry["ref"] in limited or entry["ref"] in exclude:
                 continue
@@ -576,6 +585,11 @@ def select_model(mission: dict[str, Any], catalog: Any,
             f"modelo pedido {wanted} em cooldown e pool esgotado; "
             "pago da franquia pelo critério da D-014")
     provider, model, variant = _parse_ref(wanted)
+    if provider == "opencode-go" and not allow_paid:
+        raise DispatchError(
+            f"modelo pago {wanted!r} bloqueado: orçamento de custo "
+            "pago do dia é zero ou já atingido (Fase 2/D-016); "
+            "nada enviado")
     if provider != "opencode-go":
         raise DispatchError(
             f"modelo {wanted!r} fora do pool gratuito e fora da franquia "
@@ -1011,7 +1025,8 @@ def _prepare(client: Any, *, queue_dir: str, state_path: str,
              mission_id: Optional[str] = None,
              sleep: Callable[[float], None] = time.sleep,
              catalog_retries: int = 2,
-             catalog_retry_seconds: float = 2.0) -> dict[str, Any]:
+             catalog_retry_seconds: float = 2.0,
+             allow_paid: bool = True) -> dict[str, Any]:
     """Caminho único de seleção do dry-run e do despacho.
 
     Evidência de 26/12/2026: logo após restart da instância, o dry-run
@@ -1030,19 +1045,20 @@ def _prepare(client: Any, *, queue_dir: str, state_path: str,
         sleep(catalog_retry_seconds)
         catalog = _get(client, "/api/model")
         reads += 1
-    model = select_model(mission, catalog, state)
+    model = select_model(mission, catalog, state, allow_paid=allow_paid)
     return {"state": state, "mission": mission, "info": info,
             "catalog": catalog, "catalog_reads": reads, "model": model}
 
 
 def dry_run(client: Any, *, queue_dir: str, state_path: str,
             mission_id: Optional[str] = None,
-            sleep: Callable[[float], None] = time.sleep
+            sleep: Callable[[float], None] = time.sleep,
+            allow_paid: bool = True
             ) -> dict[str, Any]:
     """Somente leitura: valida fila, WIP e modelo; nenhum POST."""
     prepared = _prepare(client, queue_dir=queue_dir,
                         state_path=state_path, mission_id=mission_id,
-                        sleep=sleep)
+                        sleep=sleep, allow_paid=allow_paid)
     mission = prepared["mission"]
     return {"mode": "dry_run", "read_only": True, "posts": 0,
             "endpoint": pilot.client_endpoint(client),
@@ -1398,7 +1414,8 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
                   DEFAULT_EMPTY_GRACE_SECONDS,
                   cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
                   max_attempts: int = DEFAULT_MAX_ATTEMPTS,
-                  clock: Callable[[], float] = time.monotonic
+                  clock: Callable[[], float] = time.monotonic,
+                  allow_paid: bool = True
                   ) -> dict[str, Any]:
     """Despacha UMA missão; limite no meio retoma em outro modelo (P1.5).
 
@@ -1421,7 +1438,7 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             f"{max_attempts}")
     prepared = _prepare(client, queue_dir=queue_dir,
                         state_path=state_path, mission_id=mission_id,
-                        sleep=sleep)
+                        sleep=sleep, allow_paid=allow_paid)
     state, mission = prepared["state"], prepared["mission"]
     model = prepared["model"]
     checkpoint = None
@@ -1454,7 +1471,8 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
         try:
             model = select_model(mission, prepared["catalog"], state,
                                  exclude={model["ref"]},
-                                 ignore_evaluation=True)
+                                 ignore_evaluation=True,
+                                 allow_paid=allow_paid)
         except DispatchError as exc:
             record["block_reason"] = (
                 f"retomada pausada sem enviar: {exc}; checkpoint "

@@ -81,4 +81,6 @@ Validação esperada:
 Critério de aceite da fase (plano da visão do aprovador): serviço no
 login, sobrevivendo a restart da instância, decisões idênticas às do
 disparo manual para a mesma fila, senha fora de `ps`/journal/estado —
-observado por alguns dias de uso real antes da Fase 2.
+observado por alguns dias de uso real antes da Fase 2. A Fase 2 está
+preparada e desligada em [AUTO_SERVICE.md](AUTO_SERVICE.md); os dois
+serviços não rodam juntos (mesma fila/estado).
