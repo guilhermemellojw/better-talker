@@ -5,7 +5,7 @@
 - Repositório: https://github.com/guilhermemellojw/better-talker
 - `main` consultada: `797f04f4a8a8e11579c7b79fd03b26e6b825355b`
 - Checks da `main` consultada: **Pendente**
-- PRs encontrados na janela de consulta: **115** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-10.
+- PRs encontrados na janela de consulta: **118** (até 300, ordenados por atualização; não é histórico completo se houver mais), 2026-11-16 a 2026-12-26.
 - PR aberto não significa funcionalidade concluída. PR integrado não significa beta validado.
 - CI verde no HEAD do PR não comprova CI pós-merge nem teste em aparelho.
 
@@ -16,14 +16,17 @@
 | Mentor | 2 | 22 | 0 |
 | Referências e UX | 2 | 12 | 0 |
 | TRUST | 2 | 14 | 0 |
-| Beta e infraestrutura | 9 | 11 | 0 |
-| Documentação | 5 | 10 | 0 |
-| Outros | 13 | 13 | 0 |
+| Beta e infraestrutura | 4 | 11 | 5 |
+| Documentação | 6 | 10 | 2 |
+| Outros | 7 | 13 | 6 |
 
 ## PRs abertos
 
 | PR | Frente inferida | HEAD | Checks do HEAD |
 | --- | --- | --- | --- |
+| [#122 — docs: D-013 — pool de modelos gratuitos com rotação (Free First)](https://github.com/guilhermemellojw/better-talker/pull/122) | Documentação | `94ee8252010c` | Verde (com ignorados) |
+| [#121 — docs: baseline de métricas dos cortes P0 da automação (M2)](https://github.com/guilhermemellojw/better-talker/pull/121) | Documentação | `372fdc9751ce` | Verde (com ignorados) |
+| [#120 — ci: P0 enxuto — gatilho único, docs fora da suíte, roadmap-status só manual (M1)](https://github.com/guilhermemellojw/better-talker/pull/120) | Documentação | `9ecef8331e8e` | Pendente |
 | [#119 — docs(coord): P56 — Governança Inteligente de Engenharia (Draft)](https://github.com/guilhermemellojw/better-talker/pull/119) | Documentação | `6a2e87a69eaa` | Verde (com ignorados) |
 | [#116 — test(mentor): P2.3 canonical benchmark + block metrics (stacked on #109) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/116) | Mentor | `cc59da765e3f` | Verde (com ignorados) |
 | [#115 — feat(stage): TRAINING-UX/P1 feedback acionável para leigos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/115) | Referências e UX | `5ebb8f971cfe` | Verde |
@@ -31,32 +34,19 @@
 | [#113 — feat(mentor): P2 selective decision memory + prompt block metrics (Draft)](https://github.com/guilhermemellojw/better-talker/pull/113) | Mentor | `d61921639a67` | Verde |
 | [#112 — VOICE-FIRST/P2: conversational voice turn in walkie PTT (Draft)](https://github.com/guilhermemellojw/better-talker/pull/112) | Outros | `3e9e058b0b85` | Verde |
 | [#111 — docs(coord): planejar continuidade mensal, qualidade e Free First adaptativo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/111) | Documentação | `402b82a0b3ea` | Verde (com ignorados) |
-| [#110 — COORD-REAL/P12.2: candidato integrado real supervisionado mínimo (draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/110) | Outros | `7d45d08c712c` | Verde (com ignorados) |
 | [#109 — DEBUG-FIRST/P39-C+P40-C — P36D-N1 captura de mic sem falso positivo (Draft)](https://github.com/guilhermemellojw/better-talker/pull/109) | Outros | `74f4813f6f91` | Verde |
-| [#108 — DEBUG-FIRST/P38-B — consolidated debug candidate (Draft)](https://github.com/guilhermemellojw/better-talker/pull/108) | Outros | `b7a4240adc33` | Verde (com ignorados) |
 | [#107 — DEBUG-FIRST/P36-A — rótulos do Palco completos em landscape (Draft)](https://github.com/guilhermemellojw/better-talker/pull/107) | Outros | `a86d94d9c599` | Verde |
 | [#106 — DEBUG-FIRST/P36-C — mensagem coerente quando provider indisponível (P35-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/106) | Outros | `c1e2243bf872` | Verde (com ignorados) |
-| [#105 — COORD-OPS/P9.9 — preflight final: verificação no runner, RUN_ID e classificação (Draft)](https://github.com/guilhermemellojw/better-talker/pull/105) | Outros | `b7c35a4315ae` | Falhou |
-| [#104 — COORD-TRANSPORT/P10.3 — ponte mínima de envio supervisionado (Draft)](https://github.com/guilhermemellojw/better-talker/pull/104) | Outros | `eda75c01f676` | Verde (com ignorados) |
 | [#102 — DEBUG-FIRST/P21.1 — referente persistido e teardown (Draft)](https://github.com/guilhermemellojw/better-talker/pull/102) | Outros | `ecfbda0548df` | Verde (com ignorados) |
 | [#101 — BETA-LOCAL/P21 (P20-D1) — leitura bíblica contextual não depende de esboço (Draft)](https://github.com/guilhermemellojw/better-talker/pull/101) | Beta e infraestrutura | `7ec59bdfd211` | Verde |
 | [#99 — docs: oficializar DEBUG FIRST e homologação release consolidada (D-010)](https://github.com/guilhermemellojw/better-talker/pull/99) | Documentação | `3d11090c43de` | Verde (com ignorados) |
 | [#98 — BETA-LOCAL/P17 (J05/F8) — leitura bíblica determinística no Assistente global (Draft)](https://github.com/guilhermemellojw/better-talker/pull/98) | Beta e infraestrutura | `fea86e094446` | Verde |
 | [#97 — BETA-UX/P17 — Abrir conversa na Biblioteca (P16-D2) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/97) | Referências e UX | `f8f067c45d4f` | Verde (com ignorados) |
 | [#96 — BETA-TRUST/P16 — elegibilidade de card e referente AI-09 (Draft)](https://github.com/guilhermemellojw/better-talker/pull/96) | TRUST | `943458986b65` | Verde (com ignorados) |
-| [#95 — BETA-QA/P14 — fix dos 4 testes físicos (Draft)](https://github.com/guilhermemellojw/better-talker/pull/95) | Beta e infraestrutura | `02491822cbf5` | Verde (com ignorados) |
-| [#94 — BETA-RELEASE/P10.2 — P101 update integrity (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/94) | Beta e infraestrutura | `d8b769470e13` | Verde (com ignorados) |
 | [#93 — BETA-TRUST/P10.2 — cancelada nunca é elegível (Draft)](https://github.com/guilhermemellojw/better-talker/pull/93) | TRUST | `2cbc8d7625e7` | Verde (com ignorados) |
-| [#92 — BETA-TESTABILITY/P10.1 — instrumentação sobre release (Draft)](https://github.com/guilhermemellojw/better-talker/pull/92) | Beta e infraestrutura | `d993e49bf596` | Verde (com ignorados) |
 | [#91 — test(physical): P9.1 — ProviderSource, AI-09 e CAS (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/91) | Beta e infraestrutura | `e53c89136dbd` | Verde (com ignorados) |
 | [#90 — BETA-TESTABILITY/P10 — provider injection para testes instrumentados (Draft)](https://github.com/guilhermemellojw/better-talker/pull/90) | Beta e infraestrutura | `a016cdfd4387` | Verde (com ignorados) |
-| [#89 — test(physical): instrumentação P9 — Room, CAS e ViewModel (Draft) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/89) | Beta e infraestrutura | `42bd9726a228` | Verde |
-| [#88 — COORD-OPS/P9 — prontidão operacional isolada e piloto sintético (Draft)](https://github.com/guilhermemellojw/better-talker/pull/88) | Documentação | `3dd5151a6c72` | Verde (com ignorados) |
-| [#81 — P14B: adapter de autoridade #77 -> ledger 1.1 (Draft)](https://github.com/guilhermemellojw/better-talker/pull/81) | Outros | `b8b35882fbc2` | Verde |
-| [#79 — COORD-CI/P1: CI Python host-only da coordenacao (Draft)](https://github.com/guilhermemellojw/better-talker/pull/79) | Beta e infraestrutura | `da916cde0691` | Verde |
-| [#77 — COORD-06B/P1: verificacao offline de autoridade assinada (Draft)](https://github.com/guilhermemellojw/better-talker/pull/77) | Outros | `47c7cc871a94` | Verde |
 | [#73 — feat(coord05): politica de retencao e inventario read-only de worktrees (Draft)](https://github.com/guilhermemellojw/better-talker/pull/73) | Outros | `f6205e02fc55` | Verde |
-| [#69 — docs(coord): transferência operacional e prontidão do supervisor (COORD-08/09 PREP) (Draft)](https://github.com/guilhermemellojw/better-talker/pull/69) | Documentação | `db58380af3b3` | Verde |
 
 ## Integrações recentes
 
@@ -97,12 +87,12 @@
 
 ## Métricas operacionais observáveis
 
-- Janela efetiva da coleta: 2026-11-16 a 2026-12-10 (até 300 PRs, ordenados por `updated_at`).
-- PRs abertos: **33**; desses, Drafts: **32**.
+- Janela efetiva da coleta: 2026-11-16 a 2026-12-26 (até 300 PRs, ordenados por `updated_at`).
+- PRs abertos: **23**; desses, Drafts: **19**.
 - Integrações por período (mês UTC, somente períodos presentes na janela): 2026-12=1, 2026-11=81.
 - Mediana abertura → merge: 0.3 dias (PRs com ambas as datas).
-- Mediana de idade dos PRs abertos: 10.8 dias (referência fixa: 2026-12-10).
-- Estados de check dos PRs abertos: Falhou=1, Verde=14, Verde (com ignorados)=18.
+- Mediana de idade dos PRs abertos: 25.8 dias (referência fixa: 2026-12-26).
+- Estados de check dos PRs abertos: Pendente=1, Verde=9, Verde (com ignorados)=13.
 - Estado de check é fato de CI, não certificação de QA; nenhum percentual de conclusão do beta é inferido de contagens de PRs.
 - Datas ausentes são excluídas das medianas; quando não há dados suficientes, o valor é `indisponível`.
 
@@ -110,5 +100,5 @@
 
 - Classificação de frente é heurística, salvo label `roadmap:*`; confirmar na revisão.
 - Checks não encontrados são marcados *Não verificado*, nunca como aprovação; `neutral`/`skipped` são *Ignorado (sem aprovação)*.
-- Fechados sem merge na janela: 0. O histórico completo e os resultados por execução estão no GitHub Actions.
+- Fechados sem merge na janela: 13. O histórico completo e os resultados por execução estão no GitHub Actions.
 - O conteúdo só é atualizado quando uma proposta automática é revisada e integrada.
