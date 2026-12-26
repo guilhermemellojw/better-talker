@@ -17,11 +17,17 @@ Critério mínimo de entrada no pool (explícito, sem inferência por nome):
 Contexto de 1M é **preferência** de ordenação (Free First / 1M Preferred),
 não exigência: gratuito válido com janela menor ou desconhecida entra no
 pool, depois dos de 1M+. O nome do modelo nunca é evidência de gratuidade.
+
+A instância real exige Basic auth (usuário fixo ``opencode``): use
+``--auth-env NOME_DA_VARIAVEL`` com a senha na variável de ambiente, no
+mesmo padrão do piloto. O segredo nunca aparece em comando, log ou snapshot.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -48,11 +54,43 @@ def _endpoint(value: str) -> str:
     return f"http://127.0.0.1:{parsed.port}"
 
 
-def fetch_catalog(endpoint: str, *, timeout: float = 10.0) -> Any:
-    """GET somente leitura em /api/model; nenhum outro método é emitido."""
-    url = _endpoint(endpoint) + "/api/model"
-    request = urllib.request.Request(url, method="GET")
-    with urllib.request.urlopen(request, timeout=timeout) as response:
+def fetch_catalog(endpoint: str, *, timeout: float = 10.0,
+                  auth_env: str | None = None) -> Any:
+    """GET somente leitura em /api/model; nenhum outro método é emitido.
+
+    Com ``auth_env``, reutiliza o ``ExperimentalAuth`` do piloto: o operador
+    informa só o NOME da variável de ambiente com a senha (usuário fixo
+    ``opencode``); o valor nunca é impresso, logado ou gravado, e o
+    cabeçalho só é emitido para o endpoint local vinculado. Variável
+    ausente/vazia falha fechado antes de qualquer requisição — nunca tenta
+    sem autenticação silenciosamente. Sem ``auth_env``, comportamento
+    original preservado.
+    """
+    canonical = _endpoint(endpoint)
+    url = canonical + "/api/model"
+    if auth_env is None:
+        request = urllib.request.Request(url, method="GET")
+        with urllib.request.urlopen(request, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8"))
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]*", auth_env):
+        raise ValueError("nome de variável de credencial inválido")
+    if not os.environ.get(auth_env):
+        raise ValueError(
+            f"variável de credencial {auth_env} ausente ou vazia; "
+            "defina-a antes de usar --auth-env")
+    from coord_pilot import ExperimentalAuth, _NoRedirect  # noqa: E402
+
+    # Apenas o provedor é injetado; o valor nunca é lido para logs/saída.
+    auth = ExperimentalAuth(
+        canonical, password_provider=lambda name=auth_env: os.environ.get(name, ""))
+    headers = {"Accept": "application/json"}
+    headers.update(auth.header(canonical))
+    request = urllib.request.Request(url, headers=headers, method="GET")
+    # Proxies externos desativados e redirecionamentos proibidos: a
+    # credencial não vaza para outro destino.
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}), _NoRedirect)
+    with opener.open(request, timeout=timeout) as response:
         return json.loads(response.read().decode("utf-8"))
 
 
@@ -198,17 +236,24 @@ def main(argv: Sequence[str] | None = None) -> int:
         description="Pool vivo de modelos gratuitos (somente leitura, P1.1).")
     parser.add_argument("--endpoint", default=DEFAULT_ENDPOINT,
                         help="instância OpenCode local (http://127.0.0.1:<porta>)")
+    parser.add_argument("--auth-env", metavar="NOME",
+                        help="nome da variável de ambiente com a senha da "
+                             "instância (Basic auth, usuário 'opencode'); "
+                             "o valor nunca é impresso nem gravado")
     parser.add_argument("--catalog", help="arquivo JSON de catálogo já lido "
                                           "(offline; não chama a instância)")
     parser.add_argument("--snapshot", help="grava o snapshot datado neste caminho")
     parser.add_argument("--json", action="store_true", help="imprime o snapshot JSON")
     args = parser.parse_args(argv)
     try:
+        if args.catalog and args.auth_env:
+            raise ValueError("--auth-env só se aplica à leitura da instância, "
+                             "não ao catálogo offline")
         if args.catalog:
             catalog = json.loads(Path(args.catalog).read_text(encoding="utf-8"))
             source = f"catalog-file:{args.catalog}"
         else:
-            catalog = fetch_catalog(args.endpoint)
+            catalog = fetch_catalog(args.endpoint, auth_env=args.auth_env)
             source = f"GET {_endpoint(args.endpoint)}/api/model"
         observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         snapshot = build_pool(catalog, observed_at=observed_at, source=source)

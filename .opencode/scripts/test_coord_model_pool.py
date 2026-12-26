@@ -1,7 +1,15 @@
 #!/usr/bin/env python3
 """Testes host-only do pool vivo (P1.1): catálogo sintético, sem rede."""
+import base64
 import copy
+import io
+import json
+import os
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
 
 import coord_model_pool as pool
 
@@ -102,6 +110,100 @@ class PoolTests(unittest.TestCase):
     def test_endpoint_must_be_local(self):
         with self.assertRaises(ValueError):
             pool.fetch_catalog("http://example.com:49999")
+
+
+SECRET = "segredo-sintetico-do-teste"
+ENDPOINT = "http://127.0.0.1:42623"
+
+
+class _FakeResponse:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def read(self):
+        return json.dumps(CATALOG).encode("utf-8")
+
+
+class _FakeOpener:
+    def __init__(self):
+        self.requests = []
+
+    def open(self, request, timeout=None):
+        self.requests.append(request)
+        return _FakeResponse()
+
+
+class AuthEnvTests(unittest.TestCase):
+    def test_auth_header_sent_when_env_present(self):
+        opener = _FakeOpener()
+        with mock.patch.dict(os.environ, {"COORD_TEST_AUTH": SECRET}), \
+                mock.patch.object(pool.urllib.request, "build_opener",
+                                  return_value=opener):
+            catalog = pool.fetch_catalog(ENDPOINT, auth_env="COORD_TEST_AUTH")
+        self.assertEqual(catalog, CATALOG)
+        self.assertEqual(len(opener.requests), 1)
+        request = opener.requests[0]
+        self.assertEqual(request.full_url, ENDPOINT + "/api/model")
+        self.assertEqual(request.get_method(), "GET")
+        expected = "Basic " + base64.b64encode(
+            f"opencode:{SECRET}".encode("utf-8")).decode("ascii")
+        self.assertEqual(request.get_header("Authorization"), expected)
+
+    def test_secret_absent_from_output_snapshot_and_repr(self):
+        opener = _FakeOpener()
+        with tempfile.TemporaryDirectory() as tmp:
+            snapshot_path = str(Path(tmp) / "pool-snapshot.json")
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.dict(os.environ, {"COORD_TEST_AUTH": SECRET}), \
+                    mock.patch.object(pool.urllib.request, "build_opener",
+                                      return_value=opener), \
+                    redirect_stdout(stdout), redirect_stderr(stderr):
+                code = pool.main(["--endpoint", ENDPOINT,
+                                  "--auth-env", "COORD_TEST_AUTH",
+                                  "--snapshot", snapshot_path, "--json"])
+            self.assertEqual(code, 0)
+            snapshot_text = Path(snapshot_path).read_text(encoding="utf-8")
+        token = base64.b64encode(
+            f"opencode:{SECRET}".encode("utf-8")).decode("ascii")
+        for text in (stdout.getvalue(), stderr.getvalue(), snapshot_text):
+            self.assertNotIn(SECRET, text)
+            self.assertNotIn(token, text)
+            self.assertNotIn("Authorization", text)
+        from coord_pilot import ExperimentalAuth
+        auth = ExperimentalAuth(ENDPOINT, password_provider=lambda: SECRET)
+        self.assertNotIn(SECRET, repr(auth))
+        self.assertNotIn(SECRET, repr(vars(auth)))
+
+    def test_missing_env_fails_closed_without_request(self):
+        opener = _FakeOpener()
+        env = {k: v for k, v in os.environ.items() if k != "COORD_TEST_AUTH"}
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.object(pool.urllib.request, "build_opener",
+                                  return_value=opener), \
+                mock.patch.object(pool.urllib.request, "urlopen") as urlopen:
+            with self.assertRaises(ValueError) as ctx:
+                pool.fetch_catalog(ENDPOINT, auth_env="COORD_TEST_AUTH")
+        self.assertIn("COORD_TEST_AUTH", str(ctx.exception))
+        self.assertEqual(opener.requests, [])
+        urlopen.assert_not_called()
+
+    def test_empty_env_and_invalid_name_fail_closed(self):
+        with mock.patch.dict(os.environ, {"COORD_TEST_AUTH": ""}):
+            with self.assertRaises(ValueError):
+                pool.fetch_catalog(ENDPOINT, auth_env="COORD_TEST_AUTH")
+        with self.assertRaises(ValueError):
+            pool.fetch_catalog(ENDPOINT, auth_env="nome-invalido")
+
+    def test_without_auth_env_behavior_preserved(self):
+        with mock.patch.object(pool.urllib.request, "urlopen",
+                               return_value=_FakeResponse()) as urlopen:
+            catalog = pool.fetch_catalog(ENDPOINT)
+        self.assertEqual(catalog, CATALOG)
+        request = urlopen.call_args.args[0]
+        self.assertIsNone(request.get_header("Authorization"))
 
 
 if __name__ == "__main__":
