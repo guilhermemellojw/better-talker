@@ -1,5 +1,7 @@
 # Better Talker — Missões ativas (ACTIVE_TASKS)
 
+> **Fila viva:** a próxima tarefa vem de `docs/operations/BACKLOG.md` (fonte única, 26/12/2026). Este arquivo é histórico/estratégia, não fonte de próxima tarefa.
+
 **Ciclo:** SPRINT-BETA-01  
 **Revisão:** 2026-11-25 / R07 — reconciliação operacional pós-#60 e ownership restrita do ViewModel  
 **Baseline observado da main:** `4ae783759086353d55edcf31b587d51a491b0ebd`  

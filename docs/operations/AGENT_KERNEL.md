@@ -6,7 +6,7 @@
 > apontadas no mapa final. Regra que não estiver aqui nem no mapa não é
 > regra de retomada — se uma missão real esbarrar numa regra faltante, ela
 > entra neste arquivo no PR seguinte (teto: 16 KB).
-> **Base:** main `e3bf0f4` (26/12/2026, pós-merges #120/#121/#122).
+> **Base:** main `90ac94a` (26/12/2026, pós-merge #141/D-016). Fila viva: `BACKLOG.md` (mesma pasta).
 
 ## 1. Papéis
 
@@ -137,20 +137,22 @@ Em conflito, vale esta ordem (o item acima vence o de baixo):
 1. **Autorização/decisão expressa mais recente do mantenedor** (registrada).
 2. **Este kernel** — regras duras de retomada.
 3. **`docs/TEAM_COORDINATION.md`** — papéis, revisão cruzada, QA, WIP.
-4. **`docs/DECISIONS.md`** — decisões D-001…D-015 (append-only; entrada
+4. **`docs/DECISIONS.md`** — decisões D-001…D-016 (append-only; entrada
    mais nova que referencia a anterior a evolui/substitui).
 5. **`docs/COORDINATOR.md`** — carta do S: modos, despacho, checkpoint,
    ameaças, custo. Subordinada a TEAM_COORDINATION.
-6. **`docs/ACTIVE_TASKS.md`** — atribuições e ownership **do snapshot
-   vigente**; estado real se confirma no GitHub, nunca no snapshot.
+6. **`docs/operations/BACKLOG.md`** — fonte única da fila executável:
+   próximo item, ordem (régua), templates de ciclo e decisões
+   pendentes. Estado real se confirma no GitHub, nunca no backlog.
 7. **`.opencode/MODEL_POLICY.md` / `AUTHORITY.md` / `PILOT.md`** — motores
    e contratos consultivos/offline; **não concedem autoridade**, não
    despacham, não trocam sessão. Seleção ≠ execução ≠ troca de sessão.
 8. **Histórico** (não é instrução vigente): `docs/DELIVERY_POLICY.md`
    (modelo de 4 agentes; valem só produto/beta/autorização já incorporados
    acima), `docs/FREEZE.md`, `docs/ROADMAP.md`, `docs/VISION.md`,
-   snapshots datados e relatórios. Consulta sob demanda, nunca leitura
-   integral de retomada.
+   snapshots datados, `docs/ACTIVE_TASKS.md` (snapshot R07 de
+   25/11/2026) e relatórios. Consulta sob demanda, nunca leitura
+   integral de retomada nem fonte de próxima tarefa.
 
 GitHub (código, HEAD, PR, CI, merge) é a fonte de verdade do **estado**;
 documento nenhum substitui essa verificação. Snapshot velho não autoriza nada.
@@ -200,9 +202,9 @@ documento nenhum substitui essa verificação. Snapshot velho não autoriza nada
 
 - Main, PRs, HEADs e CI: verificar no GitHub a cada retomada
   (`git ls-remote origin main`, `gh pr list/view`, `gh run list`).
-- Missões e ownership vigentes: `docs/ACTIVE_TASKS.md` (quadro da revisão
-  mais recente) + missão expressa mais recente da coordenação; divergência
-  se informa no checkpoint, não se presume.
+- Próxima tarefa e decisões pendentes: `docs/operations/BACKLOG.md`
+  (régua de escolha e templates de ciclo) + missão expressa mais
+  recente da coordenação; divergência se informa no checkpoint.
 - Métricas dos cortes P0: `docs/operations/P0_METRICS.md`.
 - Checkpoint mínimo de qualquer entrega: agente/missão, main/branch/HEAD/PR,
   estado, evidência e CI, testes não realizados, bloqueador/dependência,
@@ -220,7 +222,8 @@ documento nenhum substitui essa verificação. Snapshot velho não autoriza nada
 | Ameaças, permissões efetivas | `docs/COORDINATOR.md` §12, §12.1 |
 | Custo/franquia em detalhe | `docs/COORDINATOR.md` §13 + D-007/D-009/D-013 |
 | Decisão específica citada na missão | `docs/DECISIONS.md`, só a entrada D-0xx |
-| Missões/ownership/checkpoints físicos | `docs/ACTIVE_TASKS.md` §2–§5 |
+| Próxima tarefa, fila, decisões pendentes | `docs/operations/BACKLOG.md` |
+| Checkpoints físicos históricos | `docs/ACTIVE_TASKS.md` §2–§5 (histórico) |
 | Seleção/ranking de modelo, autorização paga | `.opencode/MODEL_POLICY.md` §2–§7 |
 | Validador de autorização/revogação (offline) | `.opencode/AUTHORITY.md` |
 | Piloto de despacho, sessão experimental | `.opencode/PILOT.md` |
