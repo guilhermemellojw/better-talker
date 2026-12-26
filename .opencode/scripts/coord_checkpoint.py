@@ -8,6 +8,8 @@ Níveis:
              apenas de sessões explicitamente autorizadas no mapa local.
   --context: manifesto compacto de cinco documentos da main, fixados ao SHA observado.
   --context-next: próxima página do snapshot privado, sem argumentos arbitrários.
+  --kernel: kernel de retomada + manifesto de hashes; só relê documento com hash mudado.
+  --context-page N: página N (1-based) do snapshot, recuperação seletiva sem mover o cursor.
   --fixture: sessões, PRs, checks, relatórios e worktrees sintéticos; zero chamadas externas.
 
 Mapa local (não versionado): ~/.local/state/better-talker/coord-sessions.json.
@@ -39,8 +41,9 @@ DEFAULT_MAP = os.path.expanduser("~/.local/state/better-talker/coord-sessions.js
 CONTEXT_CACHE = os.path.expanduser("~/.local/state/better-talker/coord-context-cache.json")
 GOVERNANCE_DOCS = ("COORDINATOR.md", "DECISIONS.md", "TEAM_COORDINATION.md",
                    "ACTIVE_TASKS.md", "DELIVERY_POLICY.md")
+KERNEL_REL_PATH = "docs/operations/AGENT_KERNEL.md"
 CONTEXT_PAGE_MAX_BYTES = 10000
-CONTEXT_PAGE_MAX_LINES = 16
+CONTEXT_PAGE_MAX_LINES = 200
 CONTEXT_CACHE_MAX_BYTES = 2_000_000
 CONTEXT_CACHE_TTL_SECONDS = 3600
 REPORT_CONTRACT = "<!-- BT-COORD-REPORT:v1 -->"
@@ -1179,6 +1182,116 @@ def emit_context_next(json_output=True, stdout=None, serializer=None):
     return True
 
 
+def _section_summary(text):
+    """Resumo determinístico: títulos de seção Markdown, na ordem do documento."""
+    return [line.strip() for line in text.splitlines()
+            if line.startswith("#") and line.strip("# ").strip()]
+
+
+def _kernel_text(fixture=False):
+    if fixture:
+        return "# AGENT_KERNEL (fixture)\n\nKernel sintético; nenhuma leitura de arquivo.\n"
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                        *KERNEL_REL_PATH.split("/"))
+    with open(os.path.normpath(path), encoding="utf-8") as f:
+        return sanitize_text(f.read())
+
+
+def build_kernel(fixture=False):
+    """Kernel + manifesto de hashes (M4): retomada sem releitura integral.
+
+    Compara o content_sha256 de cada documento de governança com o snapshot
+    anterior no cache privado: hash inalterado = não reler; hash mudado = só
+    aquele documento entra em changed_documents. O snapshot novo substitui o
+    cache, então --context-next/--context-page servem a leitura sob demanda.
+    """
+    previous = {}
+    if not fixture:
+        try:
+            cached = _read_context_cache()
+        except (OSError, ValueError, json.JSONDecodeError):
+            cached = None
+        if cached and _validate_context_snapshot(cached):
+            previous = {d["path"]: d["content_sha256"] for d in cached["documents"]}
+    snapshot = build_context(fixture=fixture)
+    if not snapshot.get("documents_complete"):
+        return {**snapshot, "mode": "kernel"}
+    try:
+        kernel = _kernel_text(fixture=fixture)
+    except OSError as e:
+        return {**_context_failure(f"kernel indisponível: {e}"), "mode": "kernel"}
+    if not fixture:
+        try:
+            _store_context_snapshot(snapshot)
+        except (OSError, ValueError) as e:
+            return {**_context_failure(f"cache privado indisponível: {e}"), "mode": "kernel"}
+    documents, changed = [], []
+    for d in snapshot["documents"]:
+        is_changed = previous.get(d["path"]) != d["content_sha256"]
+        if is_changed:
+            changed.append(d["path"])
+        documents.append({"path": d["path"], "blob_sha": d["blob_sha"],
+                          "content_sha256": d["content_sha256"], "bytes": d["bytes"],
+                          "pages": len(d["pages"]), "changed": is_changed,
+                          "sections": _section_summary(d["text"])})
+    return {"checkpoint_utc": snapshot["created_utc"], "mode": "kernel",
+            "fixture": fixture, "main_sha": snapshot["main_sha"],
+            "snapshot_id": snapshot["snapshot_id"], "query_status": "ok",
+            "documents_complete": True, "receipt_confirmed": False,
+            "context_recovered": False,
+            "kernel": {"path": KERNEL_REL_PATH, "text": kernel,
+                       "bytes": len(kernel.encode("utf-8")),
+                       "sha256": hashlib.sha256(kernel.encode("utf-8")).hexdigest()},
+            "documents": documents, "changed_documents": changed,
+            "unchanged_documents": [d["path"] for d in documents if not d["changed"]],
+            "total_pages": sum(len(d["pages"]) for d in snapshot["documents"]),
+            "page_limits": {"max_bytes": CONTEXT_PAGE_MAX_BYTES,
+                            "max_lines": CONTEXT_PAGE_MAX_LINES},
+            "cache_state": "memory" if fixture else "stored",
+            "query_count": snapshot.get("query_count", 0),
+            "external_calls": snapshot.get("external_calls", 0),
+            "notes": ["Leia o kernel; documento com changed=false não é relido.",
+                      "Leitura sob demanda: --context-page N (seletiva) ou --context-next.",
+                      "Sanitização é best-effort e não garante ausência absoluta de segredos."]}
+
+
+def emit_context_page(number, json_output=True, stdout=None):
+    """Recuperação seletiva: emite só a página pedida, sem mover o cursor."""
+    global QUERY_COUNT
+    QUERY_COUNT = 0
+    stdout = stdout or sys.stdout
+    integrity = verify_script(require_clean=True)
+    if not integrity["ok"]:
+        raise RuntimeError(f"integridade do checkpoint inválida: {integrity['reason']}")
+    try:
+        snapshot = _read_context_cache()
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        page = _context_failure(f"cache de contexto inválido: {e}")
+        snapshot = None
+    if snapshot is None:
+        page = _context_failure("snapshot ausente; execute --kernel ou --context")
+    elif time.time() - snapshot.get("created_epoch", 0) > CONTEXT_CACHE_TTL_SECONDS:
+        page = _context_failure("snapshot expirado; execute --kernel ou --context")
+    elif not _validate_context_snapshot(snapshot):
+        page = _context_failure("snapshot inconsistente; execute --kernel ou --context")
+    else:
+        page = _context_page(snapshot, number - 1)
+        if page.get("documents_complete"):
+            page.update({"cache_hit": True, "selective": True,
+                         "cursor_moved": False, "script_integrity": integrity})
+    rendered = json.dumps(page, ensure_ascii=False, indent=2) if json_output else render_context(page)
+    try:
+        payload = rendered + "\n"
+        written = stdout.write(payload)
+        if written is not None and written != len(payload):
+            raise OSError("escrita parcial em stdout")
+        stdout.flush()
+    except OSError as e:
+        print(f"ERRO DE EMISSÃO/FLUSH: {e}", file=sys.stderr)
+        return False
+    return bool(page.get("documents_complete"))
+
+
 def verify_received_context_pages(manifest, pages):
     """Verificação do consumidor; não comprova recepção no transporte."""
     errors, unique, by_document = [], {}, {}
@@ -1306,6 +1419,12 @@ def render_context(cp):
         L = [f"CONTEXTO SHADOW — {cp.get('emitted_pages')}/{cp.get('total_pages')} páginas emitidas",
              f"Snapshot: {cp.get('snapshot_id')} | main: {cp.get('main_sha')}",
              "Todas as páginas foram emitidas; recebimento pelo consumidor não é confirmado."]
+    elif mode == "kernel":
+        L = [f"KERNEL DE RETOMADA — {cp.get('checkpoint_utc')}",
+             f"Main fixada: {cp.get('main_sha')} | snapshot={cp.get('snapshot_id')}",
+             f"Documentos mudados: {cp.get('changed_documents')}",
+             f"Documentos inalterados (não reler): {cp.get('unchanged_documents')}",
+             (cp.get("kernel") or {}).get("text") or "[KERNEL INDISPONÍVEL]"]
     else:
         L = [f"MANIFESTO CONTEXTO SHADOW — {cp.get('checkpoint_utc')}",
              f"Main fixada: {cp.get('main_sha') or 'DESCONHECIDO'} | snapshot={cp.get('snapshot_id')}",
@@ -1386,6 +1505,9 @@ def main():
     context_mode = ap.add_mutually_exclusive_group()
     context_mode.add_argument("--context", action="store_true", help="manifesto de governança fixado ao SHA da main")
     context_mode.add_argument("--context-next", action="store_true", help="próxima página do snapshot de contexto")
+    context_mode.add_argument("--kernel", action="store_true", help="kernel de retomada + manifesto de hashes")
+    context_mode.add_argument("--context-page", type=int, metavar="N",
+                              help="página N (1-based) do snapshot, sem mover o cursor")
     ap.add_argument("--fixture", action="store_true", help="dados sintéticos, sem chamadas externas")
     ap.add_argument("--json", action="store_true", help="saída JSON")
     args = ap.parse_args()
@@ -1393,6 +1515,14 @@ def main():
         if args.context_next:
             if not emit_context_next(json_output=args.json):
                 sys.exit(2)
+            return
+        if args.context_page is not None:
+            if not emit_context_page(args.context_page, json_output=args.json):
+                sys.exit(2)
+            return
+        if args.kernel:
+            cp = build_kernel(fixture=args.fixture)
+            print(json.dumps(cp, ensure_ascii=False, indent=2) if args.json else render_context(cp))
             return
         if args.context:
             cp = build_context_manifest(fixture=args.fixture)
