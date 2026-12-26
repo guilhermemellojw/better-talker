@@ -32,6 +32,7 @@
 | D-013 | 2026-12-26 | Pool de modelos gratuitos com rotação (Free First) | PROPOSTA |
 | D-014 | 2026-12-26 | Modelos pagos do OpenCode Go com critério e avaliação integrada (evolução de D-007/D-009/D-013) | PROPOSTA |
 | D-015 | 2026-12-26 | Coordenador único de despacho e QA por risco em lista fechada (P1.6) | PROPOSTA |
+| D-016 | 2026-12-26 | Visão do aprovador: mantenedor autoriza merges e decisões importantes, agentes operam | PROPOSTA |
 
 ---
 
@@ -189,3 +190,17 @@
 - **Evidências:** aprovação do mantenedor em 26/12/2026; análise da automação de 19/12/2026 (dois coordenadores, rigor uniforme); despachante em operação nas P1.3–P1.5 (PRs #130, #131, #132 mergeados; primeira missão real concluída em 26/12/2026).
 - **Escopo:** governança de coordenação e QA da automação; classificador no despachante e registro de risco por missão; sem alteração de produto.
 - **Condições para revisão:** medição da P1.7 (saltos até autorização, retrabalho por classe de risco); defeito que escape por classificação de baixo risco; deliberação do mantenedor.
+
+## D-016 — Visão do aprovador: mantenedor autoriza, agentes operam
+
+- **Data:** 26/12/2026 · **Autoridade:** mantenedor (visão declarada e fases 0–1 aprovadas em 26/12/2026) · **Estado:** PROPOSTA (aguardando revisão e merge autorizados)
+- **Contexto:** com P0/P1 fechados e três ciclos de produto provados em campo pelo despachante (#114→#136, #107→#138, #97→#139, custo pago zero), a automação funciona — mas o mantenedor continua sendo o operador: cola o JSON da missão na fila, digita a senha da instância, dispara cada missão, transporta comandos e resultados entre chat e Fedora, commita, abre PR e acompanha CI. O `P1_METRICS.md` registrou que "serviço contínuo/daemon não se justifica com o volume atual — gatilho manual basta". Nas palavras do mantenedor: "minha visão de automação é de apenas autorizar merges e decisões importantes no projeto e os agentes fazem todo o resto".
+- **Decisão:** o critério para operação contínua deixa de ser volume e passa a ser o **papel do mantenedor**: ele autoriza merges e decisões importantes; os agentes fazem o resto, em fases pequenas e verificáveis (plano da visão do aprovador, 26/12/2026): Fase 1 serviço sombra (dry-run contínuo, credencial segura), Fase 2 fila que anda sozinha com kill switch e orçamento, Fase 3 coordenador gerando a próxima missão, Fase 4 commit/push/PR pelo agente com token sem permissão de merge, Fase 5 caixa de aprovação. Cada fase só aumenta autonomia com kill switch testado e prova em campo da anterior.
+- **Exige autorização expressa do mantenedor, sempre:** merge; schema; TRUST; release; decisão de produto (o que construir, prioridades); consumo além da franquia OpenCode Go (D-014); fechar UNKNOWN (`--close-unknown` com motivo registrado); qualquer aumento de autonomia entre fases. Silêncio nunca é aprovação.
+- **Autônomo dentro do escopo autorizado, por fase vigente:** dry-run contínuo e registro de decisão (Fase 1); despacho de missões já enfileiradas respeitando WIP 1, orçamento e quarentena (Fase 2); geração da próxima missão do ciclo pela receita fechada, com escopo declarado e autor≠revisor (Fase 3); commit/push/PR em branch própria do ciclo e acompanhamento de CI (Fase 4); apresentação de itens na caixa de aprovação e execução do merge aprovado (Fase 5).
+- **O que não muda:** gates duros intocados (autorização do mantenedor, autor≠revisor em risco alto D-015, CI verde no HEAD exato, UNKNOWN nunca reenviado nem fechado automaticamente, escrita só nos `paths` declarados, Free First D-013 e pago só com critério D-014); supervisor S continua observando (D-015); credencial fora de chat, JSON, log e estado.
+- **Fundamentação:** o gargalo medido não é capacidade dos agentes — três ciclos completos rodaram com custo zero e a revisão pegou defeito real antes do CI — é o transporte manual pelo mantenedor. Serviço contínuo se justifica por tirar o mantenedor do meio do caminho, não por volume de missões; a afirmação anterior do `P1_METRICS.md` fica superada neste ponto, sem apagar o registro histórico.
+- **Alternativas consideradas:** manter gatilho manual como estado final (rejeitada: contradiz a visão declarada; o mantenedor seguiria operador); daemon completo de uma vez (rejeitada: autonomia sem prova por fase repete o erro de dezembro; cada fase tem critério de aceite e kill switch); framework de orquestração externo (rejeitada por ora: D-012/P54 mandam aproveitar mecanismos do host — systemd de usuário, journal, chaveiro — antes de framework).
+- **Evidências:** visão e aprovação das fases 0–1 pelo mantenedor em 26/12/2026; medição completa dos três ciclos em `docs/operations/P1_METRICS.md` (PR #140); falhas de campo e correções do PR #137; plano em fases com critérios de aceite (26/12/2026).
+- **Escopo:** governança e operação da automação/coordenação; Fase 1 entrega serviço sombra somente leitura (nenhum POST); sem alteração de produto; fases seguintes em PRs próprios autorizados.
+- **Condições para revisão:** critério de aceite de cada fase não cumprido em campo; defeito que escape por autonomia nova; custo pago ou limite real observados; deliberação do mantenedor.

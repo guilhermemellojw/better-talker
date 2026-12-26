@@ -4,9 +4,13 @@ Coordenador único de despacho (D-015): o despachante despacha dentro
 do escopo autorizado de cada missão; o supervisor S só observa
 (SHADOW), sem proposta paralela obrigatória por missão.
 
-Script: `.opencode/scripts/coord_dispatcher.py`. Sem daemon: cada
-execução com `--dispatch-next` despacha **uma** missão. Sem a flag, é
-dry-run somente leitura (valida fila, WIP e modelo; nenhum POST).
+Script: `.opencode/scripts/coord_dispatcher.py`. Sem daemon de
+despacho: cada execução com `--dispatch-next` despacha **uma** missão.
+Sem a flag, é dry-run somente leitura (valida fila, WIP e modelo;
+nenhum POST). A Fase 1 da visão do aprovador (D-016) adiciona o
+**serviço sombra** (`coord_dispatcher_shadow.py`): dry-run contínuo via
+systemd de usuário, credencial cifrada e kill switch `PAUSED`, ainda
+sem nenhum POST — ver [SHADOW_SERVICE.md](SHADOW_SERVICE.md).
 
 ## Fila
 
