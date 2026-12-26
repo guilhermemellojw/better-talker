@@ -13,8 +13,8 @@
 | Quem | Faz | Não faz |
 |---|---|---|
 | **Mantenedor** (Guilherme) | Autoridade final: merge, release/tag, schema Room, política TRUST/factual, custo, dispositivo, distribuição, mudança de modo de coordenação | — |
-| **Coordenação** | Direção operacional: prioridades, atribuição de missões, consolidação de evidências, propostas | Não substitui o mantenedor; aprovação técnica ≠ autorização |
-| **S — supervisor** | Coordenador técnico em modo **SHADOW**: observa, verifica no GitHub/CI, propõe. Somente leitura, via interface determinística (`coord_checkpoint.py`) | Não despacha missão, não envia prompt a sessão, não cria sessão/subagente, não escreve em branch/worktree/PR alheio, não altera modelo de sessão |
+| **Coordenação** | Direção operacional: prioridades, atribuição de missões, consolidação de evidências, propostas. **Despacho é do despachante** (`coord_dispatcher.py`), coordenador único de despacho dentro do escopo autorizado de cada missão (D-015) | Não substitui o mantenedor; aprovação técnica ≠ autorização |
+| **S — supervisor** | Observador em modo **SHADOW**: observa, verifica no GitHub/CI, propõe **sob demanda**. Somente leitura, via interface determinística (`coord_checkpoint.py`) | Não despacha missão, não envia prompt a sessão, não cria sessão/subagente, não escreve em branch/worktree/PR alheio, não altera modelo de sessão; sem proposta paralela obrigatória por missão (D-015) |
 | **A — Mentor** | Conversa pedagógica, memória, contexto oratório, geração, aceite de cards | Não amplia corpus factual nem altera TRUST sozinho |
 | **B — UX/Referências** | Leitores, recuperação para UI, referências clicáveis, usabilidade, acessibilidade | Não promove fonte indisponível a verificada |
 | **C — TRUST** | Proveniência documental, identidade TNM, índice Room, gates factuais, falha segura | `RECORD_MATCH` não prova autenticidade; não habilita `VERIFIED_LOCAL` por presunção |
@@ -99,11 +99,14 @@ modelo novo.
   independente pode andar em paralelo. Agente não fica parado esperando
   QA/CI/merge: assume trabalho independente ou QA cruzado; dependência de
   merge se registra, não se integra prematuramente.
-- **QA por risco:** baixo (docs, puro/localizado) = revisão curta;
-  médio (UX/reader/Mentor) = fixtures adversariais + regressões;
-  alto/crítico (Room, transação, dados, TNM/TRUST, script de dispositivo)
-  = provas negativas que falham sem o mecanismo protegido, isolamento,
-  erro/cancelamento e validação independente. Experimental desconectado
+- **QA por risco (lista fechada de caminhos, D-015; tamanho de diff não
+  conta):** baixo (docs não-governança, testes fora de `.opencode/`) =
+  **um revisor, sem camadas**; alto (código de produto, schema, TRUST,
+  workflows, `.opencode/`, governança, caminho fora da lista ou missão
+  sem `paths` declarados) = autor≠revisor e gates completos, com provas
+  negativas que falham sem o mecanismo protegido, isolamento,
+  erro/cancelamento e validação independente. O despachante classifica
+  e registra `risk`/`qa_required` por missão. Experimental desconectado
   pode ser aprovado **como experimental**, sem certificar o não provado
   nem ativar em produção.
 - **Prioridade:** P0 segurança/integridade (perda de dados, consentimento,
@@ -112,7 +115,7 @@ modelo novo.
   (S-34/nota → Mentor → fontes reais/falha segura → proposta → aceite →
   seção correta → Treino/Palco → regressão). Não maximizar PRs abertos
   nem agentes ocupados; não inventar prazo.
-- **Despacho (quando autorizado; hoje S não despacha):** registro
+- **Despacho (despachante é o coordenador único, D-015; S não despacha):** registro
   persistente antes do envio, ID imutável nunca reutilizado, hash do
   payload, identidade conferida (sessionID × título × diretório ×
   instância), sessão não ocupada (`interrupt` só com autorização),
@@ -134,7 +137,7 @@ Em conflito, vale esta ordem (o item acima vence o de baixo):
 1. **Autorização/decisão expressa mais recente do mantenedor** (registrada).
 2. **Este kernel** — regras duras de retomada.
 3. **`docs/TEAM_COORDINATION.md`** — papéis, revisão cruzada, QA, WIP.
-4. **`docs/DECISIONS.md`** — decisões D-001…D-013 (append-only; entrada
+4. **`docs/DECISIONS.md`** — decisões D-001…D-015 (append-only; entrada
    mais nova que referencia a anterior a evolui/substitui).
 5. **`docs/COORDINATOR.md`** — carta do S: modos, despacho, checkpoint,
    ameaças, custo. Subordinada a TEAM_COORDINATION.

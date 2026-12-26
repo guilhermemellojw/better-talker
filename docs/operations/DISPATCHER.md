@@ -1,4 +1,8 @@
-# Despachante mínimo (P1.3/P1.4/P1.5) — fila local, gatilho manual
+# Despachante mínimo (P1.3/P1.4/P1.5/P1.6) — fila local, gatilho manual
+
+Coordenador único de despacho (D-015): o despachante despacha dentro
+do escopo autorizado de cada missão; o supervisor S só observa
+(SHADOW), sem proposta paralela obrigatória por missão.
 
 Script: `.opencode/scripts/coord_dispatcher.py`. Sem daemon: cada
 execução com `--dispatch-next` despacha **uma** missão. Sem a flag, é
@@ -34,6 +38,14 @@ Campos opcionais:
 - `permission_profile`: `read_only` (default: negar tudo, permitir
   `question` e leitura da worktree) ou `declared`, com `permissions`
   explícitas começando obrigatoriamente com `deny *`.
+- `paths`: caminhos que a missão pretende tocar. Alimenta o
+  classificador de risco da D-015 (lista fechada): baixo risco (docs
+  não-governança, testes fora de `.opencode/`) = `qa_required:
+  one_reviewer`; alto risco (produto, schema, TRUST, `.github/`,
+  `.opencode/`, governança, caminho fora da lista) =
+  `author_ne_reviewer_full`. Ausente = alto risco (falha fechado).
+  `risk`/`qa_required` ficam no registro da missão, na avaliação, no
+  `--list` e no dry-run.
 
 `agent` é o papel (`A`–`E`, `S`, `coordenador`); a sessão OpenCode usa o
 agente `build` com as permissões do perfil. WIP 1 por papel.
