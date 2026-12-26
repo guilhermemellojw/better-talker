@@ -440,8 +440,11 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
 - **Critério de aceite:** os do plano da visão do aprovador por fase;
   critério final: uma semana em que Guilherme só tocou em aprovações.
 - **Evidência:** prova em campo e medição registrada por fase.
-- **Estado/próxima ação:** `bloqueado` — observação da Fase 1; depois
-  decisão de Guilherme para ligar a Fase 2.
+- **Estado/próxima ação:** `bloqueado` — Fase 2 preparada desligada
+  (serviço autônomo com orçamento e kill switch em duas camadas,
+  `docs/operations/AUTO_SERVICE.md`), aguardando merge autorizado,
+  observação da Fase 1 sem divergência e decisão de Guilherme para
+  ligar; Fases 3–5 depois da prova em campo da 2.
 - **Decisão de Guilherme:** cada aumento de autonomia e os merges.
 
 ---

@@ -10,7 +10,13 @@ Sem a flag, é dry-run somente leitura (valida fila, WIP e modelo;
 nenhum POST). A Fase 1 da visão do aprovador (D-016) adiciona o
 **serviço sombra** (`coord_dispatcher_shadow.py`): dry-run contínuo via
 systemd de usuário, credencial cifrada e kill switch `PAUSED`, ainda
-sem nenhum POST — ver [SHADOW_SERVICE.md](SHADOW_SERVICE.md).
+sem nenhum POST — ver [SHADOW_SERVICE.md](SHADOW_SERVICE.md). A
+Fase 2 (fila que anda sozinha) está preparada e **desligada**:
+`coord_dispatcher_auto.py` só despacha com `auto.json`
+`"enabled": true` ao lado do estado, orçamento diário com teto de
+custo pago default 0 e kill switch `PAUSED`/parar o serviço — ver
+[AUTO_SERVICE.md](AUTO_SERVICE.md). Sem ativação do mantenedor,
+o gatilho continua manual.
 
 ## Fila
 
