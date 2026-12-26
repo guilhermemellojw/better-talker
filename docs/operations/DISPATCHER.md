@@ -1,4 +1,4 @@
-# Despachante mínimo (P1.3) — fila local, gatilho manual
+# Despachante mínimo (P1.3/P1.4) — fila local, gatilho manual
 
 Script: `.opencode/scripts/coord_dispatcher.py`. Sem daemon: cada
 execução com `--dispatch-next` despacha **uma** missão. Sem a flag, é
@@ -25,7 +25,8 @@ despachadas em ordem de nome de arquivo. Formato:
 Campos opcionais:
 
 - `model_ref`: modelo exato (ex.: `opencode/hy4-flash-free`). Ausente =
-  primeiro gratuito do pool vivo (Free First / 1M Preferred). Pago da
+  gratuito do pool vivo por rotação de menor uso no melhor tier de
+  contexto (Free First / 1M Preferred). Pago da
   franquia Go (ex.: `opencode-go/deepseek-v4.1-flash`) exige também
   `paid_criterion` (`pool_esgotado` | `avaliacao` | `qualidade`) e
   `paid_justification` — critério da D-014, registrado na avaliação.
@@ -65,3 +66,25 @@ python3 .opencode/scripts/coord_dispatcher.py \
 
 Merge, schema, TRUST e release continuam só com autorização explícita
 do mantenedor; o despachante não mergeia nada.
+
+## Troca em limite entre missões (P1.4)
+
+Erro de rate limit/quota (HTTP 429, ou 402/503 com texto de
+limite/quota/capacidade, ou erro estruturado de limite durante a
+execução) marca o modelo como limitado no estado, com evidência,
+horário e cooldown (default 1h, `--cooldown-seconds`). A missão
+seguinte seleciona outro gratuito do pool automaticamente; pool
+gratuito esgotado (vazio ou todo em cooldown) cai em pago da franquia
+Go com critério `pool_esgotado` e justificativa registrados (D-014),
+ou pausa avisando, sem enviar nada, se nenhum pago elegível existir.
+Falhas repetidas do gratuito no mesmo `task_type` na avaliação
+integrada escalam direto ao pago com critério `avaliacao` e as
+missões citadas. Cooldown expirado libera o modelo.
+
+Rejeição definitiva antes da aceitação do prompt deixa a missão em
+`BLOCKED_LIMIT`, elegível para novo despacho em outro modelo (tentativa
+registrada, sem reenvio cego). Limite durante a execução deixa a
+missão em `MODEL_LIMITED` e só afeta a seleção seguinte — retomada da
+mesma tarefa é a P1.5. Dry-run e despacho usam o mesmo caminho de
+seleção, com releitura limitada do catálogo quando o pool vem vazio
+(instância aquecendo após restart).
