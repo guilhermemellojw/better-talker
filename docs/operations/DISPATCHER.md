@@ -36,8 +36,10 @@ Campos opcionais:
   `paid_justification` — critério da D-014, registrado na avaliação.
   Modelo fora do pool e fora da franquia Go é bloqueado sem enviar.
 - `permission_profile`: `read_only` (default: negar tudo, permitir
-  `question` e leitura da worktree) ou `declared`, com `permissions`
-  explícitas começando obrigatoriamente com `deny *`.
+  `question`, `read`/`glob`/`grep` internos — o recurso de `read` é o
+  caminho relativo à worktree; caminho absoluto externo, fuga com
+  `..` e `.env` negados; escrita negada) ou `declared`, com
+  `permissions` explícitas começando obrigatoriamente com `deny *`.
 - `paths`: caminhos que a missão pretende tocar. Alimenta o
   classificador de risco da D-015 (lista fechada): baixo risco (docs
   não-governança, testes fora de `.opencode/`) = `qa_required:
@@ -61,7 +63,11 @@ categoria de custo, seleção/critério, custo e tokens observados,
 sucesso/falha/bloqueio/unknown, retrabalho a preencher na revisão).
 
 Missão já registrada no estado nunca é reenviada; `UNKNOWN` reconcilia
-com `--status MISSION_ID` (somente leitura). O kernel da worktree vai
+com `--status MISSION_ID` (somente leitura). Ctrl+C durante o polling
+registra `UNKNOWN` interrompido pelo operador, sem traceback e sem
+reenvio — a sessão pode seguir rodando no servidor; reconciliar com
+`--status` antes de qualquer decisão. A evidência final é relida de
+forma limitada até idle e tokens/custo assentarem. O kernel da worktree vai
 embutido no prompt, com hash registrado; o resultado esperado começa
 com a linha `RESULTADO <mission_id>`.
 

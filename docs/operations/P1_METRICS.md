@@ -1,9 +1,9 @@
 # Métricas do P1 — despachante, pool e avaliação integrada
 
-Fechamento do P1 (missão P1.7), preparado em 26/12/2026. Este arquivo
-registra o que já é **fato medido**, o que **falta medir** nas missões
-reais do Fedora e o roteiro para completar a medição. Nenhum número de
-missão não rodada entra aqui como resultado.
+Fechamento do P1 (missão P1.7), preparado e concluído em
+26/12/2026 com a medição real no Fedora de Guilherme. Este arquivo
+registra **fato medido**, incluindo as falhas da própria medição.
+Nenhum número de missão não rodada entra aqui como resultado.
 
 Baseline e fechamento do P0: `docs/operations/P0_METRICS.md`.
 
@@ -35,34 +35,90 @@ por missão confirma a retomada barata do kernel na prática (contra
 nota de modelo — a nota vem do agregador sobre os registros de
 avaliação, depois das missões de medição abaixo.
 
-## O que falta medir (explicitamente pendente)
+## Medição real P1.7 (26/12/2026, Fedora)
 
-- [ ] 2–3 missões reais de medição despachadas pelo despachante
-      (roteiro abaixo), com tipos de tarefa variados e pelo menos um
-      modelo diferente do pool forçado para comparação.
-- [ ] Nota por modelo/tipo de tarefa gerada pelo agregador
-      (`coord_evaluation_report.py`) sobre os registros reais e colada
-      neste arquivo.
-- [ ] Tempo da fila até primeira ação útil e saltos até autorização,
-      nas missões de medição (anotar no relato de cada uma).
-- [ ] Troca em limite **real** (entre missões e no meio da tarefa):
-      hoje provada só por testes/simulação. Se nenhum limite real
-      acontecer nas missões de medição, registrar como não observado —
-      não simular resultado.
-- [ ] Queda para pago da franquia com critério: idem, só conta se
-      acontecer de verdade, com custo registrado.
-- [ ] Conclusão explícita: o que acelerou, o que não acelerou, onde o
-      pago se justificou e o que fica para o P2 (consolidação
-      authorization/ledger) ou para a volta ao produto; decisão sobre
-      serviço contínuo só com esse número na mão.
+Três missões somente leitura despachadas pelo despachante, na ordem:
+
+| Missão | Modelo | Tokens entrada/saída/reasoning | Custo | Resultado honesto |
+|---|---|---|---|---|
+| `MISS-P17-MEDICAO-001` (docs) | `opencode-go/beam-contributor#low` | 5.905 / 151 / 128 | 0 | `COMPLETED` formal, mas **sem executar a leitura**: a ferramenta `read` retornou *Permission denied* para `docs/operations/DISPATCHER.md`. Sucesso formal ≠ sucesso de fato — conta como falha de permissão e retrabalho, não como sucesso limpo |
+| `MISS-P17-MEDICAO-002` (revisão de código) | seleção automática | não capturados | — | **Interrompida pelo operador** (Ctrl+C de Guilherme durante o polling do despachante, que estourou `KeyboardInterrupt` com traceback). Estado da missão/sessão ficou desconhecido; sem resultado observado e sem registro de avaliação |
+| `MISS-P17-MEDICAO-003` (docs, modelo forçado) | `opencode/hy4-flash-free` | **0 / 0 / 0 não capturados** | 0 observado | `COMPLETED` com resultado de leitura devolvido, mas a evidência final foi capturada antes de idle/tokens assentarem — tokens reais desconhecidos, não zero |
+
+Causas e correções (mesma data):
+
+1. **Permissão de leitura (001):** o recurso de `read` para arquivo
+   interno é o caminho **relativo** à location da sessão
+   (`docs/operations/DISPATCHER.md`); o perfil `read_only` só liberava
+   a raiz absoluta da worktree e `raiz/*`, que não casam com o recurso
+   relativo. Correção: liberar `read`/`glob`/`grep` internos (`*`),
+   com negações posteriores para caminho absoluto externo, fuga com
+   `..`, `.env` e `external_directory`; escrita continua negada.
+2. **Interrupção (002):** Ctrl+C no polling não tinha tratamento.
+   Correção: registra `UNKNOWN` interrompido pelo operador, avaliação
+   `unknown`, instrução de reconciliar com `--status`, sem traceback
+   e sem reenvio.
+3. **Tokens (003):** a mensagem de resultado apareceu antes de a
+   sessão gravar idle e tokens/custo. Correção: releitura final
+   limitada da sessão até idle e tokens assentarem, sem inventar
+   número se não assentarem.
+
+### Nota do agregador sobre os registros reais
+
+Saída de `coord_evaluation_report.py` no Fedora após as três
+missões (3 tentativas registradas; a 002 interrompida não gerou
+registro, e a 001 entra como sucesso formal apesar da falha de
+permissão — a nota descritiva não corrige a semântica do resultado,
+por isso a tabela acima é a leitura honesta):
+
+| Modelo | Tarefa | Missões | Tentativas | Sucesso | Falha | Blocked | Unknown | Taxa de sucesso | Retrabalho | Tokens médios/tentativa | Custo total | Limites | Pago c/ critério |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `opencode-go/beam-contributor#high` | docs | 1 | 1 | 1 | 0 | 0 | 0 | 100% | 0 | 6.221 | 0,0000 | 0 | 0 |
+| `opencode-go/beam-contributor#low` | docs | 1 | 1 | 1 | 0 | 0 | 0 | 100% | 0 | 6.184 | 0,0000 | 0 | 0 |
+| `opencode/hy4-flash-free` | docs | 1 | 1 | 1 | 0 | 0 | 0 | 100% | 0 | 0 | 0,0000 | 0 | 0 |
+
+Nenhum modelo com marcação de limite no estado. A linha do
+`hy4-flash-free` com tokens médios 0 é ausência de captura, não
+consumo zero.
+
+## Conclusão do P1
+
+**O que acelerou, medido:** retomada de agente de ~27–36 mil tokens
+para ~3,7 mil (kernel) — confirmado nas missões reais com entrada de
+~5,5–6,3 mil tokens por missão; CI sem duplicata (2× → 1× por SHA);
+pool vivo de 61 entradas gratuitas substituindo o modelo único que
+travou o piloto de novembro; despacho sem colar prompt entre sessões
+(fila → sessão certa, kernel entregue, avaliação gravada), provado em
+missões reais de custo 0. Coordenador único e QA por risco (D-015)
+removem o salto extra de coordenação.
+
+**O que a medição expôs:** a automação ainda falhava no básico de
+operação — permissão de leitura que negava o trabalho, Ctrl+C sem
+tratamento e evidência capturada cedo demais. As três correções
+acima fecham esses buracos com testes; a próxima missão real é a
+prova de campo delas. Também fica o aprendizado de que `COMPLETED`
+formal pode esconder falha de fato: a avaliação integrada precisa de
+revisão de retrabalho na leitura dos resultados, não só do estado.
+
+**Não observado, sem simular resultado:** limite real de modelo
+(entre missões e no meio da tarefa) e queda para pago da franquia
+com critério seguem provados só por testes/simulação. Nenhum custo
+pago foi incorrido nas missões reais até aqui; onde o pago se
+justifica continua decisão a tomar com dado futuro da avaliação
+integrada, pelo critério da D-014.
+
+**O que fica para depois:** P2 (consolidação authorization/ledger) só
+se a operação real pedir; serviço contínuo/daemon não se justifica
+com o volume atual — gatilho manual basta. Com o P1 fechado, o foco
+volta ao produto, usando o despachante nas missões reais e deixando a
+nota dos modelos acumular no uso.
 
 ## Roteiro das missões de medição (Fedora)
 
-Três missões somente leitura/baixo risco, tipos variados. A terceira
-força um modelo diferente do pool (`model_ref`) para comparar com as
-duas primeiras, que usam a seleção automática. Ajustar o `model_ref`
-da terceira para um gratuito vigente do snapshot do pool, diferente
-dos que as duas primeiras usarem.
+Registro do roteiro executado em 26/12/2026 (resultado na seção
+anterior). Três missões somente leitura/baixo risco, tipos variados;
+a terceira força um modelo diferente do pool (`model_ref`) para
+comparar com as duas primeiras, que usam a seleção automática.
 
 ```bash
 cd ~/Documentos/better-talker/repo
@@ -126,5 +182,4 @@ python3 .opencode/scripts/coord_evaluation_report.py
 Trocar `42623` pela porta que o `ss` mostrar. Se alguma missão
 bloquear ou der `UNKNOWN`, não repetir o despacho: reconciliar com
 `--status <mission_id>` e registrar o ocorrido — bloqueio também é
-dado da medição. Ao fim, colar a saída do agregador neste arquivo,
-preencher os itens pendentes acima e escrever a conclusão.
+dado da medição.
