@@ -1,0 +1,31 @@
+# Serviço sombra do despachante (Fase 1 da visão do aprovador, D-016).
+# Dry-run contínuo: nenhum POST, nunca. Instalação e validação em
+# docs/operations/SHADOW_SERVICE.md. Ajuste o caminho do repositório
+# se ele não estiver em ~/Documentos/better-talker/repo.
+[Unit]
+Description=Better Talker — despachante em modo sombra (dry-run, sem POST)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documentos/better-talker/repo
+ExecStart=/usr/bin/python3 %h/Documentos/better-talker/repo/.opencode/scripts/coord_dispatcher_shadow.py --interval-seconds 30
+# Senha da instância cifrada em repouso; entregue só a este processo
+# em $CREDENTIALS_DIRECTORY/opencode-password. Criar com:
+#   systemd-creds encrypt --user --name=opencode-password - \
+#     ~/.config/systemd/user/opencode-password.cred
+LoadCredentialEncrypted=opencode-password:%h/.config/systemd/user/opencode-password.cred
+Restart=on-failure
+RestartSec=10
+# Endurecimento: o serviço só lê fila/estado/endpoint e fala com
+# 127.0.0.1; sem escrita fora do estado do despachante.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/better-talker
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=default.target

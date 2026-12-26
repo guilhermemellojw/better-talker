@@ -186,10 +186,14 @@ justifica continua decisão a tomar com dado futuro da avaliação
 integrada, pelo critério da D-014.
 
 **O que fica para depois:** P2 (consolidação authorization/ledger) só
-se a operação real pedir; serviço contínuo/daemon não se justifica
-com o volume atual — gatilho manual basta. Com o P1 fechado, o foco
-volta ao produto, usando o despachante nas missões reais e deixando a
-nota dos modelos acumular no uso.
+se a operação real pedir. ~~Serviço contínuo/daemon não se justifica
+com o volume atual — gatilho manual basta.~~ **Superado pela D-016
+(26/12/2026):** o critério para operação contínua passa a ser o papel
+do mantenedor (visão do aprovador — ele só autoriza merges e decisões
+importantes), não o volume; a Fase 1 é o serviço sombra em dry-run
+contínuo ([SHADOW_SERVICE.md](SHADOW_SERVICE.md)). Com o P1 fechado, o
+foco volta ao produto, usando o despachante nas missões reais e
+deixando a nota dos modelos acumular no uso.
 
 ## Roteiro das missões de medição (Fedora)
 
