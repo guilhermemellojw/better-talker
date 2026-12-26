@@ -1,4 +1,4 @@
-# Despachante mínimo (P1.3/P1.4/P1.5/P1.6) — fila local, gatilho manual
+# Despachante mínimo (P1.3–P1.6 + falhas de campo) — fila local, gatilho manual
 
 Coordenador único de despacho (D-015): o despachante despacha dentro
 do escopo autorizado de cada missão; o supervisor S só observa
@@ -130,3 +130,33 @@ escrita em andamento ou sem estado observado em perfil com escrita).
 - Teto de tentativas por missão: `--max-attempts` (default 3, máximo
   seguro 5). Atingido o teto, pausa avisando com checkpoint
   preservado; pool esgotado sem pago elegível também pausa sem enviar.
+
+## Falhas de campo de 26/12/2026 — correções
+
+Três falhas observadas na operação real do Fedora, corrigidas:
+
+1. **Modelo que devolve vazio** (`iceman-contributor-free`: prompt
+   aceito, sessão `idle` 25 ms após `busy`, zero tokens, nenhum
+   resultado — a missão só fechou com Ctrl+C). O polling agora lê a
+   evidência da sessão a cada volta; `idle` após `busy` com zero
+   tokens, passada a graça `--empty-grace-seconds` (default 15s),
+   declara resposta vazia: o modelo entra em quarentena/cooldown como
+   limitado, grava checkpoint, reconcilia por leitura e retoma em
+   outro modelo do pool (mesmo caminho da troca no meio da tarefa).
+   Sessão sem `idle` ou com qualquer token nunca é declarada vazia.
+2. **UNKNOWN segurando o WIP** (missões interrompidas consumiram os
+   agentes B e C). `--close-unknown MISSION_ID [--close-reason "..."]`
+   encerra oficialmente após reconciliação somente leitura: se o
+   resultado aparecer, fecha `COMPLETED`; senão fecha
+   `CLOSED_UNKNOWN` com evidência e motivo registrados no estado e na
+   avaliação (anotada, sem duplicar contagem), liberando o WIP do
+   agente. Nenhum POST, nenhum reenvio; missão encerrada nunca volta a
+   ser despachável. Também aceita `RESULT_NOT_OBSERVED`/`RUNNING`/
+   `DISPATCHING` reconciliados; estado terminal é recusado.
+3. **Timeout de polling** (`--timeout-seconds`, default 1800s por
+   tentativa): ao estourar sem resultado, a missão fecha `UNKNOWN`
+   honesto — não falha presumida — com a evidência de progresso
+   registrada (`polling` no estado: voltas, tokens, último progresso),
+   distinguindo sessão trabalhando (progresso observado) de sessão
+   travada/vazia sem progresso. O motivo indica `--status` para
+   reconciliar e `--close-unknown` para encerrar se confirmado.

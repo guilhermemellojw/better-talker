@@ -81,6 +81,25 @@ Nenhum modelo com marcação de limite no estado. A linha do
 `hy4-flash-free` com tokens médios 0 é ausência de captura, não
 consumo zero.
 
+## Falhas de campo na operação de produto (26/12/2026, Fedora)
+
+Depois do fechamento do P1, o primeiro ciclo de produto pelo
+despachante (retomada do PR #114: diagnóstico, implementação com
+escrita declarada, revisão autor≠revisor, PR #136) expôs três falhas
+reais novas — nenhuma simulada:
+
+| Falha | Evidência | Correção |
+|---|---|---|
+| Modelo devolve vazio | `opencode-go/iceman-contributor-free`: prompt aceito, sessão `idle` 25 ms após `busy`, zero tokens, nenhum resultado; a missão só fechou com Ctrl+C do operador | Detecção no polling (`idle` + zero tokens após graça `--empty-grace-seconds`), quarentena/cooldown do modelo e retomada reconciliada em outro modelo |
+| UNKNOWN segura o WIP | `MISS-P17-MEDICAO-002` em RUNNING interrompido bloqueou o agente B; `MISS-PRODUTO-114-IMPLEMENTACAO-001` em UNKNOWN bloqueou o agente C | `--close-unknown`: encerramento oficial após reconciliação somente leitura, liberando o WIP, sem reenvio |
+| Timeout sem saída honesta | Missão travada e trabalhando indistinguíveis sem `--status` manual; resultado não observado segurava o WIP sem encerramento | `--timeout-seconds` (default 1800s) fechando em UNKNOWN com evidência de progresso registrada |
+
+Dados reais do ciclo, para a nota dos modelos: diagnóstico do #114
+custou 69.364 tokens de entrada (exploração excessiva além dos
+arquivos declarados); implementação e revisão com
+`beam-contributor#medium` custaram 27.939 e 25.484 de entrada,
+custo 0. Limite real e queda para pago seguem não observados.
+
 ## Conclusão do P1
 
 **O que acelerou, medido:** retomada de agente de ~27–36 mil tokens
