@@ -94,11 +94,66 @@ reais novas — nenhuma simulada:
 | UNKNOWN segura o WIP | `MISS-P17-MEDICAO-002` em RUNNING interrompido bloqueou o agente B; `MISS-PRODUTO-114-IMPLEMENTACAO-001` em UNKNOWN bloqueou o agente C | `--close-unknown`: encerramento oficial após reconciliação somente leitura, liberando o WIP, sem reenvio |
 | Timeout sem saída honesta | Missão travada e trabalhando indistinguíveis sem `--status` manual; resultado não observado segurava o WIP sem encerramento | `--timeout-seconds` (default 1800s) fechando em UNKNOWN com evidência de progresso registrada |
 
-Dados reais do ciclo, para a nota dos modelos: diagnóstico do #114
-custou 69.364 tokens de entrada (exploração excessiva além dos
-arquivos declarados); implementação e revisão com
-`beam-contributor#medium` custaram 27.939 e 25.484 de entrada,
-custo 0. Limite real e queda para pago seguem não observados.
+As três correções foram mergeadas no PR #137 (`a4e32cd`) e
+provadas em campo no mesmo dia: `--close-unknown` encerrou
+`MISS-P17-MEDICAO-002` e `MISS-PRODUTO-114-IMPLEMENTACAO-001` com
+reconciliação somente leitura (zero POST), liberando os agentes B e
+C. Detecção de vazio e timeout de polling têm testes; um novo caso
+real de cada um ainda não ocorreu depois do merge.
+
+## Três ciclos de produto pelo despachante (26/12/2026, Fedora)
+
+Repetição do ciclo diagnóstico → implementação com escrita declarada
+→ revisão autor≠revisor → PR → CI → merge autorizado, em três
+retomadas de PRs estacionados. Tokens são de **entrada** por missão,
+custo 0 em todas:
+
+| Ciclo | Diagnóstico | Implementação | Revisão | Correção | CI `build-apk` | Merge |
+|---|---:|---:|---:|---:|---|---|
+| #114 → PR #136 (comandos globais de voz) | 69.364 (`beam-contributor#xhigh`, exploração excessiva além dos arquivos declarados) | 27.939 | 25.484 | — | ~21 min, verde | `de22d27` |
+| #107 → PR #138 (rótulos em landscape) | 8.197 | 14.069 | 13.415 | — | ~19 min, verde | `8282b8e` |
+| #97 → PR #139 (Biblioteca → conversa) | 11.441 | 14.468 | 21.576 | 13.219 | ~28 min, verde | `a152f41` |
+
+Leituras honestas desses números:
+
+- **Escopo fechado barateia o diagnóstico.** Depois dos 69.364 do
+  #114, os diagnósticos seguintes limitaram paths e leitura por
+  faixa de arquivo grande e caíram para 8.197 e 11.441 tokens de
+  entrada — mesma tarefa, fração do custo.
+- **A revisão pegou defeito real.** No ciclo #97, a revisão
+  independente encontrou a ausência do import do ícone Chat
+  (divergência de contagem +33/−1 contra +34/−1 esperado), que
+  impediria a compilação; a correção pontual fechou o delta exato
+  antes do PR. Autor≠revisor não é cerimônia: pagou-se aqui.
+- **Tempo fila→ação útil não foi medido** de forma sistemática
+  (horários de enfileiramento não registrados); os tempos de CI
+  acima são os únicos tempos de parede registrados por ciclo. Não
+  derivar média de ciclo a partir deles.
+
+### Nota por modelo/tipo de tarefa (registros reais até aqui)
+
+- `opencode-go/beam-contributor#medium`: modelo das missões de
+  produto com escopo fechado; entrada na faixa de **8–22 mil
+  tokens** por missão (diagnóstico, implementação, revisão e
+  correção dos ciclos #107 e #97, mais implementação/revisão do
+  #114 um pouco acima, 25–28 mil). Nenhuma falha de resultado
+  atribuível ao modelo nesses registros; o defeito do #97 foi de
+  aplicação do delta e foi capturado pela revisão.
+- `opencode-go/beam-contributor#xhigh`: um diagnóstico, 69.364 de
+  entrada por exploração excessiva — variante maior não rendeu
+  proporcionalmente; escopo fechado com `#medium` saiu mais barato.
+- `opencode-go/iceman-contributor-free`: **devolveu vazio uma vez**
+  (zero tokens, idle imediato, sem resultado) em missão de
+  implementação; é o caso que motivou a quarentena do PR #137.
+- `opencode/hy4-flash-free` e variantes `#low`/`#high` do
+  beam-contributor: registros só das missões de medição/docs acima,
+  pontos insuficientes para nota comparativa.
+
+**Não observado em campo, sem simular:** limite real de modelo
+(entre missões e no meio da tarefa) e queda para pago da franquia
+com critério (D-014) seguem provados só por testes/simulação.
+Nenhum custo pago foi incorrido; todos os ciclos rodaram em modelos
+gratuitos do pool.
 
 ## Conclusão do P1
 
@@ -113,11 +168,15 @@ removem o salto extra de coordenação.
 
 **O que a medição expôs:** a automação ainda falhava no básico de
 operação — permissão de leitura que negava o trabalho, Ctrl+C sem
-tratamento e evidência capturada cedo demais. As três correções
-acima fecham esses buracos com testes; a próxima missão real é a
-prova de campo delas. Também fica o aprendizado de que `COMPLETED`
-formal pode esconder falha de fato: a avaliação integrada precisa de
-revisão de retrabalho na leitura dos resultados, não só do estado.
+tratamento e evidência capturada cedo demais; depois, na operação
+de produto, modelo que devolve vazio, UNKNOWN segurando o WIP e
+polling sem timeout. As correções fecharam esses buracos com testes
+e prova de campo parcial (`--close-unknown` usado de verdade;
+detecção de vazio e timeout aguardando novo caso real). Também fica
+o aprendizado de que `COMPLETED` formal pode esconder falha de fato:
+a avaliação integrada precisa de revisão de retrabalho na leitura
+dos resultados, não só do estado — e a revisão autor≠revisor
+provou valor pegando defeito real no ciclo #97.
 
 **Não observado, sem simular resultado:** limite real de modelo
 (entre missões e no meio da tarefa) e queda para pago da franquia
