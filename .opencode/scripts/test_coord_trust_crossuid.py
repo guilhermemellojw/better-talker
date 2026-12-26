@@ -63,7 +63,7 @@ class CrossUidHarnessTest(unittest.TestCase):
         raw = path.read_text(encoding="utf-8")
         document = yaml.safe_load(raw)
         triggers = document.get("on") or document.get(True)
-        self.assertEqual({"push", "pull_request", "workflow_dispatch"}, set(triggers))
+        self.assertEqual({"pull_request", "workflow_dispatch"}, set(triggers))
         dispatch = triggers["workflow_dispatch"]["inputs"]
         self.assertEqual(True, dispatch["crossuid_full"]["required"])
         self.assertEqual(False, dispatch["crossuid_full"]["default"])
