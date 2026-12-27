@@ -1,0 +1,34 @@
+# Publicador de PR da Fase 4 (D-016). PREPARADO DESLIGADO: não vem
+# instalado nem habilitado, e sem pr.json com "enabled": true ao lado
+# do estado o serviço registra "disabled" sem ler token nem rede.
+# Token fine-grained SEM permissão de merge, cifrado como o do
+# OpenCode; roteiro completo em docs/operations/PHASE4_PR_PUBLISHER.md.
+# Ajuste o caminho do repositório se não for ~/Documentos/better-talker/repo.
+[Unit]
+Description=Better Talker — publicador de PR (Fase 4, commit/push/PR, nunca merge)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documentos/better-talker/repo
+ExecStart=/usr/bin/python3 %h/Documentos/better-talker/repo/.opencode/scripts/coord_pr_publisher.py --interval-seconds 60
+# Token cifrado entregue só a este processo em
+# $CREDENTIALS_DIRECTORY/github-token. Nunca em log/argv/URL/chat.
+LoadCredentialEncrypted=github-token:%h/.config/systemd/user/github-token.cred
+Restart=on-failure
+RestartSec=10
+# Kill switch: PAUSED ao lado do estado bloqueia commit/push/PR novos;
+# systemctl --user stop para na hora. Merge nunca é deste serviço.
+TimeoutStopSec=15
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# Escrita só no estado e na worktree (commit dos paths declarados).
+ReadWritePaths=%h/.local/state/better-talker %h/Documentos/better-talker/repo
+# Rede: GitHub (push/API). Sem IPAddressDeny aqui — diferente da
+# Fase 2, este serviço precisa sair; o token é o portão.
+
+[Install]
+WantedBy=default.target
