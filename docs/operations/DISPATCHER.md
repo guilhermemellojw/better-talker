@@ -16,7 +16,12 @@ Fase 2 (fila que anda sozinha) está preparada e **desligada**:
 `"enabled": true` ao lado do estado, orçamento diário com teto de
 custo pago default 0 e kill switch `PAUSED`/parar o serviço — ver
 [AUTO_SERVICE.md](AUTO_SERVICE.md). Sem ativação do mantenedor,
-o gatilho continua manual.
+o gatilho continua manual. A Fase 3 (coordenador gerando a próxima
+missão) está preparada em modo proposta aprovada: ao concluir, o
+despachante grava `results/<mission_id>.md` e
+`coord_coordinator.py` propõe a próxima missão da receita
+diagnóstico→implementação→revisão→correção sem enfileirar sozinho
+— ver [PHASE3_COORDINATOR.md](PHASE3_COORDINATOR.md).
 
 ## Fila
 
@@ -50,6 +55,9 @@ Campos opcionais:
   caminho relativo à worktree; caminho absoluto externo, fuga com
   `..` e `.env` negados; escrita negada) ou `declared`, com
   `permissions` explícitas começando obrigatoriamente com `deny *`.
+- `coordinator`: metadados simples da Fase 3 (`cycle_id`, `item_id`,
+  `stage`, `step`, `author_agent`), preservados no registro para o
+  coordenador gerar a próxima missão e aplicar o teto por ciclo.
 - `paths`: caminhos que a missão pretende tocar. Alimenta o
   classificador de risco da D-015 (lista fechada): baixo risco (docs
   não-governança, testes fora de `.opencode/`) = `qa_required:

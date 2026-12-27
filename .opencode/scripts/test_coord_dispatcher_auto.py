@@ -106,6 +106,38 @@ class AutoTest(unittest.TestCase):
         state["evaluations"].append(evaluation)
         disp._write_state(self.state, state)
 
+    def test_coordinator_proposal_generated_not_enqueued(self):
+        # Fase 3 em modo proposta: concluiu, propõe/escala, não
+        # enfileira a próxima missão sozinha.
+        backlog = os.path.join(self.worktree, "docs", "operations",
+                               "BACKLOG.md")
+        with open(backlog, "w", encoding="utf-8") as fh:
+            fh.write("### BL-098 — Leitura (PR #98)\n\n"
+                     "- **Paths prováveis:** "
+                     "`docs/operations/DISPATCHER.md`.\n"
+                     "- **Critério de aceite:** leitura sem provider.\n"
+                     "- **Estado/próxima ação:** `pronto`.\n"
+                     "- **Decisão de Guilherme:** só o merge.\n")
+        with open(os.path.join(
+                self.worktree, "docs", "operations",
+                "DISPATCHER.md"), "w") as fh:
+            fh.write("# dispatcher\n")
+        self.enqueue(
+            mission_id="MISS-BL098-DIAGNOSTICO-001",
+            coordinator={"cycle_id": "BL-098-ciclo-1",
+                         "item_id": "BL-098", "stage": "diagnostico",
+                         "step": 1})
+        self.write_config(coordinator_proposals=True)
+        record = self.cycle()
+        self.assertTrue(record["dispatched"])
+        self.assertEqual(record["state"], "COMPLETED")
+        self.assertTrue(os.path.isfile(record["result_file"]))
+        self.assertIsNotNone(record["coordinator"])
+        self.assertIn(record["coordinator"]["action"],
+                      ("propose", "escalate"))
+        # Só o arquivo da missão original continua na fila.
+        self.assertEqual(os.listdir(self.queue), ["101.json"])
+
     # -- desligado por padrão ------------------------------------------
 
     def test_without_config_is_disabled_and_never_dispatches(self):

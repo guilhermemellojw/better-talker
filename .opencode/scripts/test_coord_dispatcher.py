@@ -212,6 +212,15 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(evaluation["cost"], 0)
         self.assertEqual(evaluation["tokens"], {"input": 10, "output": 5})
         self.assertEqual(evaluation["rework_count"], 0)
+        # Fase 3, peça 1: resultado gravado em arquivo próprio.
+        result_file = result["result_file"]
+        self.assertTrue(result_file.endswith(
+            os.path.join("results", "MISS-TESTE-001.md")))
+        with open(result_file, encoding="utf-8") as fh:
+            self.assertIn("RESULTADO MISS-TESTE-001", fh.read())
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["result_file"], result_file)
+        self.assertTrue(record["result_sha256"])
 
     def test_dry_run_posts_nothing(self):
         self.enqueue()

@@ -1,0 +1,782 @@
+#!/usr/bin/env python3
+"""Coordenador da Fase 3 (visão do aprovador, D-016): próxima missão
+a partir do resultado anterior, sem copia e cola.
+
+Receita fechada por item do backlog:
+``diagnóstico -> implementação -> revisão -> correção -> revisão``.
+O coordenador lê o arquivo de resultado gravado pelo despachante
+(``results/<mission_id>.md``; fallback: texto no estado) e o item em
+``docs/operations/BACKLOG.md``, e **propõe** a próxima missão com
+escopo fechado (``paths`` declarados, leitura por faixa, sem
+exploração), autor diferente do revisor, teto de missões/tokens por
+ciclo e escalação explícita quando algo é ambíguo.
+
+Modo inicial: **proposta aprovada**. Gerar proposta não enfileira
+nada; enfileirar exige ``--approve-proposal`` (ato do mantenedor) ou
+configuração ``coordinator.json`` com ``"auto_enqueue": true`` —
+ausente/desligada por padrão, aumento de autonomia é decisão de
+Guilherme (D-016). Mesmo aprovado, o enfileiramento respeita o kill
+switch (``PAUSED``) e o orçamento diário da Fase 2 (``auto.json``):
+pausado, desligado ou orçamento estourado bloqueia sem enfileirar.
+
+Limites que não mudam: merge/schema/TRUST/release/decisão de produto
+continuam só com autorização expressa — revisão aprovada escala como
+``pronto_para_pr`` em vez de abrir PR/mergear; UNKNOWN nunca é
+reenviado nem fechado automaticamente — escala para reconciliação
+somente leitura; item bloqueado/aguardando-decisão não vira missão.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import sys
+import unicodedata
+from typing import Any, Optional, Sequence
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import coord_dispatcher as disp  # noqa: E402
+
+CONFIG_NAME = "coordinator.json"
+DEFAULT_MAX_MISSIONS_PER_CYCLE = 6
+DEFAULT_MAX_TOKENS_PER_CYCLE = 500_000
+AGENTS = ("A", "B", "C", "D", "E")
+STAGES = ("diagnostico", "implementacao", "revisao", "correcao")
+NEXT_STAGE = {
+    "diagnostico": "implementacao",
+    "implementacao": "revisao",
+    "correcao": "revisao",
+}
+# Palavras que tiram a decisão do coordenador: só Guilherme decide.
+ESCALATION_KEYWORDS = (
+    "schema", "trust", "release", "merge", "decisao de produto",
+    "decisão de produto", "politica trust", "política trust",
+)
+
+
+def _norm(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(c for c in decomposed
+                   if not unicodedata.combining(c)).lower()
+
+
+# ------------------------------------------------------------- backlog
+
+_ITEM_RE = re.compile(r"^###\s+([A-Z]+-\d+|AUTO-[\d…]+)\s+—\s+(.+)$", re.M)
+_FIELD_RE = re.compile(r"^- \*\*(.+?):\*\*\s*(.*)$", re.M)
+
+
+def parse_backlog(text: str) -> list[dict[str, Any]]:
+    """Itens do backlog com campos fechados, na ordem do arquivo."""
+    items = []
+    matches = list(_ITEM_RE.finditer(text))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) \
+            else len(text)
+        body = text[match.end():end]
+        fields: dict[str, str] = {}
+        field_matches = list(_FIELD_RE.finditer(body))
+        for f_index, f_match in enumerate(field_matches):
+            f_end = field_matches[f_index + 1].start() \
+                if f_index + 1 < len(field_matches) else len(body)
+            value = body[f_match.start():f_end]
+            value = value.split(":**", 1)[1] if ":**" in value else ""
+            fields[_norm(f_match.group(1)).strip()] = " ".join(
+                value.split())
+        estado = fields.get("estado/proxima acao", "")
+        state_word = ""
+        found = re.search(r"`(pronto|bloqueado|aguardando-decisão|"
+                          r"em-ciclo)`", estado)
+        if found:
+            state_word = found.group(1)
+        items.append({
+            "id": match.group(1),
+            "title": match.group(2).strip(),
+            "fields": fields,
+            "state": state_word,
+            "paths_hint": re.findall(r"`([^`]+)`",
+                                     fields.get("paths provaveis", "")),
+            "acceptance": fields.get("criterio de aceite", ""),
+            "dependencies": fields.get("dependencias", ""),
+            "decision": fields.get("decisao de guilherme", ""),
+            "type_priority": fields.get("tipo/prioridade", ""),
+        })
+    return items
+
+
+def load_backlog(path: str) -> list[dict[str, Any]]:
+    with open(path, encoding="utf-8") as handle:
+        return parse_backlog(handle.read())
+
+
+def find_item(items: list[dict[str, Any]],
+              item_id: str) -> Optional[dict[str, Any]]:
+    return next((i for i in items if i["id"] == item_id), None)
+
+
+def next_ready_item(items: list[dict[str, Any]]
+                    ) -> Optional[dict[str, Any]]:
+    """Primeiro ``pronto`` da ordem do arquivo (régua já aplicada)."""
+    return next((i for i in items if i["state"] == "pronto"), None)
+
+
+# -------------------------------------------------------------- config
+
+def config_path(state_path: str,
+                config_file: Optional[str] = None) -> str:
+    if config_file:
+        return config_file
+    return os.path.join(
+        os.path.dirname(os.path.abspath(state_path)), CONFIG_NAME)
+
+
+def load_config(state_path: str,
+                config_file: Optional[str] = None) -> dict[str, Any]:
+    """Configuração do coordenador; ausente = só proposta aprovada."""
+    path = config_path(state_path, config_file)
+    config: dict[str, Any] = {
+        "auto_enqueue": False,
+        "max_missions_per_cycle": DEFAULT_MAX_MISSIONS_PER_CYCLE,
+        "max_tokens_per_cycle": DEFAULT_MAX_TOKENS_PER_CYCLE,
+        "config_present": False,
+    }
+    if not os.path.exists(path):
+        return config
+    try:
+        with open(path, encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise disp.DispatchError(
+            f"configuração do coordenador ilegível ({path}): {exc}; "
+            "nada proposto/enfileirado")
+    if not isinstance(raw, dict):
+        raise disp.DispatchError(
+            f"configuração do coordenador inválida ({path})")
+    config["config_present"] = True
+    auto = raw.get("auto_enqueue", False)
+    if not isinstance(auto, bool):
+        raise disp.DispatchError(
+            "coordinator.json: 'auto_enqueue' deve ser true/false")
+    config["auto_enqueue"] = auto
+    for field in ("max_missions_per_cycle", "max_tokens_per_cycle"):
+        value = raw.get(field, config[field])
+        if isinstance(value, bool) or not isinstance(value, int) \
+                or value <= 0:
+            raise disp.DispatchError(
+                f"coordinator.json: '{field}' deve ser inteiro > 0")
+        config[field] = value
+    return config
+
+
+# ------------------------------------------------------------ resultado
+
+def read_result_text(state_path: str, record: dict[str, Any],
+                     results_dir: Optional[str] = None
+                     ) -> tuple[Optional[str], Optional[str]]:
+    """Texto do resultado: arquivo primeiro, estado como fallback."""
+    candidates = []
+    if record.get("result_file"):
+        candidates.append(record["result_file"])
+    try:
+        candidates.append(disp.result_file_path(
+            state_path, record["mission_id"], results_dir))
+    except disp.DispatchError:
+        pass
+    for path in candidates:
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as handle:
+                content = handle.read()
+            marker = f"RESULTADO {record['mission_id']}"
+            index = content.find(marker)
+            return (content[index:].strip() if index >= 0
+                    else content.strip()), path
+    result = record.get("result") or {}
+    text = result.get("text")
+    if isinstance(text, str) and text.strip():
+        return text.strip(), None
+    return None, None
+
+
+def stage_of(record: dict[str, Any]) -> Optional[str]:
+    coordinator = record.get("coordinator") or {}
+    if coordinator.get("stage") in STAGES:
+        return coordinator["stage"]
+    blob = _norm(" ".join(str(record.get(k) or "") for k in
+                          ("task_type", "mission_id")))
+    for stage in STAGES:
+        if stage in blob:
+            return stage
+    return None
+
+
+def verdict_of(text: str) -> Optional[str]:
+    """Veredito explícito da revisão; ambíguo devolve None."""
+    found = re.search(
+        r"veredito[:\s]*\*?\*?(APROVADO COM RESSALVAS|APROVADO|"
+        r"REPROVADO)\b", text or "", re.IGNORECASE)
+    if not found:
+        return None
+    return _norm(found.group(1)).replace(" ", "_")
+
+
+def diagnosis_confirmed(text: str) -> Optional[bool]:
+    blob = _norm(text or "")
+    if re.search(r"defeito (nao confirmado|inexistente|nao existe|"
+                 r"nao reproduz)", blob):
+        return False
+    if re.search(r"defeito confirmado|confirmado[.:]|exposicao "
+                 r"confirmada", blob):
+        return True
+    return None
+
+
+def cycle_usage(state: dict[str, Any], cycle_id: str) -> dict[str, Any]:
+    missions = [r for r in state.get("missions", {}).values()
+                if (r.get("coordinator") or {}).get("cycle_id")
+                == cycle_id]
+    tokens = 0.0
+    for evaluation in state.get("evaluations", []):
+        record = state.get("missions", {}).get(
+            evaluation.get("mission_id")) or {}
+        if (record.get("coordinator") or {}).get("cycle_id") != cycle_id:
+            continue
+        counted = evaluation.get("tokens") or {}
+        if isinstance(counted, dict):
+            for field in ("input", "output", "reasoning"):
+                value = counted.get(field)
+                if isinstance(value, (int, float)):
+                    tokens += value
+    return {"missions": len(missions), "tokens": tokens}
+
+
+def _other_agent(exclude: Sequence[str]) -> str:
+    for agent in AGENTS:
+        if agent not in exclude:
+            return agent
+    raise disp.DispatchError("sem agente disponível fora da exclusão")
+
+
+def _declared_permissions(worktree: str,
+                          paths: Sequence[str]) -> list[dict[str, str]]:
+    """Escrita só nos paths declarados; deny total primeiro."""
+    policy = [
+        {"action": "*", "resource": "*", "effect": "deny"},
+        {"action": "question", "resource": "*", "effect": "allow"},
+    ]
+    for path in paths:
+        for action in ("read", "grep", "edit"):
+            policy.append({"action": action, "resource": path,
+                           "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": os.path.join(worktree, path),
+                           "effect": "allow"})
+    policy += [
+        {"action": "read", "resource": "*.env", "effect": "deny"},
+        {"action": "read", "resource": "*.env.*", "effect": "deny"},
+        {"action": "external_directory", "resource": "*",
+         "effect": "deny"},
+    ]
+    return policy
+
+
+def _escalation(reason: str, *, item: Optional[dict] = None,
+                source: Optional[dict] = None) -> dict[str, Any]:
+    return {"mode": "coordinator", "action": "escalate",
+            "reason": reason,
+            "item_id": (item or {}).get("id"),
+            "source_mission_id": (source or {}).get("mission_id"),
+            "mission": None, "posts": 0, "enqueued": False}
+
+
+def _mission_id(item_id: str, stage: str, state: dict[str, Any],
+                queue_dir: Optional[str]) -> str:
+    base = f"MISS-{item_id.replace('-', '')}-{stage.upper()}"
+    taken = set(state.get("missions", {}))
+    if queue_dir and os.path.isdir(queue_dir):
+        try:
+            taken.update(m.get("mission_id")
+                         for m in disp.load_queue(queue_dir))
+        except disp.DispatchError:
+            pass
+    number = 1
+    while f"{base}-{number:03d}" in taken:
+        number += 1
+    return f"{base}-{number:03d}"
+
+
+def build_mission(*, item: dict[str, Any], stage: str, agent: str,
+                  worktree: str, paths: list[str],
+                  source: Optional[dict[str, Any]],
+                  result_text: Optional[str], cycle_id: str, step: int,
+                  state: dict[str, Any],
+                  queue_dir: Optional[str]) -> dict[str, Any]:
+    mission_id = _mission_id(item["id"], stage, state, queue_dir)
+    excerpt = (result_text or "").strip()
+    if len(excerpt) > 6000:
+        excerpt = excerpt[:6000] + "\n[resultado truncado na proposta; " \
+            "texto integral no arquivo de resultado]"
+    paths_text = ", ".join(paths)
+    common = (
+        f"Item {item['id']} do docs/operations/BACKLOG.md: "
+        f"{item['title']}. Critério de aceite do item: "
+        f"{item['acceptance'] or 'o do backlog'}. Escopo fechado: "
+        f"somente {paths_text}, leitura por faixa ao redor das "
+        "ocorrências relevantes; não explore o repositório, não leia "
+        "nem toque nenhum outro arquivo, sem commit, sem push, sem "
+        "PR, sem merge, sem schema/TRUST/release. ")
+    if stage == "diagnostico":
+        instructions = common + (
+            "Diagnóstico somente leitura: confirme ou negue o defeito "
+            "na main atual com arquivo e linhas, onde ele nasce, o "
+            "delta mínimo sugerido sem aplicar e sobreposição com "
+            "itens da mesma família se visível nos paths. Comece a "
+            "resposta com 'Defeito confirmado' ou 'Defeito não "
+            "confirmado'.")
+        scope = f"somente leitura; diagnóstico do {item['id']}"
+        profile, permissions = "read_only", None
+    elif stage == "implementacao":
+        instructions = common + (
+            "Implementação a partir do diagnóstico anterior (abaixo): "
+            "aplique somente o delta mínimo confirmado, nos paths "
+            "declarados. Revisão será de outro agente; não se "
+            "autorrevise nem aprove o próprio delta.\n\n"
+            f"Diagnóstico anterior:\n{excerpt}")
+        scope = f"escrita somente em {paths_text}; sem commit/PR/merge"
+        profile = "declared"
+        permissions = _declared_permissions(worktree, paths)
+    elif stage == "revisao":
+        instructions = common + (
+            "Revisão independente (autor diferente do revisor): "
+            "verifique o delta local contra o critério de aceite e o "
+            "resultado anterior (abaixo), critério a critério com "
+            "arquivo e linhas. Veredito explícito obrigatório: "
+            "'Veredito: APROVADO', 'Veredito: APROVADO COM "
+            "RESSALVAS' ou 'Veredito: REPROVADO', com correção "
+            "pontual sugerida para cada defeito, sem aplicar. Não "
+            f"aprove por cortesia.\n\nResultado anterior:\n{excerpt}")
+        scope = f"somente leitura; revisão independente do {item['id']}"
+        profile, permissions = "read_only", None
+    else:  # correcao
+        instructions = common + (
+            "Correção pontual a partir da revisão anterior (abaixo): "
+            "corrija somente os defeitos apontados, nos paths "
+            "declarados, sem ampliar o delta. Nova revisão será de "
+            f"outro agente.\n\nRevisão anterior:\n{excerpt}")
+        scope = f"escrita somente em {paths_text}; correção pontual"
+        profile = "declared"
+        permissions = _declared_permissions(worktree, paths)
+    instructions += (f"\n\nAo concluir, responda começando com "
+                     f"'RESULTADO {mission_id}'.")
+    mission: dict[str, Any] = {
+        "mission_id": mission_id,
+        "agent": agent,
+        "worktree": worktree,
+        "scope": scope,
+        "instructions": instructions,
+        "task_type": f"{stage}-produto",
+        "paths": paths,
+        "permission_profile": profile,
+        "authorization_reference":
+            f"fase3-{item['id'].lower()}-{stage}",
+        "coordinator": {
+            "cycle_id": cycle_id,
+            "item_id": item["id"],
+            "stage": stage,
+            "step": step,
+            "source_mission_id":
+                (source or {}).get("mission_id") or "",
+        },
+    }
+    if permissions is not None:
+        mission["permissions"] = permissions
+    return mission
+
+
+def _full_paths(item: dict[str, Any], worktree: str) -> list[str]:
+    """Paths do backlog que existem inteiros na worktree.
+
+    Dica parcial (``ui/copilot/...``) ou com curinga não vira escopo
+    por adivinhação: sem path completo, o coordenador escala.
+    """
+    paths = []
+    for hint in item.get("paths_hint", []):
+        hint = hint.strip().strip(",;")
+        if not hint or "*" in hint or " " in hint:
+            continue
+        if os.path.exists(os.path.join(worktree, hint)):
+            paths.append(hint)
+            continue
+        # Dica abreviada do backlog (ui/copilot/Foo.kt): resolve só
+        # se o sufixo casar com exatamente um arquivo da worktree.
+        matches = []
+        for root, dirs, files in os.walk(worktree):
+            dirs[:] = [d for d in dirs if d != ".git"]
+            for name in files:
+                rel = os.path.relpath(os.path.join(root, name), worktree)
+                if rel == hint or rel.endswith("/" + hint):
+                    matches.append(rel)
+        if len(matches) == 1:
+            paths.append(matches[0])
+    return paths
+
+
+def propose_next(*, backlog_path: str, state_path: str,
+                 queue_dir: Optional[str] = None,
+                 results_dir: Optional[str] = None,
+                 source_mission_id: Optional[str] = None,
+                 item_id: Optional[str] = None,
+                 worktree: Optional[str] = None,
+                 paths: Optional[list[str]] = None,
+                 config_file: Optional[str] = None) -> dict[str, Any]:
+    """Propõe a próxima missão da receita; não enfileira nada."""
+    config = load_config(state_path, config_file)
+    items = load_backlog(backlog_path)
+    state = disp.load_state(state_path)
+    source = None
+    result_text = None
+    if source_mission_id:
+        source = state.get("missions", {}).get(source_mission_id)
+        if source is None:
+            return _escalation(
+                f"missão {source_mission_id} sem registro no estado; "
+                "nada a coordenar sem evidência")
+        if source.get("state") in ("UNKNOWN", "CLOSED_UNKNOWN",
+                                   "RESULT_NOT_OBSERVED", "RUNNING",
+                                   "DISPATCHING"):
+            return _escalation(
+                f"missão {source_mission_id} está "
+                f"{source.get('state')}; UNKNOWN nunca é reenviado "
+                "nem fechado automaticamente — reconcilie somente "
+                "leitura com --status e decida o encerramento",
+                source=source)
+        if source.get("state") != "COMPLETED":
+            return _escalation(
+                f"missão {source_mission_id} terminou "
+                f"{source.get('state')} "
+                f"({source.get('block_reason')}); coordenador não "
+                "gera próxima missão sobre bloqueio/falha",
+                source=source)
+        result_text, _ = read_result_text(state_path, source, results_dir)
+        if not result_text:
+            return _escalation(
+                f"resultado de {source_mission_id} não encontrado em "
+                "arquivo nem no estado; rode --export-results ou "
+                "reconcilie antes de coordenar", source=source)
+        coordinator = source.get("coordinator") or {}
+        item_id = item_id or coordinator.get("item_id")
+        if not item_id:
+            found = re.search(r"\b(BL-\d+|AUTO-\d+)\b",
+                              " ".join(str(source.get(k) or "") for k in
+                                       ("mission_id", "instructions",
+                                        "scope")))
+            item_id = found.group(1) if found else None
+        if not item_id:
+            return _escalation(
+                "item do backlog não identificável na missão de "
+                "origem; informe --item explicitamente", source=source)
+    item = find_item(items, item_id) if item_id else next_ready_item(items)
+    if item is None:
+        return _escalation(
+            f"item {item_id!r} fora do backlog ou nenhum item pronto; "
+            "reconciliar backlog antes de coordenar", source=source)
+    if item["state"] in ("bloqueado", "aguardando-decisão"):
+        return _escalation(
+            f"item {item['id']} está {item['state']} "
+            f"({item['dependencies'] or item['decision']}); não vira "
+            "missão sem destravar", item=item, source=source)
+    decision_blob = _norm(item.get("decision", ""))
+    if decision_blob and "so o merge" not in decision_blob and \
+            "só o merge" not in item.get("decision", "") and \
+            any(word in decision_blob for word in ESCALATION_KEYWORDS):
+        return _escalation(
+            f"item {item['id']} pede decisão do mantenedor "
+            f"({item['decision']}); coordenador não decide",
+            item=item, source=source)
+    worktree = worktree or (source or {}).get("worktree")
+    if not worktree:
+        # docs/operations/BACKLOG.md -> raiz da worktree.
+        candidate = os.path.abspath(os.path.join(
+            os.path.dirname(os.path.abspath(backlog_path)),
+            "..", ".."))
+        if os.path.isfile(os.path.join(candidate, disp.KERNEL_REL)):
+            worktree = candidate
+    if not worktree or not os.path.isdir(worktree):
+        return _escalation(
+            "worktree ausente/inexistente; informe --worktree",
+            item=item, source=source)
+    paths = paths or (source or {}).get("paths") or \
+        _full_paths(item, worktree)
+    if not paths:
+        return _escalation(
+            f"paths do item {item['id']} são parciais/ambíguos no "
+            "backlog; informe --paths fechados para não adivinhar "
+            "escopo", item=item, source=source)
+    if source is None:
+        stage = "diagnostico"
+        agent = "A"
+        cycle_id = f"{item['id']}-ciclo-1"
+        step = 1
+    else:
+        previous_stage = stage_of(source)
+        if previous_stage is None:
+            return _escalation(
+                f"etapa da missão {source_mission_id} não "
+                "identificável; receita não anda por adivinhação",
+                item=item, source=source)
+        coordinator = source.get("coordinator") or {}
+        cycle_id = coordinator.get("cycle_id") or f"{item['id']}-ciclo-1"
+        step = int(coordinator.get("step") or 1) + 1
+        usage = cycle_usage(state, cycle_id)
+        if usage["missions"] >= config["max_missions_per_cycle"]:
+            return _escalation(
+                f"teto do ciclo {cycle_id} atingido "
+                f"({usage['missions']}/"
+                f"{config['max_missions_per_cycle']} missões); "
+                "decisão do mantenedor para continuar",
+                item=item, source=source)
+        if usage["tokens"] >= config["max_tokens_per_cycle"]:
+            return _escalation(
+                f"teto de tokens do ciclo {cycle_id} atingido "
+                f"({usage['tokens']:.0f}/"
+                f"{config['max_tokens_per_cycle']}); decisão do "
+                "mantenedor para continuar", item=item, source=source)
+        if previous_stage == "diagnostico":
+            confirmed = diagnosis_confirmed(result_text or "")
+            if confirmed is False:
+                return _escalation(
+                    "diagnóstico não confirmou o defeito; fechar/"
+                    "repriorizar o item é decisão do mantenedor, "
+                    "não implementação automática",
+                    item=item, source=source)
+            if confirmed is None:
+                return _escalation(
+                    "diagnóstico ambíguo (sem 'defeito confirmado/"
+                    "não confirmado'); escalando em vez de adivinhar",
+                    item=item, source=source)
+            stage = "implementacao"
+            agent = _other_agent([source.get("agent")])
+        elif previous_stage == "revisao":
+            verdict = verdict_of(result_text or "")
+            if verdict is None:
+                return _escalation(
+                    "revisão sem veredito explícito; escalando em "
+                    "vez de interpretar", item=item, source=source)
+            if verdict == "aprovado":
+                return {
+                    "mode": "coordinator", "action": "pronto_para_pr",
+                    "reason": "revisão aprovada; commit/push/PR e "
+                              "merge continuam só com autorização "
+                              "expressa do mantenedor (Fase 4 ainda "
+                              "não abre PR sozinha)",
+                    "item_id": item["id"],
+                    "source_mission_id": source_mission_id,
+                    "mission": None, "posts": 0, "enqueued": False}
+            stage = "correcao"
+            author = coordinator.get("author_agent")
+            agent = author if author and author != source.get("agent") \
+                else _other_agent([source.get("agent")])
+        else:
+            stage = NEXT_STAGE[previous_stage]
+            # Revisão: autor diferente do revisor, sempre.
+            agent = _other_agent([source.get("agent")])
+    mission = build_mission(
+        item=item, stage=stage, agent=agent, worktree=worktree,
+        paths=list(paths), source=source, result_text=result_text,
+        cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir)
+    if stage in ("implementacao", "correcao"):
+        mission["coordinator"]["author_agent"] = agent
+    elif source is not None:
+        author = (source.get("coordinator") or {}).get("author_agent") \
+            or source.get("agent")
+        if author:
+            mission["coordinator"]["author_agent"] = author
+    # Valida com o mesmo validador do despachante: proposta inválida
+    # não nasce.
+    disp.validate_mission(dict(mission))
+    proposal_id = hashlib.sha256(json.dumps(
+        {"source": source_mission_id, "item": item["id"],
+         "stage": stage,
+         "result_sha256": hashlib.sha256(
+             (result_text or "").encode()).hexdigest()},
+        sort_keys=True).encode()).hexdigest()[:16]
+    return {"mode": "coordinator", "action": "propose",
+            "proposal_id": proposal_id, "item_id": item["id"],
+            "stage": stage, "agent": agent, "cycle_id": cycle_id,
+            "step": step, "source_mission_id": source_mission_id,
+            "mission": mission, "posts": 0, "enqueued": False,
+            "reason": "proposta gerada; enfileirar exige aprovação "
+                      "(--approve-proposal) ou auto_enqueue ligado "
+                      "pelo mantenedor"}
+
+
+def proposals_dir(state_path: str) -> str:
+    state_dir = os.path.dirname(os.path.abspath(state_path))
+    if os.path.basename(state_dir) == "dispatcher":
+        return os.path.join(os.path.dirname(state_dir), "proposals")
+    return os.path.join(state_dir, "proposals")
+
+
+def write_proposal(state_path: str,
+                   proposal: dict[str, Any]) -> Optional[str]:
+    if proposal.get("action") != "propose":
+        return None
+    directory = proposals_dir(state_path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    path = os.path.join(
+        directory,
+        f"{proposal['mission']['mission_id']}-"
+        f"{proposal['proposal_id']}.json")
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(proposal, handle, ensure_ascii=False, indent=2,
+                  sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    proposal["proposal_file"] = path
+    return path
+
+
+def enqueue_mission(mission: dict[str, Any], *, queue_dir: str,
+                    state_path: str) -> str:
+    """Enfileira respeitando kill switch e orçamento da Fase 2."""
+    import coord_dispatcher_auto as auto  # tardio: evita ciclo
+    import coord_dispatcher_shadow as shadow
+
+    if os.path.exists(shadow.paused_path(state_path)):
+        raise disp.DispatchError(
+            "arquivo PAUSED presente (kill switch); nada enfileirado")
+    config = auto.load_config(state_path)
+    if not config["enabled"]:
+        raise disp.DispatchError(
+            "Fase 2 desligada (auto.json ausente ou enabled=false); "
+            "nada enfileirado sem a fila autônoma ligada")
+    usage = auto.daily_usage(disp.load_state(state_path))
+    blocked = auto.budget_block(config, usage)
+    if blocked:
+        raise disp.DispatchError(
+            f"orçamento diário da Fase 2: {blocked}; nada enfileirado")
+    disp.validate_mission(dict(mission))
+    state = disp.load_state(state_path)
+    if mission["mission_id"] in state.get("missions", {}):
+        raise disp.DispatchError(
+            f"missão {mission['mission_id']} já registrada no estado; "
+            "sem duplicar")
+    os.makedirs(queue_dir, mode=0o700, exist_ok=True)
+    existing = [name for name in os.listdir(queue_dir)
+                if name.endswith(".json")]
+    for name in existing:
+        try:
+            with open(os.path.join(queue_dir, name),
+                      encoding="utf-8") as handle:
+                queued = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if queued.get("mission_id") == mission["mission_id"]:
+            raise disp.DispatchError(
+                f"missão {mission['mission_id']} já está na fila "
+                f"({name}); sem duplicar")
+    numbers = [int(m.group(1)) for name in existing
+               if (m := re.match(r"(\d+)", name))]
+    filename = f"{(max(numbers) + 1) if numbers else 1:03d}.json"
+    path = os.path.join(queue_dir, filename)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(mission, handle, ensure_ascii=False, indent=2,
+                  sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+def approve_proposal(proposal_file: str, *, queue_dir: str,
+                     state_path: str) -> dict[str, Any]:
+    with open(proposal_file, encoding="utf-8") as handle:
+        proposal = json.load(handle)
+    if proposal.get("action") != "propose" or \
+            not isinstance(proposal.get("mission"), dict):
+        raise disp.DispatchError(
+            "arquivo não é uma proposta enfileirável do coordenador")
+    path = enqueue_mission(proposal["mission"], queue_dir=queue_dir,
+                           state_path=state_path)
+    return {"mode": "coordinator", "action": "enqueued",
+            "mission_id": proposal["mission"]["mission_id"],
+            "queue_file": path, "posts": 0, "enqueued": True}
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Coordenador da Fase 3: propõe a próxima missão "
+                    "da receita a partir do resultado anterior; "
+                    "enfileirar exige aprovação")
+    parser.add_argument("--backlog", required=True,
+                        help="docs/operations/BACKLOG.md da worktree")
+    parser.add_argument("--state", default=disp.DEFAULT_STATE)
+    parser.add_argument("--queue-dir", default=disp.DEFAULT_QUEUE)
+    parser.add_argument("--results-dir",
+                        help="diretório results/ (default: ao lado "
+                             "de dispatcher/)")
+    parser.add_argument("--config",
+                        help="coordinator.json (default: ao lado do "
+                             "estado); ausente = só proposta aprovada")
+    parser.add_argument("--source-mission-id",
+                        help="missão concluída que gera a próxima")
+    parser.add_argument("--item", help="item do backlog (BL-xxx)")
+    parser.add_argument("--worktree",
+                        help="worktree da missão proposta")
+    parser.add_argument("--paths", nargs="+",
+                        help="paths fechados da missão proposta")
+    parser.add_argument("--approve-proposal", metavar="ARQUIVO",
+                        help="aprova e enfileira uma proposta gerada")
+    parser.add_argument("--auto-enqueue", action="store_true",
+                        help="enfileira a proposta gerada; exige "
+                             "coordinator.json com auto_enqueue=true")
+    args = parser.parse_args(argv)
+    try:
+        if args.approve_proposal:
+            result = approve_proposal(
+                args.approve_proposal, queue_dir=args.queue_dir,
+                state_path=args.state)
+        else:
+            result = propose_next(
+                backlog_path=args.backlog, state_path=args.state,
+                queue_dir=args.queue_dir, results_dir=args.results_dir,
+                source_mission_id=args.source_mission_id,
+                item_id=args.item, worktree=args.worktree,
+                paths=args.paths, config_file=args.config)
+            write_proposal(args.state, result)
+            if args.auto_enqueue:
+                config = load_config(args.state, args.config)
+                if not config["auto_enqueue"]:
+                    raise disp.DispatchError(
+                        "auto_enqueue desligado (coordinator.json "
+                        "ausente ou false); proposta gravada, nada "
+                        "enfileirado — ligar é decisão do mantenedor")
+                if result.get("action") == "propose":
+                    path = enqueue_mission(
+                        result["mission"], queue_dir=args.queue_dir,
+                        state_path=args.state)
+                    result["action"] = "enqueued"
+                    result["enqueued"] = True
+                    result["queue_file"] = path
+    except (disp.DispatchError, OSError, ValueError) as exc:
+        print(json.dumps({"mode": "coordinator", "blocked": True,
+                          "posts": 0, "reason": str(exc)},
+                         ensure_ascii=False))
+        return 2
+    print(json.dumps(result, ensure_ascii=False, indent=2,
+                     sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
