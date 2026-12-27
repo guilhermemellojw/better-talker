@@ -568,11 +568,16 @@ def propose_next(*, backlog_path: str, state_path: str,
             if verdict == "aprovado":
                 return {
                     "mode": "coordinator", "action": "pronto_para_pr",
-                    "reason": "revisão aprovada; commit/push/PR e "
-                              "merge continuam só com autorização "
-                              "expressa do mantenedor (Fase 4 ainda "
-                              "não abre PR sozinha)",
+                    "reason": "revisão aprovada; publicador da "
+                              "Fase 4 (se ligado pelo mantenedor) "
+                              "faz commit dos paths declarados, "
+                              "push e PR; merge continua só com "
+                              "autorização expressa",
                     "item_id": item["id"],
+                    "title": f"{item['id']}: {item['title']}",
+                    "worktree": worktree,
+                    "paths": list(paths),
+                    "cycle_id": cycle_id,
                     "source_mission_id": source_mission_id,
                     "mission": None, "posts": 0, "enqueued": False}
             stage = "correcao"
@@ -622,14 +627,18 @@ def proposals_dir(state_path: str) -> str:
 
 def write_proposal(state_path: str,
                    proposal: dict[str, Any]) -> Optional[str]:
-    if proposal.get("action") != "propose":
+    if proposal.get("action") not in ("propose", "pronto_para_pr"):
         return None
     directory = proposals_dir(state_path)
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    path = os.path.join(
-        directory,
-        f"{proposal['mission']['mission_id']}-"
-        f"{proposal['proposal_id']}.json")
+    if proposal["action"] == "pronto_para_pr":
+        # Fase 4 lê daqui: um arquivo por item/ciclo, idempotente.
+        name = (f"pronto-para-pr-{proposal['item_id']}-"
+                f"{proposal.get('cycle_id') or 'ciclo'}.json")
+    else:
+        name = (f"{proposal['mission']['mission_id']}-"
+                f"{proposal['proposal_id']}.json")
+    path = os.path.join(directory, name)
     tmp = path + ".tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as handle:

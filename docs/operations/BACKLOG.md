@@ -174,7 +174,7 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 | 8 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
 | 9 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
 | 10 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 11 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fase 3 proposta) |
+| 11 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fase 4 preparada, desligada) |
 
 \* candidato a P0 se o diagnóstico confirmar exposição na main.
 
@@ -419,7 +419,12 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
   merge do #145 autorizado por Guilherme); Fase 3 preparada em modo
   proposta aprovada (resultado em arquivo + coordenador pela
   receita, `docs/operations/PHASE3_COORDINATOR.md`), aguardando
-  merge e prova em campo; Fases 4–5 depois.
+  merge e prova em campo; Fase 3 mergeada (#146) e estreada em
+  campo em 27/12/2026; Fase 4 preparada DESLIGADA (publicador de PR
+  com token fine-grained sem merge, shell restrito, CI acompanhado
+  até `pronto_para_merge`, `docs/operations/PHASE4_PR_PUBLISHER.md`),
+  aguardando merge, criação/cifra do token e ativação por Guilherme;
+  Fase 5 (caixa de aprovação com controles) depois.
 - **Decisão de Guilherme:** cada aumento de autonomia e os merges.
 
 ---
