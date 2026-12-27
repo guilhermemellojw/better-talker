@@ -126,6 +126,18 @@ def load_config(state_path: str,
             "auto.json: 'max_paid_cost_per_day' deve ser número >= 0; "
             "nada despachado")
     config["max_paid_cost_per_day"] = float(paid)
+    proposals = raw.get("coordinator_proposals", False)
+    if not isinstance(proposals, bool):
+        raise disp.DispatchError(
+            "auto.json: 'coordinator_proposals' deve ser true/false; "
+            "nada despachado")
+    config["coordinator_proposals"] = proposals
+    backlog = raw.get("coordinator_backlog")
+    if backlog is not None and not isinstance(backlog, str):
+        raise disp.DispatchError(
+            "auto.json: 'coordinator_backlog' deve ser texto; "
+            "nada despachado")
+    config["coordinator_backlog"] = backlog
     return config
 
 
@@ -249,6 +261,32 @@ def auto_cycle(*, queue_dir: str, state_path: str,
         return {"mode": "auto", "blocked": True, "posts": 0,
                 "reason": str(exc), "usage": usage, "limits": limits,
                 "allow_paid": allow_paid}
+    coordinator_note = None
+    if config.get("coordinator_proposals") and \
+            outcome.get("state") == "COMPLETED":
+        # Fase 3 em modo proposta: gera e grava a proposta da
+        # próxima missão; nunca enfileira sozinha aqui.
+        try:
+            import coord_coordinator as coordinator
+            backlog = config.get("coordinator_backlog") or os.path.join(
+                outcome.get("worktree") or "", "docs", "operations",
+                "BACKLOG.md")
+            proposal = coordinator.propose_next(
+                backlog_path=backlog, state_path=state_path,
+                queue_dir=queue_dir,
+                source_mission_id=outcome.get("mission_id"))
+            coordinator.write_proposal(state_path, proposal)
+            coordinator_note = {
+                "action": proposal.get("action"),
+                "item_id": proposal.get("item_id"),
+                "stage": proposal.get("stage"),
+                "proposal_file": proposal.get("proposal_file"),
+                "reason": proposal.get("reason"),
+            }
+        except Exception as exc:  # proposta não derruba o despacho
+            coordinator_note = {
+                "action": "error",
+                "reason": f"{type(exc).__name__}: {exc}"}
     record = {
         "mode": "auto", "dispatched": True,
         "mission_id": outcome.get("mission_id"),
@@ -259,6 +297,8 @@ def auto_cycle(*, queue_dir: str, state_path: str,
         "block_reason": outcome.get("block_reason"),
         "usage_before": usage, "limits": limits,
         "allow_paid": allow_paid,
+        "result_file": outcome.get("result_file"),
+        "coordinator": coordinator_note,
     }
     return record
 

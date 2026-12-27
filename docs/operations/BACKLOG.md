@@ -164,18 +164,17 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 
 | # | Item | Tipo | Prio | Estado |
 |---|---|---|---|---|
-| 1 | BL-106 mensagem de provider indisponível (#106) | correção | P1 | pronto |
-| 2 | BL-098 leitura bíblica no assistente global (#98) | correção | P1 | pronto |
-| 3 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
-| 4 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
-| 5 | BL-096 elegibilidade de card / referente AI-09 (#96) | TRUST | P1* | pronto |
-| 6 | BL-102 referente persistido validado por hash (#102) | TRUST | P1* | pronto |
-| 7 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
-| 8 | BL-109 captura de mic sem falso positivo (#109) | correção/UX | P1 | pronto |
-| 9 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
-| 10 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
-| 11 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 12 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | bloqueado (sequencial) |
+| 1 | BL-098 leitura bíblica no assistente global (#98) | correção | P1 | pronto |
+| 2 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
+| 3 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
+| 4 | BL-096 elegibilidade de card / referente AI-09 (#96) | TRUST | P1* | pronto |
+| 5 | BL-102 referente persistido validado por hash (#102) | TRUST | P1* | pronto |
+| 6 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
+| 7 | BL-109 captura de mic sem falso positivo (#109) | correção/UX | P1 | pronto |
+| 8 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
+| 9 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
+| 10 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
+| 11 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fase 3 proposta) |
 
 \* candidato a P0 se o diagnóstico confirmar exposição na main.
 
@@ -185,31 +184,6 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
 ---
 
 ## Itens
-
-### BL-106 — Mensagem coerente quando provider indisponível (PR #106)
-
-- **Tipo/prioridade:** correção · P1
-- **Valor:** sem chave/provider indisponível, "Explique João 17:17"
-  respondia "vincule um esboço" mesmo com esboço vinculado — mensagem
-  errada sobre a causa real, no caminho crítico do Mentor.
-- **Risco:** médio. O PR é a pilha inteira (+6.809/−139, 64 arquivos,
-  33 commits sobre base antiga); o delta útil é o commit de topo
-  `c1e2243` (+258/−3, 3 arquivos, incluindo teste físico). Extrair só
-  ele; a pilha contém itens vivos próprios (#93/#96/#98/#101) que não
-  podem entrar de carona nem ser duplicados.
-- **Dependências:** nenhuma. Conferir sobreposição com BL-098/BL-101
-  (mesma família de gate errado) no diagnóstico.
-- **Paths prováveis:** `ui/copilot/CopilotViewModel.kt` (leitura por
-  faixa), teste unitário novo equivalente ao `P36ProviderMessageTest`;
-  teste físico só se autorizado.
-- **Critério de aceite:** provider indisponível produz mensagem da
-  causa real; pergunta que não depende de esboço não exige esboço;
-  regressão coberta por teste que falha sem a correção.
-- **Evidência:** diagnóstico com escopo fechado, diff × delta,
-  revisão independente, CI verde no HEAD exato.
-- **Estado/próxima ação:** `pronto` — diagnóstico do delta de topo
-  contra a main atual.
-- **Decisão de Guilherme:** só o merge.
 
 ### BL-098 — Leitura bíblica determinística no assistente global (PR #98)
 
@@ -440,11 +414,12 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
 - **Critério de aceite:** os do plano da visão do aprovador por fase;
   critério final: uma semana em que Guilherme só tocou em aprovações.
 - **Evidência:** prova em campo e medição registrada por fase.
-- **Estado/próxima ação:** `bloqueado` — Fase 2 preparada desligada
-  (serviço autônomo com orçamento e kill switch em duas camadas,
-  `docs/operations/AUTO_SERVICE.md`), aguardando merge autorizado,
-  observação da Fase 1 sem divergência e decisão de Guilherme para
-  ligar; Fases 3–5 depois da prova em campo da 2.
+- **Estado/próxima ação:** `em-ciclo` — Fase 2 ligada e provada em
+  campo em 27/12/2026 (ciclo completo do BL-106 pela fila autônoma,
+  merge do #145 autorizado por Guilherme); Fase 3 preparada em modo
+  proposta aprovada (resultado em arquivo + coordenador pela
+  receita, `docs/operations/PHASE3_COORDINATOR.md`), aguardando
+  merge e prova em campo; Fases 4–5 depois.
 - **Decisão de Guilherme:** cada aumento de autonomia e os merges.
 
 ---

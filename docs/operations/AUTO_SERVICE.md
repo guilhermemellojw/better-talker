@@ -70,6 +70,12 @@ ausente usa o default, `enabled` ausente é `false`. Só eleve o teto
 de custo pago por decisão registrada — o custo real até aqui é zero
 e a Fase 2 não muda isso sozinha.
 
+Campo opcional da Fase 3: `"coordinator_proposals": true` faz o
+serviço, ao concluir uma missão, gerar e gravar a proposta da
+próxima missão (`proposals/`) e registrá-la no journal, **sem
+enfileirar** — enfileirar continua aprovação do mantenedor. Ver
+[PHASE3_COORDINATOR.md](PHASE3_COORDINATOR.md).
+
 ## Roteiro de ativação (só com autorização do mantenedor)
 
 Pré-requisitos: esta fase mergeada, Fase 1 observada sem divergência,

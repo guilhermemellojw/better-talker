@@ -118,6 +118,8 @@ _LIMIT_PATTERNS = (
 DEFAULT_QUEUE = os.path.expanduser("~/.local/state/better-talker/queue")
 DEFAULT_STATE = os.path.expanduser(
     "~/.local/state/better-talker/dispatcher/state.json")
+DEFAULT_RESULTS = os.path.expanduser(
+    "~/.local/state/better-talker/results")
 _MISSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$")
 
 # QA por risco (P1.6/D-015): lista fechada de caminhos de baixo risco.
@@ -360,6 +362,17 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
                                          for p in paths)):
         raise DispatchError(
             "paths deve ser lista não vazia de caminhos ou ausente")
+    coordinator = mission.get("coordinator")
+    if coordinator is not None:
+        if not isinstance(coordinator, dict) or not coordinator or \
+                not all(isinstance(k, str) and k.strip() and
+                        isinstance(v, (str, int, float, bool))
+                        and not isinstance(v, float)
+                        for k, v in coordinator.items()):
+            raise DispatchError(
+                "coordinator deve ser objeto simples de textos/"
+                "inteiros/booleanos (metadados da Fase 3)")
+        coordinator = dict(coordinator)
     return {
         "mission_id": mission_id,
         "agent": role,
@@ -374,6 +387,7 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
         "permission_profile": profile,
         "permissions": permissions,
         "paths": paths,
+        "coordinator": coordinator,
         **classify_risk(paths),
         "queue_file": mission.get("_queue_file"),
     }
@@ -656,6 +670,123 @@ def _write_state(state_path: str, state: dict[str, Any]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, state_path)
+
+
+def results_dir_for_state(state_path: str,
+                          results_dir: Optional[str] = None) -> str:
+    """Diretório de resultados: um arquivo por missão concluída.
+
+    Default de campo: ``~/.local/state/better-talker/results`` (irmão
+    de ``dispatcher/`` e ``queue/``). Estado customizado fora desse
+    layout ganha ``results/`` ao lado do arquivo de estado, para
+    testes e instalações alternativas não vazarem para o default.
+    """
+    if results_dir:
+        return os.path.abspath(os.path.expanduser(results_dir))
+    state_dir = os.path.dirname(os.path.abspath(state_path))
+    if os.path.basename(state_dir) == "dispatcher":
+        return os.path.join(os.path.dirname(state_dir), "results")
+    return os.path.join(state_dir, "results")
+
+
+def result_file_path(state_path: str, mission_id: str,
+                     results_dir: Optional[str] = None) -> str:
+    if not _MISSION_ID_RE.match(mission_id or ""):
+        raise DispatchError(f"mission_id inválido: {mission_id!r}")
+    return os.path.join(results_dir_for_state(state_path, results_dir),
+                        f"{mission_id}.md")
+
+
+def write_result_file(state_path: str, record: dict[str, Any],
+                      result: Optional[dict[str, Any]],
+                      results_dir: Optional[str] = None
+                      ) -> Optional[str]:
+    """Grava o texto do resultado em arquivo próprio (Fase 3, peça 1).
+
+    Escrita atômica 0600 em diretório 0700, com cabeçalho de
+    proveniência e o texto integral da resposta ``RESULTADO ...``.
+    É a fonte que o coordenador lê para gerar a próxima missão —
+    sem copia e cola e sem buscar sessão na API. Sem resultado
+    observado, nada é gravado (UNKNOWN não ganha arquivo de sucesso).
+    """
+    text = (result or {}).get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    path = result_file_path(state_path, record["mission_id"], results_dir)
+    directory = os.path.dirname(path)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+    header = [
+        f"# Resultado — {record['mission_id']}",
+        "",
+        f"- agente: {record.get('agent')}",
+        f"- task_type: {record.get('task_type')}",
+        f"- modelo: {(record.get('model') or {}).get('ref')}",
+        f"- sessão: {record.get('session_id')}",
+        f"- tentativa: {record.get('attempt', 1)}",
+        f"- gravado_em: {_now()}",
+        "",
+        "---",
+        "",
+    ]
+    content = "\n".join(header) + text.strip() + "\n"
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    record["result_file"] = path
+    record["result_sha256"] = hashlib.sha256(
+        text.strip().encode("utf-8")).hexdigest()
+    record.pop("result_file_error", None)
+    return path
+
+
+def _record_result_file(state_path: str, record: dict[str, Any],
+                        result: Optional[dict[str, Any]],
+                        results_dir: Optional[str] = None) -> None:
+    """Grava o arquivo sem derrubar a missão se o disco falhar.
+
+    O texto integral continua no estado; a falha fica registrada em
+    ``result_file_error`` para o coordenador escalar em vez de
+    adivinhar, e ``--export-results`` refaz o arquivo depois.
+    """
+    try:
+        write_result_file(state_path, record, result, results_dir)
+    except (OSError, DispatchError) as exc:
+        record["result_file_error"] = f"{type(exc).__name__}: {exc}"
+
+
+def export_results(state_path: str,
+                   results_dir: Optional[str] = None) -> dict[str, Any]:
+    """Backfill: arquivo para toda missão COMPLETED com resultado.
+
+    Recupera missões concluídas antes da Fase 3 (texto já vive no
+    estado) sem rede e sem POST. Idempotente: reescreve o mesmo
+    conteúdo a partir do estado, que é a fonte.
+    """
+    state = load_state(state_path)
+    written, skipped = [], []
+    for mission_id, record in sorted(state["missions"].items()):
+        result = record.get("result")
+        if record.get("state") != "COMPLETED" or not result:
+            skipped.append(mission_id)
+            continue
+        path = write_result_file(state_path, record, result, results_dir)
+        if path:
+            written.append({"mission_id": mission_id, "result_file": path})
+        else:
+            skipped.append(mission_id)
+    if written:
+        _write_state(state_path, state)
+    return {"mode": "export_results", "posts": 0,
+            "results_dir": results_dir_for_state(state_path, results_dir),
+            "written": written, "skipped": skipped}
 
 
 def _record_evaluation(state: dict[str, Any], record: dict[str, Any],
@@ -1081,7 +1212,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                       empty_grace_seconds: float =
                       DEFAULT_EMPTY_GRACE_SECONDS,
                       cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
-                      clock: Callable[[], float] = time.monotonic
+                      clock: Callable[[], float] = time.monotonic,
+                      results_dir: Optional[str] = None
                       ) -> dict[str, Any]:
     """Uma tentativa de despacho, com estado antes de cada POST."""
     state, mission, info = (prepared["state"], prepared["mission"],
@@ -1101,7 +1233,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         **{k: mission[k] for k in (
             "mission_id", "agent", "worktree", "scope", "instructions",
             "task_type", "authorization_reference", "permission_profile",
-            "paths", "risk", "qa_required", "risk_reason", "queue_file")},
+            "paths", "coordinator", "risk", "qa_required", "risk_reason",
+            "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
         "instance_id": pilot.instance_identity(info),
@@ -1308,6 +1441,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
     record["result"] = result
     if result:
         record["state"] = "COMPLETED"
+        _record_result_file(state_path, record, result, results_dir)
         _record_evaluation(state, record, outcome="success",
                            evidence=final)
     elif limit_evidence:
@@ -1350,6 +1484,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             record["result"] = reconciliation["result"]
             result = reconciliation["result"]
             record["state"] = "COMPLETED"
+            _record_result_file(state_path, record, result, results_dir)
             _record_evaluation(state, record, outcome="success",
                                evidence=final)
         elif not reconciliation["safe_to_resume"]:
@@ -1402,6 +1537,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             "checkpoint": record.get("checkpoint"),
             "block_reason": record.get("block_reason"),
             "evidence_final": final, "result": result,
+            "result_file": record.get("result_file"),
+            "worktree": mission["worktree"],
             "state_path": state_path}
 
 
@@ -1415,7 +1552,8 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
                   cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
                   max_attempts: int = DEFAULT_MAX_ATTEMPTS,
                   clock: Callable[[], float] = time.monotonic,
-                  allow_paid: bool = True
+                  allow_paid: bool = True,
+                  results_dir: Optional[str] = None
                   ) -> dict[str, Any]:
     """Despacha UMA missão; limite no meio retoma em outro modelo (P1.5).
 
@@ -1449,7 +1587,8 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             sleep=sleep, poll_seconds=poll_seconds,
             timeout_seconds=timeout_seconds,
             empty_grace_seconds=empty_grace_seconds,
-            cooldown_seconds=cooldown_seconds, clock=clock)
+            cooldown_seconds=cooldown_seconds, clock=clock,
+            results_dir=results_dir)
         if outcome["state"] == "UNKNOWN" and outcome.get("checkpoint"):
             raise DispatchError(outcome["block_reason"])
         if outcome["state"] != "MODEL_LIMITED":
@@ -1530,7 +1669,8 @@ CLOSABLE_STATES = {"UNKNOWN", "RESULT_NOT_OBSERVED", "RUNNING",
 
 
 def close_unknown(client: Any, *, state_path: str, mission_id: str,
-                  reason: Optional[str] = None) -> dict[str, Any]:
+                  reason: Optional[str] = None,
+                  results_dir: Optional[str] = None) -> dict[str, Any]:
     """Encerra oficialmente missão UNKNOWN reconciliada, sem reenvio.
 
     Falha de campo 26/12/2026: UNKNOWN (e RUNNING interrompido)
@@ -1570,6 +1710,7 @@ def close_unknown(client: Any, *, state_path: str, mission_id: str,
         record["state"] = "COMPLETED"
         record["result"] = result
         record["evidence_final"] = evidence
+        _record_result_file(state_path, record, result, results_dir)
         outcome = "success"
     else:
         record["state"] = "CLOSED_UNKNOWN"
@@ -1631,6 +1772,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="despacha esta missão (default: primeira pendente)")
     parser.add_argument("--list", action="store_true",
                         help="lista fila e estado, sem rede")
+    parser.add_argument("--export-results", action="store_true",
+                        help="grava results/<mission_id>.md de toda "
+                             "missão COMPLETED com resultado no "
+                             "estado (backfill da Fase 3, sem rede)")
+    parser.add_argument("--results-dir",
+                        help="diretório dos arquivos de resultado "
+                             "(default: results/ ao lado de "
+                             "dispatcher/)")
     parser.add_argument("--dispatch-next", action="store_true",
                         help="despacha UMA missão (gatilho manual)")
     parser.add_argument("--status", metavar="MISSION_ID",
@@ -1660,7 +1809,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                              f"em limite (P1.5, máx. {MAX_ATTEMPTS_CAP})")
     args = parser.parse_args(argv)
     try:
-        if args.list:
+        if args.export_results:
+            result = export_results(args.state, args.results_dir)
+        elif args.list:
             result = list_queue(args.queue_dir, args.state)
         else:
             if not args.endpoint:
@@ -1671,7 +1822,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 result = close_unknown(
                     client, state_path=args.state,
                     mission_id=args.close_unknown,
-                    reason=args.close_reason)
+                    reason=args.close_reason,
+                    results_dir=args.results_dir)
             elif args.status:
                 result = status(client, state_path=args.state,
                                 mission_id=args.status)
@@ -1682,7 +1834,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                     timeout_seconds=args.timeout_seconds,
                     empty_grace_seconds=args.empty_grace_seconds,
                     cooldown_seconds=args.cooldown_seconds,
-                    max_attempts=args.max_attempts)
+                    max_attempts=args.max_attempts,
+                    results_dir=args.results_dir)
             else:
                 result = dry_run(client, queue_dir=args.queue_dir,
                                  state_path=args.state,
