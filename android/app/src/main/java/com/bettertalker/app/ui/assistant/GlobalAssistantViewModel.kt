@@ -515,14 +515,19 @@ class GlobalAssistantViewModel(
 
     // BL-098: corpo vazio = fonte indisponível; não citar o snippet de
     // retrieval como se fosse o texto legível da fonte.
-    private fun sourcesWithFullText(library: GlobalLibraryResult): List<GlobalLibrarySource> =
-        library.sources.mapNotNull { source ->
-            val full = runCatching { libraryTool.read(source).body }
-                .getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: return@mapNotNull null
-            source.copy(promptText = full)
+    private suspend fun sourcesWithFullText(library: GlobalLibraryResult): List<GlobalLibrarySource> {
+        val sources = ArrayList<GlobalLibrarySource>()
+        for (source in library.sources) {
+            val full = try {
+                libraryTool.read(source).body
+            } catch (_: Exception) {
+                null
+            }
+            val text = full?.takeIf { it.isNotBlank() } ?: continue
+            sources.add(source.copy(promptText = text))
         }
+        return sources
+    }
 
     private fun deterministicLibraryReply(sources: List<GlobalLibrarySource>): String {
         val first = sources.first()
