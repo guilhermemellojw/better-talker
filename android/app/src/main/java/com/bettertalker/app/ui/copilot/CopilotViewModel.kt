@@ -752,6 +752,28 @@ internal fun isDirectBibleRead(topic: String): Boolean {
     return direct.containsMatchIn(topic)
 }
 
+/**
+ * BL-106 — detecta pedido de explicação/resumo (com ou sem acento).
+ * Puro/testável: não depende de provider nem de esboço.
+ */
+internal fun isProviderExplanationRequest(topic: String): Boolean {
+    val normalized = topic.lowercase()
+        .replace("á", "a").replace("à", "a").replace("â", "a").replace("ã", "a")
+        .replace("é", "e").replace("ê", "e")
+        .replace("í", "i")
+        .replace("ó", "o").replace("ô", "o").replace("õ", "o")
+        .replace("ú", "u")
+        .replace("ç", "c")
+    val request = Regex(
+        """\b(explica|explique|explicacao|detalha|detalhe|resuma|resumo|elabora|elabore)\b""",
+    )
+    return request.containsMatchIn(normalized)
+}
+
+/** BL-106 — mensagem da causa real quando a IA está indisponível. */
+internal fun providerUnavailableExplanationMessage(): String =
+    "Para explicar com a IA, configure uma chave na tela IA. Sem chave, consigo apenas ler o texto bíblico literal se você pedir."
+
 /** P2 — seam REAL usado por `answerAsk`: ref exata → TNM indexada → rótulo. */
 internal fun retrieveBibleForAsk(
     topic: String,
@@ -9200,7 +9222,18 @@ class CopilotViewModel(
         finalResponse: Boolean = false,
         simplify: Boolean = false,
     ) {
-        if (needOutline()) {
+        val directRead = isDirectBibleRead(topic)
+        val explanationRequest = isProviderExplanationRequest(topic)
+        if (!directRead && explanationRequest) {
+            val remote = ProviderFactory.resolveRemote(settings, app)
+            if (!ProviderFactory.useRemoteRoute(remote)) {
+                post(false, "text", ChatCodec.escMap(mapOf(
+                    "text" to providerUnavailableExplanationMessage())),
+                    MessageOrigin.LOCAL, finalResponse = finalResponse)
+                return
+            }
+        }
+        if (needOutline() && !directRead && !explanationRequest) {
             post(false, "text", ChatCodec.escMap(mapOf(
                 "text" to "Para responder com base nos materiais, toque no + e vincule um esboço.")),
                 MessageOrigin.LOCAL, finalResponse = finalResponse)
@@ -9211,7 +9244,6 @@ class CopilotViewModel(
         // J05 — recuperação bíblica explícita ANTES dos retornos antecipados.
         // `biblePassages` exige TNM indexada e ref exata; sem isso, devolve
         // vazio e a falha continua honesta. Nenhuma interpretação é gerada.
-        val directRead = isDirectBibleRead(topic)
         // J05 — recuperação bíblica explícita ANTES dos retornos temáticos.
         val textsByReference = RefDetector.detectBible(topic).take(2).associate { b ->
             val reference = "${b.label} ${b.chapter}:${b.verse}"
