@@ -59,16 +59,20 @@ relido a cada ciclo — mudar teto ou desligar não pede reinício.
 ```json
 {
   "enabled": true,
-  "max_missions_per_day": 6,
+  "max_missions_per_day": 12,
   "max_tokens_per_day": 500000,
   "max_paid_cost_per_day": 0
 }
 ```
 
-Os valores acima são os defaults conservadores da estreia; campo
-ausente usa o default, `enabled` ausente é `false`. Só eleve o teto
-de custo pago por decisão registrada — o custo real até aqui é zero
-e a Fase 2 não muda isso sozinha.
+Os valores acima são os defaults atuais; campo ausente usa o
+default, `enabled` ausente é `false`. O teto de 12 missões/dia é
+calibração do ciclo BL-098 de 27/12/2026 (6 apertaram um único
+ciclo com correções), a rever após mais ciclos — ver
+[CYCLE_LESSONS_BL098.md](CYCLE_LESSONS_BL098.md). Configuração já
+gravada continua valendo sobre o default. Só eleve o teto de custo
+pago por decisão registrada — o custo real até aqui é zero e a
+Fase 2 não muda isso sozinha.
 
 Campo opcional da Fase 3: `"coordinator_proposals": true` faz o
 serviço, ao concluir uma missão, gerar e gravar a proposta da
@@ -92,10 +96,12 @@ systemd-run --user --wait --pipe \
   -p LoadCredentialEncrypted=opencode-password:$HOME/.config/systemd/user/opencode-password.cred \
   /usr/bin/python3 .opencode/scripts/coord_dispatcher_auto.py --once
 
-# 2) Ligar a configuração com os defaults da estreia (pago = 0)
+# 2) Ligar a configuração com os defaults atuais (pago = 0).
+#    Copie o bloco deste documento, não de resumo: campo omitido
+#    em arquivo de configuração falha fechado (lição BL-098).
 mkdir -p ~/.local/state/better-talker/dispatcher
 cat > ~/.local/state/better-talker/dispatcher/auto.json <<'JSON'
-{"enabled": true, "max_missions_per_day": 6,
+{"enabled": true, "max_missions_per_day": 12,
  "max_tokens_per_day": 500000, "max_paid_cost_per_day": 0}
 JSON
 

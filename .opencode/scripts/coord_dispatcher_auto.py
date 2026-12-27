@@ -61,9 +61,13 @@ import coord_pilot as pilot  # noqa: E402
 
 DEFAULT_INTERVAL_SECONDS = 30.0
 CONFIG_NAME = "auto.json"
-# Defaults conservadores da estreia (plano da visão do aprovador:
-# orçamento baixo primeiro). Só valem com "enabled": true explícito.
-DEFAULT_MAX_MISSIONS_PER_DAY = 6
+# Defaults só valem com "enabled": true explícito. O teto diário
+# foi calibrado em 27/12/2026 a partir do ciclo BL-098: 6 missões/dia
+# apertaram um único ciclo com correções e revisões repetidas. 12 é
+# ajuste operacional a rever após mais ciclos, não verdade fechada
+# (ver docs/operations/CYCLE_LESSONS_BL098.md). Configuração já
+# gravada em auto.json continua valendo sobre o default.
+DEFAULT_MAX_MISSIONS_PER_DAY = 12
 DEFAULT_MAX_TOKENS_PER_DAY = 500_000
 DEFAULT_MAX_PAID_COST_PER_DAY = 0.0
 

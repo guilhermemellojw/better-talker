@@ -180,6 +180,12 @@ class CoordinatorTest(unittest.TestCase):
         self.assertNotEqual(proposal["agent"], "B")
         self.assertEqual(
             proposal["mission"]["coordinator"]["author_agent"], "B")
+        instructions = proposal["mission"]["instructions"]
+        self.assertIn("já na primeira linha da resposta", instructions)
+        self.assertIn(
+            "RESULTADO MISS-BL098-REVISAO-001 — Veredito: REPROVADO",
+            instructions)
+        self.assertIn("nunca só no fim", instructions)
 
     def test_review_approved_escalates_ready_for_pr_no_merge(self):
         self.record("MISS-BL098-REVISAO-001", stage="revisao",
@@ -198,6 +204,14 @@ class CoordinatorTest(unittest.TestCase):
             source_mission_id="MISS-BL098-REVISAO-001")
         self.assertEqual(proposal["stage"], "correcao")
         self.assertEqual(proposal["agent"], "B")
+
+    def test_verdict_on_first_line_survives_truncated_review(self):
+        # Lição BL-098 (27/12/2026): revisão cortada no meio perdeu o
+        # veredito que só viria no fim; na primeira linha, ele fica.
+        text = ("RESULTADO MISS-BL098-REVISAO-002 — "
+                "Veredito: REPROVADO\n| Critério | Evidência |\n"
+                "| Negação | cortado no meio")
+        self.assertEqual(coord.verdict_of(text), "reprovado")
 
     def test_review_without_verdict_escalates(self):
         self.record("MISS-BL098-REVISAO-001", stage="revisao",
@@ -222,14 +236,17 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIn("bloqueado", proposal["reason"])
 
     def test_cycle_cap_escalates(self):
-        for number in range(1, 7):
+        # Default calibrado no ciclo BL-098: 10 missões/ciclo.
+        self.assertEqual(coord.DEFAULT_MAX_MISSIONS_PER_CYCLE, 10)
+        for number in range(1, 11):
             self.record(f"MISS-BL098-DIAGNOSTICO-{number:03d}",
                         stage="diagnostico", step=number,
                         text="RESULTADO x\nDefeito confirmado.")
         proposal = self.propose(
-            source_mission_id="MISS-BL098-DIAGNOSTICO-006")
+            source_mission_id="MISS-BL098-DIAGNOSTICO-010")
         self.assertEqual(proposal["action"], "escalate")
         self.assertIn("teto do ciclo", proposal["reason"])
+        self.assertIn("10/10", proposal["reason"])
 
     # --- aprovação / kill switch / orçamento ---
 

@@ -325,6 +325,9 @@ class AutoTest(unittest.TestCase):
     def test_defaults_are_conservative_and_paid_zero(self):
         self.write_config()
         config = auto.load_config(self.state)
+        # Default calibrado no ciclo BL-098 (27/12/2026): 12/dia,
+        # a rever após mais ciclos; pago continua 0.
+        self.assertEqual(auto.DEFAULT_MAX_MISSIONS_PER_DAY, 12)
         self.assertEqual(config["max_missions_per_day"],
                          auto.DEFAULT_MAX_MISSIONS_PER_DAY)
         self.assertEqual(config["max_tokens_per_day"],
