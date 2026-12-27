@@ -50,8 +50,14 @@ diagnóstico -> implementação -> revisão -> correção -> revisão
 - **Permissões:** diagnóstico/revisão `read_only`;
   implementação/correção perfil `declared` começando com deny
   total e escrita só nos `paths` declarados.
-- **Teto por ciclo:** default 6 missões e 500 mil tokens por ciclo
-  (`coordinator.json` ao lado do estado); estouro escala.
+- **Veredito na primeira linha:** a missão de revisão exige
+  `RESULTADO <mission_id> — Veredito: ...` como primeira linha da
+  resposta, nunca só no fim — corte de resposta não pode perder o
+  essencial (lição do BL-098, 27/12/2026).
+- **Teto por ciclo:** default 10 missões e 500 mil tokens por ciclo
+  (`coordinator.json` ao lado do estado); estouro escala. O 10 é
+  calibração do ciclo BL-098 (6 apertaram), a rever após mais
+  ciclos — ver [CYCLE_LESSONS_BL098.md](CYCLE_LESSONS_BL098.md).
 - **Escalação quando ambíguo:** diagnóstico sem "defeito
   confirmado/não confirmado", revisão sem veredito explícito, item
   bloqueado/aguardando-decisão, decisão de

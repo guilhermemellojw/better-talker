@@ -42,7 +42,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import coord_dispatcher as disp  # noqa: E402
 
 CONFIG_NAME = "coordinator.json"
-DEFAULT_MAX_MISSIONS_PER_CYCLE = 6
+# Calibração de 27/12/2026 a partir do ciclo BL-098: 6 missões não
+# comportaram diagnóstico, implementação, duas revisões úteis, uma
+# revisão cortada e correções. 10 é ajuste operacional a rever após
+# mais ciclos, não constante fechada (ver CYCLE_LESSONS_BL098.md).
+DEFAULT_MAX_MISSIONS_PER_CYCLE = 10
 DEFAULT_MAX_TOKENS_PER_CYCLE = 500_000
 AGENTS = ("A", "B", "C", "D", "E")
 STAGES = ("diagnostico", "implementacao", "revisao", "correcao")
@@ -214,7 +218,13 @@ def stage_of(record: dict[str, Any]) -> Optional[str]:
 
 
 def verdict_of(text: str) -> Optional[str]:
-    """Veredito explícito da revisão; ambíguo devolve None."""
+    """Veredito explícito da revisão; ambíguo devolve None.
+
+    A missão pede o veredito já na primeira linha, junto do marcador
+    ``RESULTADO``; assim, uma resposta cortada no meio ainda carrega
+    o essencial. A busca continua aceitando o formato antigo para
+    resultados já gravados, e o primeiro veredito encontrado vence.
+    """
     found = re.search(
         r"veredito[:\s]*\*?\*?(APROVADO COM RESSALVAS|APROVADO|"
         r"REPROVADO)\b", text or "", re.IGNORECASE)
@@ -353,11 +363,16 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             "Revisão independente (autor diferente do revisor): "
             "verifique o delta local contra o critério de aceite e o "
             "resultado anterior (abaixo), critério a critério com "
-            "arquivo e linhas. Veredito explícito obrigatório: "
-            "'Veredito: APROVADO', 'Veredito: APROVADO COM "
-            "RESSALVAS' ou 'Veredito: REPROVADO', com correção "
-            "pontual sugerida para cada defeito, sem aplicar. Não "
-            f"aprove por cortesia.\n\nResultado anterior:\n{excerpt}")
+            "arquivo e linhas. Veredito explícito obrigatório já "
+            "na primeira linha da resposta, no formato exato "
+            f"'RESULTADO {mission_id} — Veredito: APROVADO', "
+            f"'RESULTADO {mission_id} — Veredito: APROVADO COM "
+            f"RESSALVAS' ou 'RESULTADO {mission_id} — Veredito: "
+            "REPROVADO' — nunca só no fim, para um corte da "
+            "resposta não perder o essencial. Depois detalhe "
+            "critério a critério, com correção pontual sugerida "
+            "para cada defeito, sem aplicar. Não aprove por "
+            f"cortesia.\n\nResultado anterior:\n{excerpt}")
         scope = f"somente leitura; revisão independente do {item['id']}"
         profile, permissions = "read_only", None
     else:  # correcao
@@ -369,8 +384,15 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         scope = f"escrita somente em {paths_text}; correção pontual"
         profile = "declared"
         permissions = _declared_permissions(worktree, paths)
-    instructions += (f"\n\nAo concluir, responda começando com "
-                     f"'RESULTADO {mission_id}'.")
+    if stage == "revisao":
+        instructions += (
+            f"\n\nAo concluir, a primeira linha da resposta deve "
+            f"ser exatamente 'RESULTADO {mission_id} — Veredito: "
+            "<APROVADO|APROVADO COM RESSALVAS|REPROVADO>', antes "
+            "de qualquer detalhe.")
+    else:
+        instructions += (f"\n\nAo concluir, responda começando com "
+                         f"'RESULTADO {mission_id}'.")
     mission: dict[str, Any] = {
         "mission_id": mission_id,
         "agent": agent,

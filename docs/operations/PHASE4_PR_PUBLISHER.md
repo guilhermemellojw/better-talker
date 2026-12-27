@@ -61,6 +61,11 @@ chmod 600 ~/.config/systemd/user/github-token.cred
 
 ### 3) Ligar (decisão expressa, kill switch testado antes)
 
+Copie o bloco abaixo deste documento, não de resumo: em 27/12/2026
+um `pr.json` montado de resumo omitiu `owner`/`repo`/`base` e o
+serviço registrou `disabled` até conferir contra este doc (ver
+[CYCLE_LESSONS_BL098.md](CYCLE_LESSONS_BL098.md)).
+
 ```bash
 cd ~/Documentos/better-talker/repo
 echo ">>> Instalando a unidade e ligando o pr.json <<<"
