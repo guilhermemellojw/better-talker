@@ -197,11 +197,58 @@ class PublisherTest(unittest.TestCase):
         first = pub.publish_from_proposals(
             state_path=self.state, git_factory=lambda wt: git,
             github=FakeGitHub())
+        git._status = ""  # commit da publicação limpou o worktree
         second = pub.publish_from_proposals(
             state_path=self.state, git_factory=lambda wt: git,
             github=FakeGitHub())
         self.assertEqual(len(first), 1)
         self.assertEqual(second, [])
+
+    def _proposta(self, source):
+        directory = pub.proposals_dir(self.state)
+        os.makedirs(directory, exist_ok=True)
+        proposal = {"action": "pronto_para_pr", "item_id": "BL-098",
+                    "title": "BL-098: correção", "worktree": "/wt",
+                    "paths": ["src/A.kt"],
+                    "source_mission_id": source}
+        with open(os.path.join(directory, "p.json"), "w") as handle:
+            json.dump(proposal, handle)
+
+    def test_correcao_de_ci_republica_na_mesma_branch(self):
+        # Caso real BL-098/#149: CI vermelho, correção aprovada em
+        # nova revisão (nova fonte) precisa republicar na mesma
+        # branch reusando o PR, sem limpar pr-state.json na mão.
+        self.enable(max_prs_per_day=1)
+        self._proposta("MISS-BL098-REVISAO-004")
+        git = FakeGit(status=" M src/A.kt\n")
+        first = pub.publish_from_proposals(
+            state_path=self.state, git_factory=lambda wt: git,
+            github=FakeGitHub())
+        self.assertEqual(len(first), 1)
+        self.assertTrue(first[0]["pr_created"])
+        # Mesma fonte: não republica.
+        again = pub.publish_from_proposals(
+            state_path=self.state, git_factory=lambda wt: git,
+            github=FakeGitHub())
+        self.assertEqual(again, [])
+        # Correção nova aprovada: republica reusando o PR aberto e
+        # sem consumir o teto diário de PRs novos.
+        self._proposta("MISS-BL098-REVISAO-005")
+        github = FakeGitHub(existing={"number": 200,
+                                      "html_url": "https://x/200"})
+        second = pub.publish_from_proposals(
+            state_path=self.state, git_factory=lambda wt: git,
+            github=github)
+        self.assertEqual(len(second), 1)
+        self.assertFalse(second[0]["pr_created"])
+        self.assertEqual(second[0]["pr_number"], 200)
+        self.assertEqual(second[0]["branch"], first[0]["branch"])
+        self.assertEqual(second[0]["published_on"],
+                         first[0]["published_on"])
+        state = pub.load_pr_state(self.state)
+        self.assertEqual(
+            state["prs"][first[0]["branch"]]["source_mission_id"],
+            "MISS-BL098-REVISAO-005")
 
 
 if __name__ == "__main__":

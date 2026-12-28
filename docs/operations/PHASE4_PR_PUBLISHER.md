@@ -21,7 +21,12 @@ com worktree e `paths` declarados. O publicador
    mudança staged fora dos paths declarados bloqueia; arquivo sujo
    fora do escopo fica intocado e é reportado;
 3. commit **só dos paths declarados**, push da branch, abertura do PR
-   (PR já aberto para a branch é reusado — idempotente);
+   (PR já aberto para a branch é reusado — idempotente). Correção de
+   CI aprovada em nova revisão chega como proposta com
+   `source_mission_id` novo e **republica na mesma branch** reusando
+   o PR aberto, sem consumir o teto de PRs novos do dia e sem
+   precisar limpar `pr-state.json` na mão (defeito de campo do
+   BL-098/#149, corrigido em 28/12/2026); mesma fonte não republica;
 4. acompanha o CI (check-runs + status combinados); verde escala
    `pronto_para_merge` em
    `~/.local/state/better-talker/escalations/` e no journal — quem
