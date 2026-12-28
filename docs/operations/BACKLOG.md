@@ -173,12 +173,11 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 | 7 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
 | 8 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
 | 9 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 10 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fase 4 preparada, desligada) |
+| 10 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fases 2–4 ligadas e provadas; fase 5 pendente) |
 
 \* candidato a P0 se o diagnóstico confirmar exposição na main.
 
-Decisões aguardando Guilherme: BL-091, BL-112, BL-113+116, BL-119,
-BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
+Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ---
 
@@ -392,17 +391,16 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
 - **Critério de aceite:** os do plano da visão do aprovador por fase;
   critério final: uma semana em que Guilherme só tocou em aprovações.
 - **Evidência:** prova em campo e medição registrada por fase.
-- **Estado/próxima ação:** `em-ciclo` — Fase 2 ligada e provada em
-  campo em 27/12/2026 (ciclo completo do BL-106 pela fila autônoma,
-  merge do #145 autorizado por Guilherme); Fase 3 preparada em modo
-  proposta aprovada (resultado em arquivo + coordenador pela
-  receita, `docs/operations/PHASE3_COORDINATOR.md`), aguardando
-  merge e prova em campo; Fase 3 mergeada (#146) e estreada em
-  campo em 27/12/2026; Fase 4 preparada DESLIGADA (publicador de PR
-  com token fine-grained sem merge, shell restrito, CI acompanhado
-  até `pronto_para_merge`, `docs/operations/PHASE4_PR_PUBLISHER.md`),
-  aguardando merge, criação/cifra do token e ativação por Guilherme;
-  Fase 5 (caixa de aprovação com controles) depois.
+- **Estado/próxima ação:** `em-ciclo` — Fases 2, 3 e 4 ligadas e
+  provadas em campo em 27/12/2026 (BL-106 pela fila autônoma, merge
+  do #145; coordenador pela receita no #146; publicador de PR no
+  #147 publicando o #149 do BL-098, acompanhando o CI até
+  `pronto_para_merge`, merge autorizado por Guilherme). Defeito de
+  campo do publicador — não republicar correção de CI na mesma
+  branch já publicada — corrigido em 28/12/2026: proposta com
+  `source_mission_id` novo republica reusando o PR aberto. Fase 5
+  (caixa/painel de aprovação com controles) é o próximo passo da
+  automação, depois do BL-101.
 - **Decisão de Guilherme:** cada aumento de autonomia e os merges.
 
 ---

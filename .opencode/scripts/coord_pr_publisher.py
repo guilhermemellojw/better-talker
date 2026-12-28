@@ -360,7 +360,8 @@ def publish(*, state_path: str, worktree: str, item_id: str,
             token_file: Optional[str] = None,
             git: Optional[GitRunner] = None,
             github: Optional[GitHubClient] = None,
-            today: Optional[str] = None) -> dict[str, Any]:
+            today: Optional[str] = None,
+            source_mission_id: Optional[str] = None) -> dict[str, Any]:
     """Commit dos paths declarados + push + PR. Idempotente."""
     if os.path.exists(shadow.paused_path(state_path)):
         return {"mode": "pr_publisher", "paused": True, "posts": 0,
@@ -448,10 +449,12 @@ def publish(*, state_path: str, worktree: str, item_id: str,
         "pr_number": pr.get("number"), "pr_url": pr.get("html_url"),
         "pr_created": created, "ci_state": "pending",
         "published_on": (existing or {}).get("published_on") or today,
+        "source_mission_id": source_mission_id
+        or (existing or {}).get("source_mission_id"),
     }
     state["prs"][branch] = {k: record[k] for k in (
         "item_id", "branch", "head_sha", "pr_number", "pr_url",
-        "published_on")}
+        "published_on", "source_mission_id")}
     state["prs"][branch]["ci_state"] = "pending"
     save_pr_state(state_path, state)
     return record
@@ -524,12 +527,22 @@ def publish_from_proposals(*, state_path: str,
                            git_factory: Optional[Callable] = None,
                            github: Optional[GitHubClient] = None,
                            ) -> list[dict]:
-    """Publica propostas pronto_para_pr ainda não publicadas."""
+    """Publica propostas pronto_para_pr novas ou com correção nova.
+
+    Branch já publicada não é pulada para sempre: quando a proposta
+    traz um ``source_mission_id`` diferente do registrado (correção
+    de CI aprovada em nova revisão, caso real do BL-098/#149), a
+    correção é commitada e pushada na mesma branch, reusando o PR
+    aberto. Mesma fonte = já publicado, não republica. Proposta sem
+    fonte só republica se houver mudança suja nos paths declarados
+    ou HEAD diferente do registrado, para não entrar em loop.
+    """
     directory = proposals_dir(state_path)
     results = []
     if not os.path.isdir(directory):
         return results
     state = load_pr_state(state_path)
+    processed: set[str] = set()
     for name in sorted(os.listdir(directory)):
         if not name.endswith(".json"):
             continue
@@ -543,9 +556,23 @@ def publish_from_proposals(*, state_path: str,
             continue
         branch = proposal.get("branch") or branch_for_item(
             proposal["item_id"], proposal.get("title", ""))
-        if branch in state["prs"]:
+        if branch in processed:
             continue
         worktree = proposal.get("worktree") or ""
+        existing = state["prs"].get(branch)
+        if existing:
+            source = proposal.get("source_mission_id")
+            if source and source == existing.get("source_mission_id"):
+                continue
+            if not source:
+                git = git_factory(worktree) if git_factory \
+                    else GitRunner(worktree)
+                staged, other = dirty_paths(git)
+                declared = set(proposal.get("paths") or [])
+                head = git.run(["rev-parse", "HEAD"]).strip()
+                if not (declared & set(staged + other)) and \
+                        head == existing.get("head_sha"):
+                    continue
         results.append(publish(
             state_path=state_path, worktree=worktree,
             item_id=proposal["item_id"],
@@ -558,7 +585,10 @@ def publish_from_proposals(*, state_path: str,
             paths=proposal.get("paths") or [], branch=branch,
             config_file=config_file, token_file=token_file,
             git=git_factory(worktree) if git_factory else None,
-            github=github))
+            github=github,
+            source_mission_id=proposal.get("source_mission_id")))
+        processed.add(branch)
+        state = load_pr_state(state_path)
     return results
 
 
