@@ -53,7 +53,12 @@ diagnóstico -> implementação -> revisão -> correção -> revisão
 - **Veredito na primeira linha:** a missão de revisão exige
   `RESULTADO <mission_id> — Veredito: ...` como primeira linha da
   resposta, nunca só no fim — corte de resposta não pode perder o
-  essencial (lição do BL-098, 27/12/2026).
+  essencial (lição do BL-098, 27/12/2026). O diagnóstico segue a
+  mesma regra: `RESULTADO <mission_id> — Defeito confirmado` (ou
+  `não confirmado`) na primeira linha. E o coordenador lê o arquivo
+  de resultado inteiro ao procurar o veredito — cortar o texto antes
+  do marcador `RESULTADO` descartava o veredito de diagnóstico
+  válido e escalava como "ambíguo" (BL-101, 28/12/2026).
 - **Teto por ciclo:** default 10 missões e 500 mil tokens por ciclo
   (`coordinator.json` ao lado do estado); estouro escala. O 10 é
   calibração do ciclo BL-098 (6 apertaram), a rever após mais

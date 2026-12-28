@@ -194,10 +194,10 @@ def read_result_text(state_path: str, record: dict[str, Any],
         if path and os.path.isfile(path):
             with open(path, encoding="utf-8") as handle:
                 content = handle.read()
-            marker = f"RESULTADO {record['mission_id']}"
-            index = content.find(marker)
-            return (content[index:].strip() if index >= 0
-                    else content.strip()), path
+            # Texto integral: o veredito pode vir antes do marcador
+            # RESULTADO (diagnóstico BL-101, 28/12/2026) e cortá-lo
+            # transformava diagnóstico válido em "ambíguo".
+            return content.strip(), path
     result = record.get("result") or {}
     text = result.get("text")
     if isinstance(text, str) and text.strip():
@@ -235,11 +235,14 @@ def verdict_of(text: str) -> Optional[str]:
 
 def diagnosis_confirmed(text: str) -> Optional[bool]:
     blob = _norm(text or "")
-    if re.search(r"defeito (nao confirmado|inexistente|nao existe|"
-                 r"nao reproduz)", blob):
-        return False
-    if re.search(r"defeito confirmado|confirmado[.:]|exposicao "
-                 r"confirmada", blob):
+    # Primeiro veredito explícito vence: um "não confirmado" citado
+    # depois no detalhe não pode derrubar o veredito da abertura.
+    found = re.search(
+        r"defeito (nao confirmado|inexistente|nao existe|"
+        r"nao reproduz|confirmado)|exposicao confirmada", blob)
+    if found:
+        return found.group(1) in (None, "confirmado")
+    if re.search(r"confirmado[.:]", blob):
         return True
     return None
 
@@ -343,9 +346,14 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             "Diagnóstico somente leitura: confirme ou negue o defeito "
             "na main atual com arquivo e linhas, onde ele nasce, o "
             "delta mínimo sugerido sem aplicar e sobreposição com "
-            "itens da mesma família se visível nos paths. Comece a "
-            "resposta com 'Defeito confirmado' ou 'Defeito não "
-            "confirmado'.")
+            "itens da mesma família se visível nos paths. Veredito "
+            "explícito obrigatório já na primeira linha da resposta, "
+            "no formato exato "
+            f"'RESULTADO {mission_id} — Defeito confirmado' ou "
+            f"'RESULTADO {mission_id} — Defeito não confirmado' "
+            "— nunca só no fim, para um corte da resposta não "
+            "perder o essencial. Depois detalhe arquivo, linhas e "
+            "delta mínimo sugerido.")
         scope = f"somente leitura; diagnóstico do {item['id']}"
         profile, permissions = "read_only", None
     elif stage == "implementacao":
@@ -390,6 +398,13 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             f"ser exatamente 'RESULTADO {mission_id} — Veredito: "
             "<APROVADO|APROVADO COM RESSALVAS|REPROVADO>', antes "
             "de qualquer detalhe.")
+    elif stage == "diagnostico":
+        instructions += (
+            f"\n\nAo concluir, a primeira linha da resposta deve "
+            f"ser exatamente 'RESULTADO {mission_id} — Defeito "
+            "confirmado' ou "
+            f"'RESULTADO {mission_id} — Defeito não confirmado', "
+            "antes de qualquer detalhe.")
     else:
         instructions += (f"\n\nAo concluir, responda começando com "
                          f"'RESULTADO {mission_id}'.")
