@@ -50,6 +50,8 @@ sealed interface GlobalRoute {
     data object ReadSpeech : GlobalRoute
     /** P3: ler o tópico selecionado (se não houver, VM pede escolha). */
     data object ReadTopic : GlobalRoute
+    /** BL-098: leitura determinística do acervo local (sem provider/esboço). */
+    data class ReadLibrary(val query: String) : GlobalRoute
     data class Chat(val text: String) : GlobalRoute
     data class Confirm(val pending: GlobalPending) : GlobalRoute
     data object Cancel : GlobalRoute
@@ -133,6 +135,11 @@ object GlobalIntentRouter {
         "ler o topico", "leia o topico", "ler o topico selecionado",
         "leia o topico selecionado", "ler topico selecionado",
     )
+    private val READ_LIBRARY_HINTS = listOf(
+        "ler a biblia", "leia a biblia", "ler biblia", "leia biblia",
+        "leitura biblica", "texto biblico", "ler na biblia", "leia na biblia",
+        "o que diz a biblia", "o que a biblia diz",
+    )
     fun route(
         text: String,
         notes: List<GlobalNote>,
@@ -143,41 +150,49 @@ object GlobalIntentRouter {
         if (norm.isBlank()) return GlobalRoute.Chat(text)
         val bound = notes.firstOrNull { it.id == boundNoteId }
 
+        // Anti-interceptação (#136/BL-098): frase negada nunca vira comando
+        // (ajuda/listar/configurar/treinar/apresentar/abrir/preparo/criar/
+        // leitura nem seleção de nota pendente); segue como conversa.
+        // No pendente, isYes/isNo têm precedência sobre a negação.
+        val isNegation = isNegated(norm)
+
         if (pending != null) {
             if (isYes(norm)) return GlobalRoute.Confirm(pending)
             if (isNo(norm)) return GlobalRoute.Cancel
+            if (isNegation) return GlobalRoute.Chat(text)
             if (pending is GlobalPending.ChooseNote) {
                 resolveChoice(text, pending)?.let { return it }
             }
         }
 
+        if (isNegation) return GlobalRoute.Chat(text)
+
         if (HELP_HINTS.any { norm.contains(it) }) return GlobalRoute.Help
         if (LIST_HINTS.any { norm.contains(it) }) return GlobalRoute.ListNotes
         if (CONFIG_AI_HINTS.any { norm.contains(it) }) return GlobalRoute.ConfigureAi
-        val isNegation = norm.startsWith("nao") || " nao " in " $norm "
-        if (!isNegation) {
-            if (REPEAT_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.RepeatLast
-            if (READ_SPEECH_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadSpeech
-            if (READ_TOPIC_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadTopic
-            if (READ_LAST_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.ReadLast
-        }
 
-        if (!isNegation) {
-            // Biblioteca: só navegação explícita.
-            if (norm.contains("biblioteca") && !norm.contains("esboc") && !norm.contains("nota")) {
-                if (norm == "biblioteca" ||
-                    norm.contains("abrir") || norm.contains("abre") || norm.contains("abra") ||
-                    norm.contains("ir para") || norm.startsWith("ir ") ||
-                    norm.contains("quero") || norm.contains("mostrar") || norm.contains("mostra")
-                ) {
-                    return GlobalRoute.OpenLibrary
-                }
+        if (REPEAT_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.RepeatLast
+        if (READ_SPEECH_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadSpeech
+        if (READ_TOPIC_HINTS.any { norm.contains(it) }) return GlobalRoute.ReadTopic
+        if (READ_LAST_HINTS.any { norm == it || norm.contains(it) }) return GlobalRoute.ReadLast
+        // BL-098: leitura do acervo antes das rotas de nota/navegação,
+        // para “ler/leia …” não ser interceptado como abrir/treinar.
+        if (isReadLibraryIntent(norm, text)) return GlobalRoute.ReadLibrary(text)
+
+        // Biblioteca: só navegação explícita.
+        if (norm.contains("biblioteca") && !norm.contains("esboc") && !norm.contains("nota")) {
+            if (norm == "biblioteca" ||
+                norm.contains("abrir") || norm.contains("abre") || norm.contains("abra") ||
+                norm.contains("ir para") || norm.startsWith("ir ") ||
+                norm.contains("quero") || norm.contains("mostrar") || norm.contains("mostra")
+            ) {
+                return GlobalRoute.OpenLibrary
             }
-            // Meus esboços: se fala de "meus esboc(os)" como alvo de navegação/lista
-            val hasMeusEsboc = norm.contains("meus esboc") || (norm.contains("esboc") && norm.contains("meus"))
-            if (hasMeusEsboc && !norm.contains("abrir o esboc") && !norm.contains("abrir a nota") && !norm.contains("revis")) {
-                return GlobalRoute.OpenMyOutlines
-            }
+        }
+        // Meus esboços: se fala de "meus esboc(os)" como alvo de navegação/lista
+        val hasMeusEsboc = norm.contains("meus esboc") || (norm.contains("esboc") && norm.contains("meus"))
+        if (hasMeusEsboc && !norm.contains("abrir o esboc") && !norm.contains("abrir a nota") && !norm.contains("revis")) {
+            return GlobalRoute.OpenMyOutlines
         }
 
         if (PREPARE_HINTS.any { norm.contains(it) }) return GlobalRoute.OpenPrepare
@@ -277,6 +292,29 @@ object GlobalIntentRouter {
                     it !in STOPWORDS_PT && it !in COMMAND_WORDS
             }
             .distinct()
+
+    /**
+     * BL-098: “ler/leia <termos>” ou consulta bíblica explícita, exceto quando
+     * o alvo é esboço/discurso/tópico (rotas próprias acima/abaixo).
+     */
+    private fun isReadLibraryIntent(norm: String, text: String): Boolean {
+        if (norm.contains("esboc") || norm.contains("discurso") || norm.contains("topico")) {
+            return false
+        }
+        if (READ_LIBRARY_HINTS.any { norm.contains(it) }) return true
+        val hasReadVerb = norm.split(' ').any { it == "ler" || it == "leia" }
+        return hasReadVerb && significantTokens(text).isNotEmpty()
+    }
+
+    private fun isNegated(norm: String): Boolean =
+        norm.startsWith("nao") || " nao " in " $norm "
+
+    /** Negação (#136); o ViewModel reaplica no desvio determinístico de chat(). */
+    internal fun isNegatedText(text: String): Boolean = isNegated(normalizeText(text))
+
+    /** Leitura explícita do acervo (BL-098), para reaplicar no chat() do ViewModel. */
+    internal fun isExplicitReadLibraryIntent(text: String): Boolean =
+        isReadLibraryIntent(normalizeText(text), text)
 
     private fun isYes(norm: String): Boolean =
         norm in YES || YES.any { norm.startsWith("$it ") }
