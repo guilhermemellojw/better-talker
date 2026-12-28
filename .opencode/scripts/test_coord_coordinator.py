@@ -163,6 +163,32 @@ class CoordinatorTest(unittest.TestCase):
         self.assertIn("Defeito confirmado", mission["instructions"])
         self.assertIn("sem commit", mission["instructions"])
 
+    def test_diagnosis_verdict_before_result_marker_counts(self):
+        # Regressão BL-101 (28/12/2026): o agente pôs o veredito antes
+        # do marcador RESULTADO e o coordenador o cortava, escalando
+        # um diagnóstico válido como "ambíguo".
+        record = self.record(
+            "MISS-BL098-DIAGNOSTICO-001", stage="diagnostico", agent="A",
+            text="Defeito confirmado com base no item.\n\n"
+                 "Detalhe: o defeito não se reproduz nesta branch.\n\n"
+                 "RESULTADO MISS-BL098-DIAGNOSTICO-001\n"
+                 "Resumo sem repetir o veredito.")
+        disp.write_result_file(self.state, record, record["result"])
+        state = disp.load_state(self.state)
+        state["missions"][record["mission_id"]] = record
+        disp._write_state(self.state, state)
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-DIAGNOSTICO-001")
+        self.assertEqual(proposal["stage"], "implementacao")
+
+    def test_diagnosis_instruction_demands_verdict_first_line(self):
+        proposal = self.propose()
+        instructions = proposal["mission"]["instructions"]
+        self.assertIn(
+            "RESULTADO MISS-BL098-DIAGNOSTICO-001 — Defeito confirmado",
+            instructions)
+        self.assertIn("já na primeira linha da resposta", instructions)
+
     def test_diagnosis_not_confirmed_escalates(self):
         self.record("MISS-BL098-DIAGNOSTICO-001", stage="diagnostico",
                     text="RESULTADO x\nDefeito não confirmado.")
