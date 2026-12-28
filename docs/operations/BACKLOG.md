@@ -183,26 +183,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ## Itens
 
-### BL-101 — Leitura bíblica contextual não depende de esboço (PR #101)
-
-- **Tipo/prioridade:** correção · P1
-- **Valor:** "Leia João 17:17" no chat da nota exigia esboço mesmo com
-  TNM indexada; causa é ordem de guard em
-  `CopilotViewModel.answerAsk()`.
-- **Risco:** médio pelo arquivo (11,5 mil linhas; diagnóstico caro se
-  explorar — escopo fechado e leitura por faixa obrigatórios). Delta
-  contra a base: +162/−1, 3 arquivos.
-- **Dependências:** nenhuma; família BL-106 (BL-098 concluído no #149).
-- **Paths prováveis:** `ui/copilot/CopilotViewModel.kt` (faixa do
-  guard), testes `BibleContextOutline*` equivalentes.
-- **Critério de aceite:** leitura direta no chat da nota funciona sem
-  esboço vinculado; guard de esboço continua valendo onde a pergunta
-  depende dele, com teste negativo.
-- **Evidência:** diagnóstico por faixa, testes fail-first, revisão
-  independente, CI verde.
-- **Estado/próxima ação:** `pronto` — diagnóstico fechado na faixa do
-  guard.
-- **Decisão de Guilherme:** só o merge.
 
 ### BL-093 — Parcial cancelada nunca é elegível (PR #93)
 
@@ -400,7 +380,11 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   branch já publicada — corrigido em 28/12/2026: proposta com
   `source_mission_id` novo republica reusando o PR aberto. Fase 5
   (caixa/painel de aprovação com controles) é o próximo passo da
-  automação, depois do BL-101.
+  automação. BL-101 encerrado em 28/12/2026 pelo ciclo autônomo
+  (diagnóstico, implementação só-testes, revisão aprovada, PR #153
+  mergeado com CI verde); defeito do coordenador que cortava o
+  veredito do diagnóstico corrigido no #152 e P57 registrada no
+  #154.
 - **Decisão de Guilherme:** cada aumento de autonomia e os merges.
 
 
