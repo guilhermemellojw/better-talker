@@ -403,6 +403,48 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   automação, depois do BL-101.
 - **Decisão de Guilherme:** cada aumento de autonomia e os merges.
 
+
+### AUTO-6 — P57: supervisor conversacional e agente mentor
+
+- **Tipo/prioridade:** automação · P2 (direção de médio prazo de
+  Guilherme, registrada em 28/12/2026: criar e manter projetos com
+  este sistema autônomo, ele só autorizando merges e decisões
+  importantes)
+- **Valor:** Guilherme não tem formação em desenvolvimento e precisa
+  conversar com o supervisor para trocar ideias e desenvolver
+  raciocínio antes de virar missão. Dois chapéus no mesmo agente:
+  supervisor operacional (fila, estado, propostas, resultados) e
+  mentor (explica o que os agentes fizeram e por quê em linguagem
+  acessível, ensina no caminho a cada ciclo, traduz escalações e
+  reprovações em opções reais de decisão). Da conversa podem nascer
+  itens de backlog e propostas de missão — aprovação continua de
+  Guilherme; mentor nunca mergeia nem decide por ele. Hoje esse papel
+  é exercido fora do sistema (chat com Pedinte); a P57 o formaliza
+  dentro, morando no painel da Fase 5.
+- **Risco:** mentor virar atalho que decide pelo mantenedor ou
+  enfraquecer as travas da D-016; conversa não pode enfileirar,
+  mergear nem aumentar autonomia sem aprovação expressa. Contexto
+  do mentor é somente leitura sobre backlog, decisões e resultados.
+- **Dependências:** Fase 5 (painel de aprovação com controles) como
+  casa da conversa; P55 para o mesmo mentor atender vários projetos
+  com isolamento. Gargalo irmão registrado: testes físicos no
+  dispositivo Android seguem manuais — desenho em camadas (unitário/
+  screenshot no CI, instrumentado em emulador, smoke via adb no
+  aparelho conectado, manual só para hardware: microfone, voz,
+  permissões), a detalhar em item próprio quando priorizado.
+- **Paths prováveis:** a definir no desenho da Fase 5.
+- **Critério de aceite:** Guilherme conversa com o supervisor/mentor
+  no painel, entende o estado e as opções de um ciclo real sem ler
+  saída de terminal, e uma ideia nascida da conversa vira item de
+  backlog aprovado por ele — sem nenhuma ação autônoma além de
+  propor.
+- **Evidência:** uso em campo em pelo menos um ciclo completo,
+  registrado como nas fases anteriores.
+- **Estado/próxima ação:** `bloqueado` — registrar a direção agora;
+  desenhar junto com a Fase 5, depois do BL-101.
+- **Decisão de Guilherme:** desenho, cada aumento de autonomia e os
+  merges.
+
 ---
 
 ## Decisões aguardando Guilherme
