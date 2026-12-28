@@ -164,17 +164,16 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 
 | # | Item | Tipo | Prio | Estado |
 |---|---|---|---|---|
-| 1 | BL-098 leitura bíblica no assistente global (#98) | correção | P1 | pronto |
-| 2 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
-| 3 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
-| 4 | BL-096 elegibilidade de card / referente AI-09 (#96) | TRUST | P1* | pronto |
-| 5 | BL-102 referente persistido validado por hash (#102) | TRUST | P1* | pronto |
-| 6 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
-| 7 | BL-109 captura de mic sem falso positivo (#109) | correção/UX | P1 | pronto |
-| 8 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
-| 9 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
-| 10 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 11 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fase 4 preparada, desligada) |
+| 1 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
+| 2 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
+| 3 | BL-096 elegibilidade de card / referente AI-09 (#96) | TRUST | P1* | pronto |
+| 4 | BL-102 referente persistido validado por hash (#102) | TRUST | P1* | pronto |
+| 5 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
+| 6 | BL-109 captura de mic sem falso positivo (#109) | correção/UX | P1 | pronto |
+| 7 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
+| 8 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
+| 9 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
+| 10 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fase 4 preparada, desligada) |
 
 \* candidato a P0 se o diagnóstico confirmar exposição na main.
 
@@ -185,27 +184,6 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
 
 ## Itens
 
-### BL-098 — Leitura bíblica determinística no assistente global (PR #98)
-
-- **Tipo/prioridade:** correção · P1
-- **Valor:** "Leia João 17:17" no assistente global caía no chat
-  genérico por falta de intenção de leitura determinística.
-- **Risco:** médio — mexe no roteador global alterado pelo #136
-  (comandos de voz); conferir sobreposição é parte do diagnóstico.
-  Delta contra a base da pilha: +262/−0, 5 arquivos.
-- **Dependências:** nenhuma; executar junto da família BL-101/BL-106
-  conferindo redundância entre os três.
-- **Paths prováveis:** `ui/assistant/GlobalAssistantViewModel.kt`,
-  `GlobalBibleRead.kt`, `GlobalIntentRouter.kt` e testes.
-- **Critério de aceite:** leitura determinística responde do acervo
-  local sem provider e sem esboço; comandos globais do #136 sem
-  regressão (negações e anti-interceptação preservados).
-- **Evidência:** diagnóstico, testes do roteador, revisão
-  independente, CI verde.
-- **Estado/próxima ação:** `pronto` — diagnóstico com sobreposição
-  ao #136 mapeada.
-- **Decisão de Guilherme:** só o merge.
-
 ### BL-101 — Leitura bíblica contextual não depende de esboço (PR #101)
 
 - **Tipo/prioridade:** correção · P1
@@ -215,7 +193,7 @@ BL-099, BL-111, BL-073, BL-123 (seção própria abaixo).
 - **Risco:** médio pelo arquivo (11,5 mil linhas; diagnóstico caro se
   explorar — escopo fechado e leitura por faixa obrigatórios). Delta
   contra a base: +162/−1, 3 arquivos.
-- **Dependências:** nenhuma; família BL-098/BL-106.
+- **Dependências:** nenhuma; família BL-106 (BL-098 concluído no #149).
 - **Paths prováveis:** `ui/copilot/CopilotViewModel.kt` (faixa do
   guard), testes `BibleContextOutline*` equivalentes.
 - **Critério de aceite:** leitura direta no chat da nota funciona sem
