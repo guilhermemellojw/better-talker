@@ -267,7 +267,7 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Estado/próxima ação:** `pronto` para diagnóstico de extração;
   implementação só com plano de fatiamento se o delta não couber num
   ciclo revisável.
-- **Decisão de Guilherme:** autorização de dispositivo e merge.
+- **Decisão de Guilherme:** autorizou em 29/12/2026 o teste no aparelho e o ciclo; merge segue com autorização expressa no painel.
 
 ### BL-115 — Feedback do ensaio em blocos acionáveis (PR #115)
 
