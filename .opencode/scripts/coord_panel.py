@@ -732,6 +732,7 @@ def merge_pr(pr_url, runner=subprocess.run):
               "authorized_by": "painel",
               "at": datetime.datetime.now().isoformat(timespec="seconds")}
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    _PR_LIST_CACHE[0] = 0
     log = STATE_DIR / "approvals.jsonl"
     with log.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
