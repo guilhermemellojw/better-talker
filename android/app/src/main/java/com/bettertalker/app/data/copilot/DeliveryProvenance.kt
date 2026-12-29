@@ -39,7 +39,7 @@ data class DeliveryProvenance(
         text: String,
         scopeId: String? = null,
     ): Boolean = !rejected && this.noteId == noteId && binds(text) &&
-        (this.scopeId == null || scopeId == null || this.scopeId == scopeId)
+        this.scopeId == scopeId
 
     /** Contrato único de inserção: nota, origem, alvo, escopo e conteúdo. */
     fun authorizesCard(
@@ -47,8 +47,8 @@ data class DeliveryProvenance(
         targetKey: String?,
         text: String,
         scopeId: String? = null,
-    ): Boolean = !rejected && matches(noteId, targetKey) && binds(text) &&
-        (this.scopeId == null || scopeId == null || this.scopeId == scopeId)
+    ): Boolean = !rejected && targetKey != null && matches(noteId, targetKey) &&
+        binds(text) && this.scopeId == scopeId
 
     /**
      * Troca de alvo só com autorização explícita do usuário; um mero
@@ -77,6 +77,7 @@ data class DeliveryProvenance(
         expectedText: String? = null,
     ): DeliveryProvenance? {
         if (expectedText != null && currentPayload["text"] != expectedText) return null
+        currentPayload["text"]?.let { if (!expected.binds(it)) return null }
         val current = fromPayload(currentPayload) ?: return null
         if (current.rejected || current != expected) return null
         return current
