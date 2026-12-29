@@ -384,8 +384,8 @@ window.abrirLive=function(id){{
   const pertoFim=window._seguindo!==false;
   document.getElementById('live-down').hidden=pertoFim;
   if(pertoFim)
-   body.scrollTo({{top:body.scrollHeight,behavior:'smooth'}});}};
- load(); clearInterval(box._timer); box._timer=setInterval(load,3000);}};
+   body.scrollTop=body.scrollHeight;}};
+ load(); clearInterval(box._timer); box._timer=setInterval(load,1000);}};
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=()=>{{
  const id=d.dataset.mission; if(id)abrirLive(id);}});
 const liveSalva=sessionStorage.getItem('live');
