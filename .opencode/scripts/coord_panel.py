@@ -274,11 +274,11 @@ def render(snap: dict) -> str:
         when = str(m.get("when") or "")[:16].replace("T", " ")
         mission_rows.append(
             f"<tr><td class=nowrap>{_esc(when)}</td>"
-            f"<td>{_esc(m['mission_id'])}</td>"
+            f"<td class=nowrap>{_esc(m['mission_id'])}</td>"
             f"<td><span class='badge {_esc(str(m['state']).lower())}'>"
             f"{_esc(m['state'])}</span></td>"
             f"<td class=nowrap>{_esc(m['agent'])} · {_esc(m['attempt'])}</td>"
-            f"<td>{_esc(m['model'])}</td>"
+            f"<td class=nowrap>{_esc(m['model'])}</td>"
             f"<td>{_esc(m['block_reason'])}</td>"
             f"<td>{action}</td></tr>")
     missions = ("<table><tr><th>quando</th><th>missão</th><th>estado</th>"
@@ -344,6 +344,8 @@ section{{background:#182635;border:1px solid #ffffff14;border-radius:14px;
 padding:.8rem .9rem;margin:.7rem 0;box-shadow:0 2px 10px #0004}}
 section h2{{margin:.1rem 0 .7rem;font-size:1.05rem}}
 table{{border-collapse:collapse;width:100%;margin:.25rem 0}}
+details{{overflow-x:auto}}
+details table{{min-width:52rem}}
 td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
 text-align:left;font-size:.9rem;overflow-wrap:anywhere}}
 th{{opacity:.7;font-weight:600}}
