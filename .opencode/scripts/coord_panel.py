@@ -338,7 +338,8 @@ document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('fo
   const r=await fetch(f.action,{{method:'POST',
    body:new URLSearchParams(new FormData(f))}});
   const t=document.getElementById('toast');
-  t.innerHTML=(r.ok?'✅ feito':'⚠️ algo falhou')+ " <button onclick=\"this.parentNode.hidden=true\" "+"style='background:none;border:0;color:#fff;cursor:pointer;font-weight:700'>✕</button>";
+  t.innerHTML=(r.ok?'✅ feito':'⚠️ algo falhou')+' <button id=toast-x>✕</button>';
+  document.getElementById('toast-x').onclick=()=>{{t.hidden=true;}};
   t.className=r.ok?'':'erro'; t.hidden=false;
   setTimeout(()=>location.reload(),5000);
  }});}});}});
