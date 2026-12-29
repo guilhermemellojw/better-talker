@@ -144,60 +144,91 @@ def _esc(value) -> str:
 
 
 def _agent_scene(snap: dict) -> str:
-    """Casinha/escritório animado: agentes nas mesinhas conforme o estado."""
+    """Quarto isométrico estilo Habbo: bonequinhos nas mesinhas."""
     by_agent = {}
     for m in snap["missions"]:
         if m["state"] in ("RUNNING", "MODEL_LIMITED"):
             by_agent.setdefault(m["agent"], m)
-    desks = []
-    for agent, color in (("A", "#ffd9a0"), ("B", "#a0d8ff")):
+    spots = {"A": (300, 215), "B": (470, 215)}
+    idle_spots = {"A": (215, 300), "B": (555, 300)}
+    avatars = []
+    for agent, shirt in (("A", "#e8a33d"), ("B", "#3d8be8")):
         m = by_agent.get(agent)
         if m and m["state"] == "RUNNING":
-            cls, label = "working", m["mission_id"]
-            bubble = f"<div class=bubble>{_esc(label)}</div>"
+            cls, (x, y) = "working", spots[agent]
+            bubble = (f"<div class=bubble>{_esc(m['mission_id'])}</div>")
             extra = "<span class=keys>⌨</span>"
         elif m:
-            cls, bubble, extra = "sleeping", "", "<span class=zzz>Zzz</span>"
+            cls, (x, y) = "sleeping", idle_spots[agent]
+            bubble, extra = "", "<span class=zzz>Zzz</span>"
         else:
-            cls, bubble, extra = "idle", "", "<span class=coffee>☕</span>"
-        desks.append(
-            f"<div class='desk {cls}' data-agent='{_esc(agent)}' "
-            f"data-mission='{_esc(m['mission_id'] if m else '')}'>"
-            f"{bubble}<div class=person style='background:{color}'>"
-            f"{_esc(agent)}</div>{extra}"
-            f"<div class=tabletop></div></div>")
+            cls, (x, y) = "idle", idle_spots[agent]
+            bubble, extra = "", "<span class=coffee>☕</span>"
+        avatars.append(
+            f"<div class='avatar {cls}' data-agent='{_esc(agent)}' "
+            f"data-mission='{_esc(m['mission_id'] if m else '')}' "
+            f"style='left:{x}px;top:{y}px'>{bubble}"
+            f"<div class=head></div>"
+            f"<div class=body style='background:{shirt}'>"
+            f"{_esc(agent)}</div>"
+            f"<div class=legs></div>{extra}</div>")
     proposals = len(snap.get("pending_proposals", []))
     escalations = len(snap.get("escalations", []))
     usage = snap.get("usage") or {}
     lights = "off" if snap["paused"] else "on"
     return f"""
 <div class='house {lights}' id=house>
- <div class=roof></div>
- <div class=room>
-  <div class=board title='propostas aguardando'>📌 {proposals}</div>
-  {''.join(desks)}
-  <div class=door title='escalações'>🚪 {escalations}</div>
-  <div class=jar title='uso do dia'>🫙 {int(usage.get('missions') or 0)} missões ·
-   {int(usage.get('tokens') or 0):,} tokens</div>
- </div>
+ <svg class=room-svg viewBox="0 0 760 400" aria-hidden="true">
+  <polygon points="380,40 720,210 380,380 40,210" fill="#b98a5a"/>
+  <polygon points="380,70 660,210 380,350 100,210" fill="#cfa06e"/>
+  <polygon points="40,210 380,40 380,120 40,290" fill="#7d94ad"/>
+  <polygon points="720,210 380,40 380,120 720,290" fill="#93a9c0"/>
+  <g fill="#00000018">
+   <polygon points="240,140 380,210 240,280 100,210"/>
+   <polygon points="520,140 660,210 520,280 380,210"/>
+  </g>
+  <rect x="150" y="105" width="86" height="58" rx="4" fill="#fff8e6"
+        stroke="#8a5a2b" stroke-width="4"/>
+  <rect x="585" y="120" width="52" height="96" rx="4" fill="#8a5a2b"/>
+  <rect x="255" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
+  <rect x="425" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
+  <rect x="265" y="254" width="10" height="34" fill="#7d5227"/>
+  <rect x="345" y="254" width="10" height="34" fill="#7d5227"/>
+  <rect x="435" y="254" width="10" height="34" fill="#7d5227"/>
+  <rect x="515" y="254" width="10" height="34" fill="#7d5227"/>
+  <rect x="282" y="214" width="42" height="28" rx="3" fill="#22303f"/>
+  <rect x="452" y="214" width="42" height="28" rx="3" fill="#22303f"/>
+  <rect x="150" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
+  <rect x="500" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
+ </svg>
+ <div class='tag board-tag'>📌 {proposals} proposta(s)</div>
+ <div class='tag door-tag'>🚪 {escalations} escalação(ões)</div>
+ <div class='tag jar-tag'>🫙 {int(usage.get('missions') or 0)} missões ·
+  {int(usage.get('tokens') or 0):,} tokens</div>
+ {''.join(avatars)}
 </div>
 <div id=live hidden><button id=live-close>fechar</button>
  <h3 id=live-title></h3><pre id=live-body></pre></div>
 <script>
+const SPOTS={{A:[300,215],B:[470,215]}};
+const IDLE={{A:[215,300],B:[555,300]}};
 async function refresh(){{try{{const r=await fetch('/api/snapshot');
  const s=await r.json();
- document.querySelectorAll('.desk').forEach(d=>{{
+ document.querySelectorAll('.avatar').forEach(d=>{{
   const m=s.missions.find(x=>x.agent===d.dataset.agent&&
    ['RUNNING','MODEL_LIMITED'].includes(x.state));
   d.dataset.mission=m?m.mission_id:'';
-  d.className='desk '+(m?(m.state==='RUNNING'?'working':'sleeping'):'idle');
+  const working=m&&m.state==='RUNNING';
+  d.className='avatar '+(working?'working':(m?'sleeping':'idle'));
+  const spot=working?SPOTS[d.dataset.agent]:IDLE[d.dataset.agent];
+  d.style.left=spot[0]+'px'; d.style.top=spot[1]+'px';
   let b=d.querySelector('.bubble');
-  if(m&&m.state==='RUNNING'){{if(!b){{b=document.createElement('div');
+  if(working){{if(!b){{b=document.createElement('div');
     b.className='bubble';d.prepend(b);}}b.textContent=m.mission_id;}}
   else if(b)b.remove();
  }});}}catch(e){{}}}}
 setInterval(refresh,4000);
-document.querySelectorAll('.desk').forEach(d=>d.onclick=async()=>{{
+document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
  const id=d.dataset.mission; if(!id)return;
  const box=document.getElementById('live'); box.hidden=false;
  document.getElementById('live-title').textContent=id;
@@ -215,7 +246,6 @@ document.getElementById('live-close').onclick=()=>{{
  clearInterval(box._timer);}};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
 </script>"""
-
 
 def render(snap: dict) -> str:
     def section(title: str, body: str) -> str:
@@ -280,40 +310,68 @@ def render(snap: dict) -> str:
 <title>Better Talker — painel</title>
 <link rel=manifest href=/manifest.webmanifest>
 <style>
-body{{font-family:system-ui,sans-serif;margin:1rem;max-width:70rem}}
-table{{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}}
-td,th{{border:1px solid #8884;padding:.35rem .5rem;text-align:left;
-font-size:.9rem;word-break:break-word}}
+body{{font-family:system-ui,sans-serif;margin:0 auto;padding:1rem;
+max-width:70rem;background:#0f1722;color:#e8eef5}}
+header{{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;
+justify-content:space-between;margin:.5rem 0 1rem}}
+h1{{font-size:1.35rem;margin:0}}
+.sub{{opacity:.75;font-size:.9rem;margin:.25rem 0 0}}
+.office{{background:#1f7a4d;color:#fff;text-decoration:none;
+padding:.6rem 1rem;border-radius:999px;font-weight:700;
+box-shadow:0 2px 8px #0006}}
+.office:hover{{background:#27965f}}
+section{{background:#182635;border:1px solid #ffffff14;border-radius:14px;
+padding:1rem 1.1rem;margin:1rem 0;box-shadow:0 2px 10px #0004}}
+section h2{{margin:.1rem 0 .7rem;font-size:1.05rem}}
+table{{border-collapse:collapse;width:100%;margin:.25rem 0}}
+td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
+text-align:left;font-size:.9rem;word-break:break-word}}
+th{{opacity:.7;font-weight:600}}
+button{{background:#2563eb;color:#fff;border:0;border-radius:999px;
+padding:.45rem 1rem;font-weight:700;cursor:pointer}}
+button:hover{{background:#2f74f5}}
 .empty{{opacity:.6}}
-.house{{background:#243447;border-radius:12px;padding:0 1rem 1rem;
- margin:1rem 0;color:#eef}}
+.chips{{display:flex;flex-wrap:wrap;gap:.5rem;margin:.5rem 0}}
+.chip{{background:#0f1722;border:1px solid #ffffff1f;border-radius:999px;
+padding:.35rem .8rem;font-size:.88rem}}
+.chip b{{color:#8fd3a8}}
+.house{{position:relative;background:#243447;border-radius:12px;
+ margin:1rem 0;color:#eef;overflow:hidden;max-width:760px}}
 .house.off{{filter:brightness(.55)}}
-.roof{{height:0;border-left:60px solid transparent;
- border-right:60px solid transparent;border-bottom:34px solid #8a4b2b;
- margin:0 auto;width:60%}}
-.room{{display:flex;gap:1.2rem;align-items:flex-end;justify-content:center;
- flex-wrap:wrap;background:#1d2733;border-radius:8px;padding:1.4rem 1rem 1rem}}
-.desk{{position:relative;text-align:center;cursor:pointer;min-width:7rem}}
-.person{{width:3rem;height:3rem;border-radius:50%;margin:0 auto;
- display:flex;align-items:center;justify-content:center;font-weight:700;
- color:#223}}
-.working .person{{animation:bob .5s infinite alternate}}
-.sleeping .person{{opacity:.55}}
-@keyframes bob{{from{{transform:translateY(0)}}to{{transform:translateY(-5px)}}}}
-.tabletop{{height:.55rem;background:#c98f4e;border-radius:3px;margin-top:.35rem}}
-.bubble{{background:#fff;color:#223;border-radius:8px;padding:.2rem .45rem;
- font-size:.72rem;margin-bottom:.4rem;word-break:break-all}}
+.room-svg{{display:block;width:100%;height:auto}}
+.avatar{{position:absolute;width:44px;margin-left:-22px;margin-top:-64px;
+ text-align:center;cursor:pointer;transition:left 1.2s ease,top 1.2s ease;
+ z-index:3}}
+.avatar .head{{width:24px;height:24px;border-radius:6px;background:#f2c79b;
+ margin:0 auto;box-shadow:inset 0 6px 0 #4a3220}}
+.avatar .body{{width:32px;height:30px;border-radius:6px;margin:1px auto 0;
+ color:#fff;font-weight:700;line-height:30px}}
+.avatar .legs{{width:26px;height:14px;margin:0 auto;
+ background:linear-gradient(90deg,#33475e 42%,transparent 42% 58%,#33475e 58%)}}
+.working .body{{animation:bob .45s infinite alternate}}
+.sleeping{{opacity:.75}}
+@keyframes bob{{from{{transform:translateY(0)}}to{{transform:translateY(-4px)}}}}
+.bubble{{background:#fff;color:#223;border-radius:10px;padding:.25rem .5rem;
+ font-size:.68rem;margin-bottom:.35rem;word-break:break-all;width:150px;
+ margin-left:-53px;box-shadow:0 2px 6px #0005}}
 .zzz{{animation:float 1.6s infinite alternate;display:inline-block}}
 @keyframes float{{from{{transform:translateY(0);opacity:.6}}
  to{{transform:translateY(-6px);opacity:1}}}}
-.board,.door,.jar{{background:#2e4055;border-radius:8px;padding:.6rem .8rem}}
+.tag{{position:absolute;background:#2e4055e6;border-radius:8px;
+ padding:.35rem .6rem;font-size:.8rem;z-index:2}}
+.board-tag{{left:16%;top:16%}}
+.door-tag{{right:8%;top:24%}}
+.jar-tag{{left:50%;bottom:4%;transform:translateX(-50%)}}
 #live{{background:#111;color:#dfe;border-radius:10px;padding:1rem;margin:1rem 0}}
 #live-body{{max-height:24rem;overflow:auto;white-space:pre-wrap;
  font-size:.82rem}}
 
 </style></head><body>
-<h1>Better Talker — painel de aprovação</h1>
-<p>Fase 5, corte 2: aprovar proposta, pausar/retomar fila e retomar missão pausada. Merge continua fora do painel. Toque num agente trabalhando pra ver a sessão ao vivo.</p>
+<header><div><h1>Better Talker — painel de aprovação</h1>
+<p class=sub>Aprovar proposta, pausar/retomar fila, retomar missão.
+Merge continua seu. Toque num agente pra ver a sessão ao vivo.</p></div>
+<a class=office href="http://localhost:4747" target=_blank
+rel=noopener>🏢 Abrir o escritório</a></header>
 {_agent_scene(snap)}
 {section("Orçamento e fila", budget)}
 {section("Escalações", escalations)}
