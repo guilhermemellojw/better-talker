@@ -462,6 +462,35 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   desenhar com a Fase 5.
 - **Decisão de Guilherme:** desenho e merges.
 
+
+### AUTO-8 — Detector de repetição e de falta de progresso do modelo
+
+- **Tipo/prioridade:** automação · P2 (desperdício de tempo/orçamento;
+  sobe se ocorrer em campo)
+- **Valor:** pergunta do mantenedor em 29/12/2026: modelo que trava no
+  meio já tem checkpoint/retomada e timeout de polling, e resposta
+  vazia já é detectada em segundos — mas modelo gerando texto repetido
+  (loop tipo "tytyty") não tem detector: queimaria tokens até o
+  timeout de 30 min ou entregaria resultado lixo para a revisão
+  reprovar. Detectar cedo economiza orçamento do dia e tempo do ciclo.
+- **Risco:** falso positivo interromper modelo trabalhando de verdade
+  (texto longo legítimo, código repetitivo); detector precisa olhar
+  progresso real — texto novo, ferramenta chamada, arquivo alterado —
+  e não só repetição bruta.
+- **Dependências:** nenhuma para registrar; desenho junto com a
+  Fase 5 (painel mostra missão interrompida por repetição).
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher.py`,
+  `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** repetição alta ou zero progresso por janela
+  configurável interrompe a tentativa, quarentena/cooldown do modelo
+  base e retoma em outro modelo pelo caminho do checkpoint, sem
+  duplicar escrita; texto longo legítimo não dispara.
+- **Evidência:** teste com sessão simulada repetindo e com texto longo
+  válido; prova em campo na primeira ocorrência real.
+- **Estado/próxima ação:** `bloqueado` — registrar agora; desenhar com
+  a Fase 5.
+- **Decisão de Guilherme:** desenho e merges.
+
 ---
 
 ## Decisões aguardando Guilherme
