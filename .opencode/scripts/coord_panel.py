@@ -357,10 +357,11 @@ document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('fo
   setTimeout(()=>location.reload(),5000);
  }});}});}});
 
-document.querySelectorAll('details').forEach((d,i)=>{{
- d.open=sessionStorage.getItem('det'+i)==='1';
+document.querySelectorAll('details').forEach(d=>{{
+ const chave='det:'+(d.querySelector('summary')?.textContent||'').trim();
+ if(sessionStorage.getItem(chave)==='1')d.open=true;
  d.addEventListener('toggle',()=>
-  sessionStorage.setItem('det'+i,d.open?'1':'0'));}});
+  sessionStorage.setItem(chave,d.open?'1':'0'));}});
 setTimeout(()=>{{if(document.getElementById('live').hidden&&
  document.getElementById('toast').hidden)location.reload();}},10000);
 window.abrirLive=function(id){{
