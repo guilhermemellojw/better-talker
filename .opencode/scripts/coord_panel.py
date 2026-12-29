@@ -311,7 +311,7 @@ document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
 document.getElementById('live-close').onclick=()=>{{
  const box=document.getElementById('live'); box.hidden=true;
  clearInterval(box._timer);}};
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+if('serviceWorker' in navigator)navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister()));
 </script>"""
 
 def render(snap: dict) -> str:
