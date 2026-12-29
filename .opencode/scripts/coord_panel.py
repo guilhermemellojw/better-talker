@@ -577,11 +577,9 @@ padding:.35rem .8rem;font-size:.88rem}}
 .msg{{background:transparent;padding:.2rem .4rem;white-space:pre-wrap;max-width:92%}}
 .reasoning{{color:#8fa3bf;font-style:italic}}
 .reasoning div{{white-space:pre-wrap;padding:.4rem .8rem}}
-.tool-card{{background:#1a2438;border:1px solid #2a3a57;border-radius:14px;max-width:92%;
- padding:.6rem .9rem}}
+.tool-card{{background:transparent;border:0;padding:.15rem .4rem;color:#8fa3bf;font-size:.85rem}}
 .tool-card span{{color:#7ee2a8;font-size:.8rem}}
-.tool-card pre{{margin:.4rem 0 0;color:#8fa3bf;font-size:.78rem;
- white-space:pre-wrap;max-height:8rem;overflow:auto}}
+.tool-card pre{{display:none}}
  font-size:.82rem}}
 
 </style></head><body>
