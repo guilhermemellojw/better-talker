@@ -33,7 +33,11 @@ data class DeliveryProvenance(
     fun matches(noteId: String?, targetKey: String?): Boolean =
         this.noteId == noteId && this.targetKey == targetKey
 
-    /** Contrato único de cópia/histórico: nota, escopo de origem e conteúdo. */
+    /**
+     * Contrato único de cópia/histórico: nota, escopo de origem e conteúdo.
+     * `scopeId` nulo/omitido só autoriza proveniência sem escopo — nunca é
+     * curinga sobre proveniência com escopo definido.
+     */
     fun authorizesMessage(
         noteId: String?,
         text: String,
@@ -41,7 +45,11 @@ data class DeliveryProvenance(
     ): Boolean = !rejected && this.noteId == noteId && binds(text) &&
         this.scopeId == scopeId
 
-    /** Contrato único de inserção: nota, origem, alvo, escopo e conteúdo. */
+    /**
+     * Contrato único de inserção: nota, origem, alvo, escopo e conteúdo.
+     * `scopeId` nulo/omitido só autoriza proveniência sem escopo — nunca é
+     * curinga sobre proveniência com escopo definido.
+     */
     fun authorizesCard(
         noteId: String?,
         targetKey: String?,
@@ -152,15 +160,21 @@ data class DeliveryProvenance(
             if (source.rejected) return null
             if (!source.binds(sourceText) || revisedText.isBlank()) return null
             if (source.noteId != noteId) return null
-            // Revisão não muda escopo implicitamente; troca de alvo exige
-            // autorização explícita e revalidação do vínculo.
-            if (source.scopeId != scopeId) return null
+            // Revisão não muda escopo: escopo omitido herda o da fonte (nunca
+            // vira curinga); escopo explícito divergente falha fechado. A
+            // revisão de fonte sem escopo não ganha escopo novo por omissão.
+            val effectiveScopeId = when {
+                scopeId == null -> source.scopeId
+                source.scopeId == null -> return null
+                source.scopeId != scopeId -> return null
+                else -> scopeId
+            }
             if (source.targetKey != targetKey && !explicitTargetChange) return null
             return DeliveryProvenance(
                 messageId = messageId,
                 turnId = turnId,
                 noteId = noteId,
-                scopeId = scopeId,
+                scopeId = effectiveScopeId,
                 targetKey = targetKey,
                 corpus = source.corpus,
                 questionRefs = source.questionRefs,
@@ -183,6 +197,10 @@ data class DeliveryProvenance(
                 if (messageId.isBlank() || noteId.isBlank()) return null
                 val contentSha = obj.optString("contentSha256", "")
                 if (!SHA256.matches(contentSha)) return null
+                // `rejected` é campo de autorização: ausente ou com tipo
+                // inválido falha fechado em vez de virar false por omissão.
+                val rawRejected = obj.opt("rejected")
+                if (rawRejected !is Boolean) return null
                 fun optional(key: String): String? =
                     if (obj.isNull(key)) null else obj.optString(key).takeIf { it.isNotBlank() }
                 fun strings(key: String): List<String>? {
@@ -201,7 +219,7 @@ data class DeliveryProvenance(
                     contentSha256 = contentSha,
                     boundAt = obj.optLong("boundAt", 0L),
                     sourceMessageId = optional("sourceMessageId"),
-                    rejected = obj.optBoolean("rejected", false),
+                    rejected = rawRejected,
                 )
             } catch (_: Exception) {
                 null

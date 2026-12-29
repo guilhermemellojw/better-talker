@@ -1,11 +1,13 @@
 package com.bettertalker.app.data.copilot
 
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.security.MessageDigest
 
 /**
  * BL-096 — provas negativas do contrato de elegibilidade de card/cópia.
@@ -59,10 +61,12 @@ class CardEligibilityTest {
         assertFalse(provenance.authorizesCard(noteId, "outro-card", canonicalText, scopeId))
         assertFalse(provenance.authorizesCard(noteId, targetKey, canonicalText, "outro-escopo"))
         assertFalse(provenance.authorizesCard(noteId, targetKey, canonicalText, null))
+        assertFalse(provenance.authorizesCard(noteId, targetKey, canonicalText))
         assertFalse(provenance.authorizesMessage(noteId, "outro texto", scopeId))
         assertFalse(provenance.authorizesMessage("outra-nota", canonicalText, scopeId))
         assertFalse(provenance.authorizesMessage(noteId, canonicalText, "outro-escopo"))
         assertFalse(provenance.authorizesMessage(noteId, canonicalText, null))
+        assertFalse(provenance.authorizesMessage(noteId, canonicalText))
 
         val semEscopo = eligible(scopeId = null)
         assertFalse(semEscopo.authorizesCard(noteId, targetKey, canonicalText, scopeId))
@@ -168,6 +172,76 @@ class CardEligibilityTest {
     }
 
     @Test
+    fun revisaoComEscopoOmitidoHerdaEscopoDaFonteSemAbrirCuringaNulo() {
+        val source = eligible()
+        val revisedText = "$canonicalText revisado"
+        val revision = DeliveryProvenance.rewriteFrom(
+            source = source,
+            sourceText = canonicalText,
+            revisedText = revisedText,
+            messageId = "msg-2",
+            turnId = turnId,
+            noteId = noteId,
+            scopeId = null,
+            targetKey = targetKey,
+            boundAt = boundAt + 1,
+        )
+
+        assertNotNull(revision)
+        assertEquals(scopeId, revision!!.scopeId)
+        assertTrue(revision.binds(revisedText))
+        assertTrue(revision.authorizesMessage(noteId, revisedText, scopeId))
+        assertTrue(revision.authorizesCard(noteId, targetKey, revisedText, scopeId))
+        assertFalse(revision.authorizesMessage(noteId, revisedText, null))
+        assertFalse(revision.authorizesCard(noteId, targetKey, revisedText, null))
+        assertFalse(revision.authorizesMessage(noteId, revisedText, "outro-escopo"))
+
+        assertNull(
+            DeliveryProvenance.rewriteFrom(
+                source = source,
+                sourceText = canonicalText,
+                revisedText = revisedText,
+                messageId = "msg-3",
+                turnId = turnId,
+                noteId = noteId,
+                scopeId = "outro-escopo",
+                targetKey = targetKey,
+                boundAt = boundAt + 1,
+            ),
+        )
+
+        val semEscopo = eligible(scopeId = null)
+        assertNull(
+            DeliveryProvenance.rewriteFrom(
+                source = semEscopo,
+                sourceText = canonicalText,
+                revisedText = revisedText,
+                messageId = "msg-4",
+                turnId = turnId,
+                noteId = noteId,
+                scopeId = scopeId,
+                targetKey = targetKey,
+                boundAt = boundAt + 1,
+            ),
+        )
+        val revisaoSemEscopo = DeliveryProvenance.rewriteFrom(
+            source = semEscopo,
+            sourceText = canonicalText,
+            revisedText = revisedText,
+            messageId = "msg-5",
+            turnId = turnId,
+            noteId = noteId,
+            scopeId = null,
+            targetKey = targetKey,
+            boundAt = boundAt + 1,
+        )
+        assertNotNull(revisaoSemEscopo)
+        assertNull(revisaoSemEscopo!!.scopeId)
+        assertTrue(revisaoSemEscopo.authorizesMessage(noteId, revisedText, null))
+        assertFalse(revisaoSemEscopo.authorizesMessage(noteId, revisedText, scopeId))
+    }
+
+    @Test
     fun hashDivergenteNuncaAutorizaCardNemCopia() {
         val provenance = eligible()
         val tamperedText = "$canonicalText adulterado"
@@ -206,6 +280,8 @@ class CardEligibilityTest {
         assertEquals(provenance, restored)
         assertTrue(restored!!.authorizesCard(noteId, targetKey, canonicalText, scopeId))
         assertTrue(restored.authorizesMessage(noteId, canonicalText, scopeId))
+        assertFalse(restored.authorizesCard(noteId, targetKey, canonicalText))
+        assertFalse(restored.authorizesMessage(noteId, canonicalText))
 
         val tamperedJson = payload.mapValues { (key, value) ->
             if (key == DeliveryProvenance.KEY) {
@@ -224,15 +300,39 @@ class CardEligibilityTest {
     }
 
     @Test
+    fun payloadComRejectedAusenteOuInvalidoFalhaFechado() {
+        val json = eligible().toPayload().getValue(DeliveryProvenance.KEY)
+
+        val withoutRejected = JSONObject(json).apply { remove("rejected") }.toString()
+        assertNull(DeliveryProvenance.fromPayload(envelope(withoutRejected)))
+
+        val stringRejected = JSONObject(json).apply { put("rejected", "false") }.toString()
+        assertNull(DeliveryProvenance.fromPayload(envelope(stringRejected)))
+
+        val nullRejected = JSONObject(json).apply { put("rejected", JSONObject.NULL) }.toString()
+        assertNull(DeliveryProvenance.fromPayload(envelope(nullRejected)))
+    }
+
+    @Test
     fun revalidacaoPosProviderFalhaFechadoParaTextoAdulterado() {
         val expected = eligible()
-        val payload = expected.toPayload() + "text".to<String, String>(canonicalText)
+        val payload = expected.toPayload() + ("text" to canonicalText)
 
         assertEquals(expected, expected.stillValidAfterProvider(expected, payload, canonicalText))
         assertEquals(expected, expected.stillValidAfterProvider(expected, payload))
 
-        val tamperedPayload = expected.toPayload() + "text".to<String, String>("$canonicalText adulterado")
+        val tamperedPayload = expected.toPayload() + ("text" to "$canonicalText adulterado")
         assertNull(expected.stillValidAfterProvider(expected, tamperedPayload, canonicalText))
         assertNull(expected.stillValidAfterProvider(expected, tamperedPayload))
     }
+
+    private fun envelope(json: String): Map<String, String> = mapOf(
+        DeliveryProvenance.KEY to json,
+        DeliveryProvenance.KEY_SHA256 to sha256(json),
+    )
+
+    private fun sha256(value: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
 }
