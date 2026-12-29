@@ -276,12 +276,25 @@ async function refresh(){{try{{const r=await fetch('/api/snapshot');
   else if(b)b.remove();
  }});}}catch(e){{}}}}
 setInterval(refresh,4000);
-document.querySelectorAll('details').forEach((d,i)=>{
+document.querySelectorAll('form[method=post]').forEach(f=>{{
+ f.addEventListener('submit',async e=>{{
+  e.preventDefault();
+  if(f.action.endsWith('/merge')&&
+     !confirm('Mergear este PR?'))return;
+  const r=await fetch(f.action,{method:'POST',
+   body:new URLSearchParams(new FormData(f))});
+  const t=document.getElementById('toast');
+  t.textContent=r.ok?'✅ feito':'⚠️ algo falhou';
+  t.className=r.ok?'':'erro'; t.hidden=false;
+  setTimeout(()=>location.reload(),1200);
+ }});}});
+
+document.querySelectorAll('details').forEach((d,i)=>{{
  d.open=sessionStorage.getItem('det'+i)==='1';
  d.addEventListener('toggle',()=>
-  sessionStorage.setItem('det'+i,d.open?'1':'0'));});
-setTimeout(()=>{if(!document.querySelector('#live:not([hidden])'))
- location.reload();},10000);
+  sessionStorage.setItem('det'+i,d.open?'1':'0'));}});
+setTimeout(()=>{{if(!document.querySelector('#live:not([hidden])'))
+ location.reload();}},10000);
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
  const id=d.dataset.mission; if(!id)return;
  const box=document.getElementById('live'); box.hidden=false;
@@ -356,7 +369,7 @@ def render(snap: dict) -> str:
         if pr_url:
             action = (
                 f"<form method=post action=/merge "
-                f"onsubmit=\"return confirm('Mergear este PR?')\">"
+                f">"
                 f"<input type=hidden name=pr_url value=\"{_esc(pr_url)}\">"
                 f"<button>Mergear</button></form>")
         esc_rows.append(
@@ -466,6 +479,7 @@ padding:.35rem .8rem;font-size:.88rem}}
 Merge continua seu. Toque num agente pra ver a sessão ao vivo.</p></div>
 <a class=office href="http://localhost:4747" target=_blank
 rel=noopener>🏢 Abrir o escritório</a></header>
+<div id=toast hidden></div>
 <div class=grid>
 {_agent_scene(snap)}
 <div>
