@@ -120,6 +120,44 @@ def _local_time(value):
         return str(value or "")[:16].replace("T", " ")
 
 
+
+_PR_LIST_CACHE = [0, []]
+
+
+def _open_prs():
+    """PRs abertos com CI, cache de 60s."""
+    import time
+    if time.time() - _PR_LIST_CACHE[0] < 60:
+        return _PR_LIST_CACHE[1]
+    prs = []
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "list", "--repo",
+             "guilhermemellojw/better-talker", "--state", "open",
+             "--json", "number,title,url,statusCheckRollup",
+             "--limit", "20"],
+            capture_output=True, text=True, timeout=20)
+        for pr in json.loads(out.stdout or "[]"):
+            checks = pr.get("statusCheckRollup") or []
+            if not checks:
+                ci = "sem CI"
+            elif any(c.get("status") not in ("COMPLETED", None)
+                     for c in checks):
+                ci = "⏳ rodando"
+            elif any(c.get("conclusion") not in
+                     ("SUCCESS", "SKIPPED", None) for c in checks):
+                ci = "🔴 vermelho"
+            else:
+                ci = "🟢 verde"
+            prs.append({"number": pr["number"], "title": pr["title"],
+                        "url": pr["url"], "ci": ci})
+    except Exception:
+        pass
+    _PR_LIST_CACHE[0] = time.time()
+    _PR_LIST_CACHE[1] = prs
+    return prs
+
+
 def snapshot(state_dir: Path = STATE_DIR) -> dict:
     dispatcher = state_dir / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
@@ -198,6 +236,7 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
         "missions": missions,
         "proposals": proposals,
         "escalations": escalations,
+        "open_prs": _open_prs(),
         "results": results,
     }
 
@@ -237,6 +276,21 @@ def _agent_scene(snap: dict) -> str:
             f"<div class=legs></div>{extra}</div>")
     proposals = len(snap.get("pending_proposals", []))
     escalations = len(snap.get("escalations", []))
+    pr_rows = []
+    for pr in snap.get("open_prs", []):
+        action = ""
+        if pr["ci"].startswith("🟢"):
+            action = (f"<form method=post action=/merge>"
+                      f"<input type=hidden name=pr_url "
+                      f"value=\"{_esc(pr['url'])}\">"
+                      f"<button>Mergear</button></form>")
+        pr_rows.append(
+            f"<tr><td class=nowrap>#{pr['number']}</td>"
+            f"<td class=motivo>{_esc(pr['title'])}</td>"
+            f"<td class=nowrap>{_esc(pr['ci'])}</td><td>{action}</td></tr>")
+    prs_html = ("<table><tr><th>PR</th><th>título</th><th>CI</th>"
+                "<th></th></tr>" + "".join(pr_rows) + "</table>"
+                if pr_rows else "<p class=empty>nenhum PR aberto</p>")
     usage = snap.get("usage") or {}
     lights = "off" if snap["paused"] else "on"
     return f"""
@@ -502,6 +556,8 @@ rel=noopener>🏢 Abrir o escritório</a></header>
 {section("Propostas aguardando", proposals)}
 </div>
 </div>
+<section><h2>PRs abertos ({len(snap.get("open_prs", []))})</h2>
+{prs_html}</section>
 <section><details><summary>Escalações ({len(snap["escalations"])})</summary>
 {escalations}</details></section>
 <section><details><summary>Missões ({len(snap["missions"])})</summary>
