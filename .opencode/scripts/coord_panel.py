@@ -558,8 +558,6 @@ rel=noopener>🏢 Abrir o escritório</a></header>
 </div>
 <section><h2>PRs abertos ({len(snap.get("open_prs", []))})</h2>
 {prs_html}</section>
-<section><details><summary>Escalações ({len(snap["escalations"])})</summary>
-{escalations}</details></section>
 <section><details><summary>Missões ({len(snap["missions"])})</summary>
 {missions}</details></section>
 <section><details><summary>Resultados recentes</summary>
