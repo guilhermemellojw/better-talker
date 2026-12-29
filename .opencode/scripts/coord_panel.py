@@ -456,7 +456,7 @@ def render(snap: dict) -> str:
             f"<tr><td class=nowrap>#{pr['number']}</td>"
             f"<td class=motivo>{_esc(pr['title'])}</td>"
             f"<td class=nowrap>{_esc(pr['ci'])}</td>"
-            f"<td class=nowrap>{action}{close}</td></tr>")
+            f"<td class=nowrap><span class=acoes>{action}{close}</span></td></tr>")
     prs_html = ("<table><tr><th>PR</th><th>título</th><th>CI</th>"
                 "<th></th></tr>" + "".join(pr_rows) + "</table>"
                 if pr_rows else "<p class=empty>nenhum PR aberto</p>")
@@ -511,6 +511,7 @@ th{{opacity:.7;font-weight:600;white-space:nowrap}}
 .badge.completed{{background:#1f7a4d}}
 .badge.running{{background:#2563eb}}
 .badge.model_limited{{background:#b45309}}
+.acoes{display:flex;gap:.4rem}
 button{{white-space:nowrap;background:#2563eb;color:#fff;border:0;border-radius:999px;
 padding:.45rem 1rem;font-weight:700;cursor:pointer}}
 button:hover{{background:#2f74f5}}
