@@ -295,12 +295,20 @@ def render(snap: dict) -> str:
     results = table(
         [[r["file"], r["verdict_line"]] for r in snap["results"]],
         ["resultado", "veredito"])
+    usage = snap.get("usage") or {}
+    auto = snap.get("auto_config") or {}
+    coord = snap.get("coordinator_config") or {}
+    def chip(label, value):
+        return f"<span class=chip>{label} <b>{_esc(value)}</b></span>"
     budget = (
-        f"<p>uso: {_esc(json.dumps(snap['usage'], ensure_ascii=False))}</p>"
-        f"<p>auto: {_esc(json.dumps(snap['auto_config'], ensure_ascii=False))}</p>"
-        f"<p>coordenador: {_esc(json.dumps(snap['coordinator_config'], ensure_ascii=False))}</p>"
-        f"<p>fila: {len(snap.get('pending_queue', []))} aguardando · "
-        f"{'PAUSADO' if snap['paused'] else 'rodando'}</p>"
+        "<div class=chips>"
+        + chip("missões hoje", f"{usage.get('missions', 0)}/{auto.get('max_missions_per_day', '—')}")
+        + chip("tokens", f"{int(usage.get('tokens') or 0):,}/{int(auto.get('max_tokens_per_day') or 0):,}".replace(",", "."))
+        + chip("pago", f"US$ {usage.get('paid_cost', 0)}/{auto.get('max_paid_cost_per_day', '—')}")
+        + chip("ciclo", f"{coord.get('max_missions_per_cycle', '—')} missões")
+        + chip("fila", f"{len(snap.get('pending_queue', []))} aguardando · "
+               f"{'PAUSADO' if snap['paused'] else 'rodando'}")
+        + "</div>"
         + ("<form method=post action=/resume><button>Retomar fila</button></form>"
            if snap["paused"] else
            "<form method=post action=/pause><button>Pausar fila</button></form>"))
@@ -320,6 +328,9 @@ h1{{font-size:1.35rem;margin:0}}
 padding:.6rem 1rem;border-radius:999px;font-weight:700;
 box-shadow:0 2px 8px #0006}}
 .office:hover{{background:#27965f}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(26rem,1fr));gap:1rem;align-items:start}}
+.grid section{{margin:0}}
+details summary{{cursor:pointer;font-weight:700;font-size:1.05rem}}
 section{{background:#182635;border:1px solid #ffffff14;border-radius:14px;
 padding:1rem 1.1rem;margin:1rem 0;box-shadow:0 2px 10px #0004}}
 section h2{{margin:.1rem 0 .7rem;font-size:1.05rem}}
@@ -373,11 +384,16 @@ Merge continua seu. Toque num agente pra ver a sessão ao vivo.</p></div>
 <a class=office href="http://localhost:4747" target=_blank
 rel=noopener>🏢 Abrir o escritório</a></header>
 {_agent_scene(snap)}
+<div class=grid>
 {section("Orçamento e fila", budget)}
-{section("Escalações", escalations)}
 {section("Propostas aguardando", proposals)}
-{section("Missões", missions)}
-{section("Resultados recentes", results)}
+</div>
+<section><details><summary>Escalações ({len(snap["escalations"])})</summary>
+{escalations}</details></section>
+<section><details><summary>Missões ({len(snap["missions"])})</summary>
+{missions}</details></section>
+<section><details><summary>Resultados recentes</summary>
+{results}</details></section>
 </body></html>"""
 
 
