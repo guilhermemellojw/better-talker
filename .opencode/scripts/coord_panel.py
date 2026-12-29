@@ -314,7 +314,7 @@ def _agent_scene(snap: dict) -> str:
  {''.join(avatars)}
 </div>
 <div id=live hidden><button id=live-close>fechar</button>
- <h3 id=live-title></h3><pre id=live-body></pre></div>
+ <h3 id=live-title></h3><div id=live-body></div></div>
 <script>
 const SPOTS={{A:[300,215],B:[470,215]}};
 const IDLE={{A:[215,300],B:[555,300]}};
@@ -370,10 +370,16 @@ window.abrirLive=function(id){{
  const body=document.getElementById('live-body');
  const load=async()=>{{const r=await fetch('/api/session?mission='+
    encodeURIComponent(id)); const j=await r.json();
-  body.textContent=j.ok?j.parts.map(p=>p.type==='tool'?
-   '[ferramenta] '+p.name+' '+p.status+' '+
-   JSON.stringify(p.input||{{}}).slice(0,200):
-   '['+p.type+'] '+p.text).join('\\n'):'erro: '+j.error;
+  const esc=t=>String(t||'').replace(/[&<>]/g,c=>(
+   {{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c]));
+  body.innerHTML=j.ok?j.parts.map(p=>{
+   if(p.type==='tool')return '<div class=tool-card>🔧 <b>'+esc(p.name)+
+    '</b> <span>'+esc(p.status)+'</span><pre>'+
+    esc(JSON.stringify(p.input||{{}},null,1).slice(0,400))+'</pre></div>';
+   if(p.type==='reasoning')return '<details class=reasoning>'+
+    '<summary>💭 raciocínio</summary><div>'+esc(p.text)+'</div></details>';
+   return '<div class=msg>'+esc(p.text)+'</div>';}).join('')
+   :'<div class=msg>erro: '+esc(j.error)+'</div>';
   body.scrollTop=body.scrollHeight;}};
  load(); clearInterval(box._timer); box._timer=setInterval(load,3000);}};
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=()=>{{
@@ -563,10 +569,19 @@ padding:.35rem .8rem;font-size:.88rem}}
 .board-tag{{left:16%;top:16%}}
 .door-tag{{right:8%;top:24%}}
 .jar-tag{{left:50%;bottom:4%;transform:translateX(-50%)}}
-#live{{background:#0f1b2d;color:#dbe7f5;border:1px solid #2a4a6b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0;box-shadow:0 8px 30px rgba(0,0,0,.35)}}
+#live{{background:#0b0e14;color:#c9d1d9;font-family:ui-monospace,Menlo,Consolas,monospace;border:1px solid #2a4a6b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0;box-shadow:0 8px 30px rgba(0,0,0,.35)}}
 #live h3{{margin:.2rem 0 .6rem;color:#9fd0ff;font-size:1rem}}
 #live-close{{float:right}}
-#live-body{{max-height:24rem;overflow:auto;white-space:pre-wrap;
+#live-body{{max-height:28rem;overflow:auto;font-size:.92rem;line-height:1.55;
+ display:flex;flex-direction:column;gap:.6rem}}
+.msg{{background:#16233a;border-radius:12px;padding:.7rem .9rem;white-space:pre-wrap}}
+.reasoning{{color:#8fa3bf;font-style:italic}}
+.reasoning div{{white-space:pre-wrap;padding:.4rem .8rem}}
+.tool-card{{background:#101a2c;border:1px solid #243b5c;border-radius:12px;
+ padding:.6rem .9rem}}
+.tool-card span{{color:#7ee2a8;font-size:.8rem}}
+.tool-card pre{{margin:.4rem 0 0;color:#8fa3bf;font-size:.78rem;
+ white-space:pre-wrap;max-height:8rem;overflow:auto}}
  font-size:.82rem}}
 
 </style></head><body>
