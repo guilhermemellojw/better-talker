@@ -160,7 +160,10 @@ class Ai09JourneyIntegrationTest {
         val bound = (out as RewriteHandoff.Outcome.Accepted).provenance
         val stored = DeliveryProvenance.fromPayload(bound.toPayload())
         assertNotNull(stored)
-        assertTrue(stored!!.authorizesCard("n1", "SECTION:sec-1", revisedText))
+        // Escopo definido exige o escopo explícito no call site: omitir não
+        // pode virar curinga (BL-096).
+        assertFalse(stored!!.authorizesCard("n1", "SECTION:sec-1", revisedText))
+        assertTrue(stored.authorizesCard("n1", "SECTION:sec-1", revisedText, "sec-1"))
         assertTrue(ContentEligibilityGate.forCardInsert(
             revisedText, stored.corpus, stored.questionRefs,
         ).allowed)
