@@ -491,6 +491,36 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   a Fase 5.
 - **Decisão de Guilherme:** desenho e merges.
 
+
+### AUTO-9 — Rotação do pool ponderada por sucesso, não só por menor uso
+
+- **Tipo/prioridade:** automação · P2 (atrito de campo repetido em
+  29/12/2026)
+- **Valor:** observação do mantenedor em 29/12/2026: os modelos do
+  OpenCode Go não estavam sendo usados. Causa: a rotação escolhe por
+  menor uso histórico dentro do tier de contexto; como os modelos
+  `opencode/*` trabalharam nos dias 26–28/12, a fila passou a pegar
+  modelos `openrouter/*` nunca usados — justamente os que limitaram
+  com zero tokens repetidas vezes no diagnóstico e na revisão do
+  BL-093. A avaliação integrada (D-014) hoje só escala ao pago; não
+  ordena o pool gratuito por quem já provou que entrega.
+- **Risco:** ponderar demais concentra uso e pode esgotar limite do
+  melhor modelo; ponderar de menos mantém o atrito atual. Precisa de
+  exploração ocasional de modelo novo, com teto.
+- **Dependências:** nenhuma para registrar; desenho junto com a
+  Fase 5 (painel mostra desempenho por modelo).
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher.py`,
+  `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** seleção no pool gratuito pesa sucesso/falha
+  recentes por modelo base e tipo de tarefa; modelo que limita com
+  zero tokens perde prioridade além do cooldown; modelo novo ainda é
+  testado ocasionalmente sem travar o ciclo.
+- **Evidência:** reproduzir o caso BL-093 de 29/12/2026 em teste;
+  prova em campo com ciclo completo sem pausa por limite.
+- **Estado/próxima ação:** `bloqueado` — registrar agora; desenhar com
+  a Fase 5.
+- **Decisão de Guilherme:** desenho e merges.
+
 ---
 
 ## Decisões aguardando Guilherme
