@@ -535,6 +535,40 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ---
 
+### AUTO-11 — Agentes em paralelo: pool de trabalhadores com worktree por assento
+
+- **Tipo/prioridade:** automação · P1 (pedido do mantenedor em
+  29/12/2026: "penso poder ter vários agentes trabalhando em paralelo")
+- **Valor:** hoje só existem os papéis A e B com WIP 1 por papel e todos
+  na mesma árvore de arquivos; na prática, um ciclo por vez. Com pool
+  de trabalhadores e worktree isolada por assento, itens independentes
+  (ex.: BL-102, BL-090, BL-109) rodam ao mesmo tempo, cada um no seu
+  ciclo, e o repo principal do mantenedor sai do caminho dos agentes.
+- **Risco:** conflito de arquivo entre ciclos, gasto multiplicado sem
+  teto global, revisão pelo próprio autor se a regra ficar presa aos
+  papéis A/B. Mitigações no desenho: trava por paths declarados, teto
+  global do dia valendo para a soma dos assentos e autor≠revisor por
+  assento registrado no ciclo.
+- **Dependências:** desenho em `docs/operations/PARALLEL_AGENTS_DESIGN.md`;
+  AUTO-10 (pergunta do agente) pausa só o assento dela. Auto-enqueue
+  continua desligado e é decisão separada, posterior.
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher.py`,
+  `.opencode/scripts/coord_coordinator.py`,
+  `.opencode/scripts/coord_panel.py`,
+  `docs/operations/PARALLEL_AGENTS_DESIGN.md`.
+- **Critério de aceite:** N assentos configuráveis; cada missão roda na
+  worktree do assento; interseção de paths espera sem consumir
+  tentativa; dois itens independentes concluem ciclos simultâneos com
+  PRs separados; repo principal intocado; teto global respeitado.
+- **Evidência:** testes de trava por paths e de isolamento de worktree;
+  prova em campo com dois ciclos simultâneos e a casinha mostrando os
+  agentes trabalhando.
+- **Estado/próxima ação:** `pronto` — desenho registrado em 29/12/2026;
+  construir o corte 1 (worktree por assento) com autorização expressa.
+- **Decisão de Guilherme:** desenho, número de assentos e merges.
+
+---
+
 ## Decisões aguardando Guilherme
 
 Nenhuma pendente em 26/12/2026. O bloco recomendado foi aprovado por
