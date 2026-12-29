@@ -381,7 +381,7 @@ window.abrirLive=function(id){{
     '<div class=reasoning>💭 '+esc(p.text)+'</div>':'';
    return '<div class=msg>'+esc(p.text)+'</div>';}}).join('')
    :'<div class=msg>erro: '+esc(j.error)+'</div>';
-  const pertoFim=body.scrollHeight-body.scrollTop-body.clientHeight<120;
+  const pertoFim=window._seguindo!==false;
   document.getElementById('live-down').hidden=pertoFim;
   if(pertoFim)
    body.scrollTo({{top:body.scrollHeight,behavior:'smooth'}});}};
@@ -390,7 +390,12 @@ document.querySelectorAll('.avatar').forEach(d=>d.onclick=()=>{{
  const id=d.dataset.mission; if(id)abrirLive(id);}});
 const liveSalva=sessionStorage.getItem('live');
 if(liveSalva)abrirLive(liveSalva);
+document.getElementById('live-body').addEventListener('scroll',e=>{{
+ const b=e.target;
+ window._seguindo=b.scrollHeight-b.scrollTop-b.clientHeight<120;
+ document.getElementById('live-down').hidden=window._seguindo;}});
 document.getElementById('live-down').onclick=()=>{{
+ window._seguindo=true;
  const body=document.getElementById('live-body');
  body.scrollTo({{top:body.scrollHeight,behavior:'smooth'}});
  document.getElementById('live-down').hidden=true;}};
