@@ -361,11 +361,11 @@ document.querySelectorAll('details').forEach((d,i)=>{{
  d.open=sessionStorage.getItem('det'+i)==='1';
  d.addEventListener('toggle',()=>
   sessionStorage.setItem('det'+i,d.open?'1':'0'));}});
-setTimeout(()=>{{if(!document.querySelector('#live:not([hidden])'))
+setTimeout(()=>{{if(document.getElementById('live').hidden
  location.reload();}},10000);
-document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
- const id=d.dataset.mission; if(!id)return;
+window.abrirLive=function(id){{
  const box=document.getElementById('live'); box.hidden=false;
+ sessionStorage.setItem('live',id);
  document.getElementById('live-title').textContent=id;
  const body=document.getElementById('live-body');
  const load=async()=>{{const r=await fetch('/api/session?mission='+
@@ -375,9 +375,14 @@ document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
    JSON.stringify(p.input||{{}}).slice(0,200):
    '['+p.type+'] '+p.text).join('\\n'):'erro: '+j.error;
   body.scrollTop=body.scrollHeight;}};
- load(); box._timer=setInterval(load,3000);}});
+ load(); clearInterval(box._timer); box._timer=setInterval(load,3000);}};
+document.querySelectorAll('.avatar').forEach(d=>d.onclick=()=>{{
+ const id=d.dataset.mission; if(id)abrirLive(id);}});
+const liveSalva=sessionStorage.getItem('live');
+if(liveSalva)abrirLive(liveSalva);
 document.getElementById('live-close').onclick=()=>{{
  const box=document.getElementById('live'); box.hidden=true;
+ sessionStorage.removeItem('live');
  clearInterval(box._timer);}};
 if('serviceWorker' in navigator)navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister()));
 </script>"""
@@ -558,7 +563,9 @@ padding:.35rem .8rem;font-size:.88rem}}
 .board-tag{{left:16%;top:16%}}
 .door-tag{{right:8%;top:24%}}
 .jar-tag{{left:50%;bottom:4%;transform:translateX(-50%)}}
-#live{{background:#111;color:#dfe;border-radius:10px;padding:1rem;margin:1rem 0}}
+#live{{background:#0f1b2d;color:#dbe7f5;border:1px solid #2a4a6b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0;box-shadow:0 8px 30px rgba(0,0,0,.35)}}
+#live h3{{margin:.2rem 0 .6rem;color:#9fd0ff;font-size:1rem}}
+#live-close{{float:right}}
 #live-body{{max-height:24rem;overflow:auto;white-space:pre-wrap;
  font-size:.82rem}}
 
