@@ -511,7 +511,7 @@ th{{opacity:.7;font-weight:600;white-space:nowrap}}
 .badge.completed{{background:#1f7a4d}}
 .badge.running{{background:#2563eb}}
 .badge.model_limited{{background:#b45309}}
-.acoes{display:flex;gap:.4rem}
+.acoes{{display:flex;gap:.4rem}}
 button{{white-space:nowrap;background:#2563eb;color:#fff;border:0;border-radius:999px;
 padding:.45rem 1rem;font-weight:700;cursor:pointer}}
 button:hover{{background:#2f74f5}}
