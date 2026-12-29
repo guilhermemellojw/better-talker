@@ -158,7 +158,7 @@ def _agent_scene(snap: dict) -> str:
     for agent, shirt in (("A", "#e8a33d"), ("B", "#3d8be8")):
         m = by_agent.get(agent)
         if m and m["state"] == "RUNNING":
-            cls, (x, y) = "working", spots[agent]
+            cls, (x, y) = "desk working", spots[agent]
             bubble = (f"<div class=bubble>{_esc(m['mission_id'])}</div>")
             extra = "<span class=keys>⌨</span>"
         elif m:
