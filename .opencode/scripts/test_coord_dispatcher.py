@@ -439,6 +439,45 @@ class LimitSwapTest(DispatcherTest):
         self.assertIn("MISS-ANTIGA-1",
                       result["model"]["paid_justification"])
 
+    def test_evaluation_escalation_with_zero_paid_cap_uses_free_pool(self):
+        # Campo 29/12/2026 (BL-093): teto pago zero + falhas históricas
+        # do gratuito pausava a fila com "pool esgotado" mesmo com 61
+        # gratuitos disponíveis. Teto zero = só gratuito, não para tudo.
+        state = {"missions": {}, "model_limits": {}, "evaluations": [
+            {"mission_id": f"MISS-ANTIGA-{i}", "task_type": "docs",
+             "cost_category": "free", "outcome": "failure",
+             "model_ref": "opencode/hy4-flash-free"}
+            for i in (1, 2, 3)]}
+        entry = disp.select_model({"task_type": "docs"}, CATALOG,
+                                  state=state, allow_paid=False)
+        self.assertEqual(entry["selection"], "pool_free_first")
+        self.assertEqual(entry["cost_category"], "free")
+
+    def test_cooldown_and_rotation_use_base_model_not_variant(self):
+        # Campo 29/12/2026: variantes do mesmo modelo vazio queimaram
+        # as 3 tentativas; cooldown de uma variante exclui a família.
+        now = datetime.now(timezone.utc)
+        catalog = {"data": [
+            {"providerID": "openrouter", "modelID": "vazio:free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1000000},
+             "variants": [{"id": "medium"}, {"id": "high"}]},
+            {"providerID": "opencode", "modelID": "outro-free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]}]}
+        state = {"missions": {}, "evaluations": [], "model_limits": {
+            "openrouter/vazio:free#medium": {
+                "limited_at": now.isoformat(),
+                "cooldown_until": (now + timedelta(hours=1)).isoformat(),
+                "evidence": "resposta vazia",
+                "source_mission_id": "MISS-X"}}}
+        entry = disp.select_model({"task_type": "docs"}, catalog,
+                                  state=state, allow_paid=False)
+        self.assertEqual(entry["ref"], "opencode/outro-free")
+
     def test_classify_limit(self):
         self.assertIsNotNone(disp.classify_limit(429, {}))
         self.assertIsNotNone(disp.classify_limit(
