@@ -256,7 +256,7 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   Item de produto mais pesado da fila; não mergear sem validação
   física autorizada.
 - **Dependências:** nenhuma para o diagnóstico; validação no A34
-  depende de autorização específica de Guilherme. Destrava BL-115.
+  autorizada por Guilherme em 29/12/2026. Destrava BL-115.
 - **Paths prováveis:** `data/voice/*`, `domain/coach/*`,
   `ui/stage/*` e testes correspondentes.
 - **Critério de aceite:** mic indisponível produz estado honesto e
@@ -267,7 +267,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Estado/próxima ação:** `pronto` para diagnóstico de extração;
   implementação só com plano de fatiamento se o delta não couber num
   ciclo revisável.
-- **Decisão de Guilherme:** autorizou em 29/12/2026 o teste no aparelho e o ciclo; merge segue com autorização expressa no painel.
 
 ### BL-115 — Feedback do ensaio em blocos acionáveis (PR #115)
 
