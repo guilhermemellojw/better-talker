@@ -1,0 +1,19 @@
+[Unit]
+Description=Habblaud — escritório dos agentes (somente local, somente leitura)
+After=better-talker-opencode.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documentos/habblaud
+Environment=HABBLAUD_HOST=127.0.0.1
+Environment=HABBLAUD_UPDATE_CHECK=0
+Environment=HABBLAUD_WORLD=0
+Environment=HABBLAUD_TIMELINE=0
+Environment=HABBLAUD_OPENCODE_URL=http://127.0.0.1:42623
+Environment=HABBLAUD_OPENCODE_PASSWORD_FILE=%h/.habblaud/opencode-password
+ExecStart=/usr/bin/npm start
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
