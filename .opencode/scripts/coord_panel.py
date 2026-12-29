@@ -569,6 +569,13 @@ rel=noopener>🏢 Abrir o escritório</a></header>
 {_agent_scene(snap)}
 <div>
 {section("Orçamento e fila", budget)}
+<section><h2>Começar item do backlog</h2>
+<form method=post action=/start-item>
+<input name=item placeholder="BL-090" required
+ style="padding:.45rem .8rem;border-radius:999px;border:0">
+<input name=paths placeholder="paths (opcional)"
+ style="padding:.45rem .8rem;border-radius:999px;border:0;width:50%">
+<button>Começar</button></form></section>
 {section("Propostas aguardando", proposals)}
 </div>
 </div>
@@ -762,6 +769,24 @@ def close_pr(pr_url, runner=subprocess.run):
     return {"ok": True, "closed": int(m.group(1))}
 
 
+def start_item(item, paths_text):
+    """Começa um item do backlog pelo painel, sem terminal."""
+    import re
+    if not re.fullmatch(r"(BL|AUTO)-\d+", item or ""):
+        return {"ok": False, "error": "item inválido"}
+    repo = Path.home() / "Documentos/better-talker/repo"
+    cmd = ["python3", str(repo / ".opencode/scripts/coord_coordinator.py"),
+           "--backlog", str(repo / "docs/operations/BACKLOG.md"),
+           "--item", item, "--worktree", str(repo)]
+    paths = [p for p in (paths_text or "").split() if p]
+    if paths:
+        cmd += ["--paths", *paths]
+    out = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    ok = "proposta gerada" in (out.stdout or "")
+    return {"ok": ok, "item": item,
+            "error": None if ok else (out.stdout or out.stderr)[-300:]}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -776,6 +801,9 @@ class Handler(BaseHTTPRequestHandler):
             result = set_paused(False)
         elif self.path == "/resume-mission":
             result = resume_mission(value)
+        elif self.path == "/start-item":
+            result = start_item((form.get("item") or [""])[0],
+                                (form.get("paths") or [""])[0])
         elif self.path == "/close-pr":
             result = close_pr((form.get("pr_url") or [""])[0])
         elif self.path == "/merge":

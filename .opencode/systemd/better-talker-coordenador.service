@@ -1,0 +1,11 @@
+[Unit]
+Description=Better Talker — vigia do coordenador (próxima proposta)
+After=network.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/Documentos/better-talker/repo/.opencode/scripts/coord_watcher.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
