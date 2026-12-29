@@ -276,7 +276,7 @@ async function refresh(){{try{{const r=await fetch('/api/snapshot');
   else if(b)b.remove();
  }});}}catch(e){{}}}}
 setInterval(refresh,4000);
-document.querySelectorAll('form[method=post]').forEach(f=>{{
+document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('form[method=post]').forEach(f=>{{
  f.addEventListener('submit',async e=>{{
   e.preventDefault();
   if(f.action.endsWith('/merge')&&
@@ -287,7 +287,7 @@ document.querySelectorAll('form[method=post]').forEach(f=>{{
   t.innerHTML=(r.ok?'✅ feito':'⚠️ algo falhou')+ " <button onclick=\"this.parentNode.hidden=true\" "+"style='background:none;border:0;color:#fff;cursor:pointer;font-weight:700'>✕</button>";
   t.className=r.ok?'':'erro'; t.hidden=false;
   setTimeout(()=>location.reload(),5000);
- }});}});
+ }});}});}});
 
 document.querySelectorAll('details').forEach((d,i)=>{{
  d.open=sessionStorage.getItem('det'+i)==='1';
