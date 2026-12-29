@@ -450,7 +450,7 @@ def render(snap: dict) -> str:
     pr_rows = []
     for pr in snap.get("open_prs", []):
         action = ""
-        if pr["ci"].startswith("🟢"):
+        if pr["ci"].startswith("🟢") or pr["ci"] == "sem CI":
             action = (f"<form method=post action=/merge>"
                       f"<input type=hidden name=pr_url "
                       f"value=\"{_esc(pr['url'])}\">"
