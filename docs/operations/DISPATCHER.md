@@ -178,3 +178,9 @@ Três falhas observadas na operação real do Fedora, corrigidas:
    distinguindo sessão trabalhando (progresso observado) de sessão
    travada/vazia sem progresso. O motivo indica `--status` para
    reconciliar e `--close-unknown` para encerrar se confirmado.
+
+Correção de campo de 29/12/2026 (diagnóstico do BL-093): com teto de
+custo pago zero, a escalação por avaliação não pausa a fila — teto
+zero significa "só gratuito", e a seleção volta ao pool gratuito.
+Cooldown e rotação por menor uso valem pelo modelo base, sem variante:
+variante do mesmo modelo não é modelo diferente para trocar.
