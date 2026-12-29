@@ -502,6 +502,37 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   a Fase 5.
 - **Decisão de Guilherme:** desenho e merges.
 
+### AUTO-10 — Pergunta do agente ao usuário durante a missão
+
+- **Tipo/prioridade:** automação · P1 (travou a fila em campo em
+  29/12/2026)
+- **Valor:** observação do mantenedor em 29/12/2026: durante o
+  trabalho, o agente pode pausar e perguntar algo ao usuário —
+  múltipla escolha ou resposta aberta. Caso real no BL-096: a
+  correção ficou esperando resposta à ferramenta `question`, o WIP do
+  agente B ficou preso por cerca de meia hora e a correção seguinte
+  não despachou; foi preciso interromper a sessão pela API
+  (`POST /api/session/{id}/interrupt`) e fechar a missão como
+  UNKNOWN reconciliada para liberar a fila.
+- **Risco:** pergunta sem resposta segura o WIP em silêncio; responder
+  sem contexto pode autorizar escopo que o mantenedor não aprovou.
+- **Dependências:** painel da Fase 5 (caixa de escalações) e API de
+  formulário da sessão (`/api/session/{id}/form/{formID}/reply`).
+- **Paths prováveis:** `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/coord_dispatcher.py`,
+  `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** pergunta pendente aparece no painel como
+  escalação, com opções prontas para tocar ou campo de resposta; a
+  resposta volta pela API e a missão continua; pergunta sem resposta
+  por janela configurável escala ao mantenedor em vez de segurar o
+  WIP; missão pode declarar se pergunta é permitida ou se deve
+  fechar bloqueada sem perguntar.
+- **Evidência:** reproduzir o caso BL-096 de 29/12/2026 em teste;
+  prova em campo na próxima pergunta real.
+- **Estado/próxima ação:** `pronto` — desenhar com o visual do painel
+  da Fase 5.
+- **Decisão de Guilherme:** desenho e merges.
+
 ---
 
 ## Decisões aguardando Guilherme
