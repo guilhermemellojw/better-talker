@@ -612,8 +612,10 @@ rel=noopener>🏢 Abrir o escritório</a></header>
 {section("Orçamento e fila", budget)}
 <section><h2>Começar item do backlog</h2>
 <form method=post action=/start-item>
-<input name=item placeholder="BL-090" required
- style="padding:.45rem .8rem;border-radius:999px;border:0">
+<select name=item required
+ style="padding:.45rem .8rem;border-radius:999px;border:0;max-width:55%">
+{''.join(f'<option value="{_esc(i)}">{_esc(i)} — {_esc(t)}</option>'
+         for i, t in backlog_items())}</select>
 <input name=paths placeholder="paths (opcional)"
  style="padding:.45rem .8rem;border-radius:999px;border:0;width:50%">
 <button>Começar</button></form></section>
@@ -826,6 +828,20 @@ def start_item(item, paths_text):
     ok = "proposta gerada" in (out.stdout or "")
     return {"ok": ok, "item": item,
             "error": None if ok else (out.stdout or out.stderr)[-300:]}
+
+def backlog_items():
+    """Itens do backlog para o seletor do painel."""
+    import re
+    repo = Path.home() / "Documentos/better-talker/repo"
+    try:
+        text = (repo / "docs/operations/BACKLOG.md").read_text(
+            encoding="utf-8")
+    except OSError:
+        return []
+    items = []
+    for m in re.finditer(r"^### ((?:BL|AUTO)-\d+) — (.+)$", text, re.M):
+        items.append((m.group(1), m.group(2).strip()))
+    return items
 
 
 class Handler(BaseHTTPRequestHandler):
