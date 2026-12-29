@@ -1,6 +1,9 @@
 package com.bettertalker.app.data.copilot
 
-import com.google.common.truth.Truth.assertThat
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -21,7 +24,7 @@ class CancelledEligibilityTest {
         // `partialDecision?.allowed == false`: com gate permitindo (true) ou
         // ausente (null), um parcial cancelado nasceria elegível sem a correção.
         listOf(true, false, null).forEach { gate ->
-            assertThat(cancelledPartialRejected(gate)).isTrue()
+            assertTrue(cancelledPartialRejected(gate))
             val provenance = cancelledPartialProvenance(
                 messageId = "msg-$gate",
                 turnId = "turn-1",
@@ -33,11 +36,11 @@ class CancelledEligibilityTest {
                 boundAt = 1L,
                 gateAllowed = gate,
             )
-            assertThat(provenance.rejected).isTrue()
-            assertThat(provenance.authorizesMessage("note-1", "parcial cancelado qualquer")).isFalse()
-            assertThat(
+            assertTrue(provenance.rejected)
+            assertFalse(provenance.authorizesMessage("note-1", "parcial cancelado qualquer"))
+            assertFalse(
                 provenance.authorizesCard("note-1", null, "parcial cancelado qualquer"),
-            ).isFalse()
+            )
         }
     }
 
@@ -56,15 +59,15 @@ class CancelledEligibilityTest {
             gateAllowed = true, // gate permitindo não reabilita o cancelado
         )
 
-        assertThat(provenance.rejected).isTrue()
+        assertTrue(provenance.rejected)
         // authorizesMessage falha fechado quando rejected == true
-        assertThat(provenance.authorizesMessage("note-1", content)).isFalse()
+        assertFalse(provenance.authorizesMessage("note-1", content))
         // authorizesCard falha fechado quando rejected == true
-        assertThat(provenance.authorizesCard("note-1", null, content)).isFalse()
+        assertFalse(provenance.authorizesCard("note-1", null, content))
         // Nenhum caminho de continuação/reescrita/troca de alvo alcança
-        assertThat(provenance.withTargetKey("target-1", authorized = true)).isNull()
-        assertThat(provenance.continueFrom(content, "$content mais", boundAt = 2L)).isNull()
-        assertThat(
+        assertNull(provenance.withTargetKey("target-1", authorized = true))
+        assertNull(provenance.continueFrom(content, "$content mais", boundAt = 2L))
+        assertNull(
             DeliveryProvenance.rewriteFrom(
                 source = provenance,
                 sourceText = content,
@@ -76,13 +79,13 @@ class CancelledEligibilityTest {
                 targetKey = null,
                 boundAt = 2L,
             ),
-        ).isNull()
+        )
         // Persistência/recarga mantém a rejeição
         val payload = provenance.toPayload()
         val reloaded = DeliveryProvenance.fromPayload(payload)
-        assertThat(reloaded?.rejected).isTrue()
-        assertThat(reloaded?.authorizesMessage("note-1", content)).isFalse()
-        assertThat(provenance.stillValidAfterProvider(provenance, payload)).isNull()
+        assertTrue(reloaded?.rejected == true)
+        assertEquals(false, reloaded?.authorizesMessage("note-1", content))
+        assertNull(provenance.stillValidAfterProvider(provenance, payload))
     }
 
     @Test
@@ -93,9 +96,9 @@ class CancelledEligibilityTest {
             partialText = "texto parcial",
         ).cancelled()
 
-        assertThat(state.phase).isEqualTo(TurnPhase.CANCELLED)
-        assertThat(state.isTerminal).isTrue()
-        assertThat(state.isLive).isFalse()
+        assertEquals(TurnPhase.CANCELLED, state.phase)
+        assertTrue(state.isTerminal)
+        assertFalse(state.isLive)
     }
 
     @Test
@@ -107,8 +110,8 @@ class CancelledEligibilityTest {
         )
         val payload = state.cancelledPayload()
 
-        assertThat(payload["cancelled"]).isEqualTo("1")
-        assertThat(payload["partial"]).isEqualTo("1")
-        assertThat(payload["text"]).isEqualTo("texto parcial")
+        assertEquals("1", payload["cancelled"])
+        assertEquals("1", payload["partial"])
+        assertEquals("texto parcial", payload["text"])
     }
 }
