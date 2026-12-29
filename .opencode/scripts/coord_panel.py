@@ -335,6 +335,8 @@ document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('fo
   e.preventDefault();
   if(f.action.endsWith('/merge')&&
      !confirm('Mergear este PR?'))return;
+  if(f.action.endsWith('/close-pr')&&
+     !confirm('Fechar este PR sem merge?'))return;
   const r=await fetch(f.action,{{method:'POST',
    body:new URLSearchParams(new FormData(f))}});
   const t=document.getElementById('toast');
@@ -446,10 +448,15 @@ def render(snap: dict) -> str:
                       f"<input type=hidden name=pr_url "
                       f"value=\"{_esc(pr['url'])}\">"
                       f"<button>Mergear</button></form>")
+        close = (f"<form method=post action=/close-pr>"
+                 f"<input type=hidden name=pr_url "
+                 f"value=\"{_esc(pr['url'])}\">"
+                 f"<button class=fechar>Fechar</button></form>")
         pr_rows.append(
             f"<tr><td class=nowrap>#{pr['number']}</td>"
             f"<td class=motivo>{_esc(pr['title'])}</td>"
-            f"<td class=nowrap>{_esc(pr['ci'])}</td><td>{action}</td></tr>")
+            f"<td class=nowrap>{_esc(pr['ci'])}</td>"
+            f"<td class=nowrap>{action}{close}</td></tr>")
     prs_html = ("<table><tr><th>PR</th><th>título</th><th>CI</th>"
                 "<th></th></tr>" + "".join(pr_rows) + "</table>"
                 if pr_rows else "<p class=empty>nenhum PR aberto</p>")
@@ -730,6 +737,22 @@ def merge_pr(pr_url, runner=subprocess.run):
     return {"ok": True, "merged": int(number), "title": data.get("title")}
 
 
+def close_pr(pr_url, runner=subprocess.run):
+    import re
+    m = re.search(r"/pull/(\d+)", pr_url or "")
+    if not m:
+        return {"ok": False, "error": "PR não identificado"}
+    done = runner(
+        ["gh", "pr", "close", m.group(1), "--repo",
+         "guilhermemellojw/better-talker", "--comment",
+         "Fechado pelo painel por decisão do mantenedor."],
+        capture_output=True, text=True, timeout=60)
+    if done.returncode != 0:
+        return {"ok": False, "error": (done.stderr or "falhou")[:300]}
+    _PR_LIST_CACHE[0] = 0
+    return {"ok": True, "closed": int(m.group(1))}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -744,6 +767,8 @@ class Handler(BaseHTTPRequestHandler):
             result = set_paused(False)
         elif self.path == "/resume-mission":
             result = resume_mission(value)
+        elif self.path == "/close-pr":
+            result = close_pr((form.get("pr_url") or [""])[0])
         elif self.path == "/merge":
             result = merge_pr((form.get("pr_url") or [""])[0])
         else:
