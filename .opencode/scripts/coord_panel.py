@@ -105,6 +105,59 @@ def _pending_escalations(escalations):
     return pending
 
 
+
+def _local_time(value):
+    """ISO (UTC ou com fuso) -> dd/mm HH:MM em America/Sao_Paulo."""
+    try:
+        from zoneinfo import ZoneInfo
+        dt = datetime.datetime.fromisoformat(
+            str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(
+            ZoneInfo("America/Sao_Paulo")).strftime("%d/%m %H:%M")
+    except Exception:
+        return str(value or "")[:16].replace("T", " ")
+
+
+
+_PR_LIST_CACHE = [0, []]
+
+
+def _open_prs():
+    """PRs abertos com CI, cache de 60s."""
+    import time
+    if time.time() - _PR_LIST_CACHE[0] < 60:
+        return _PR_LIST_CACHE[1]
+    prs = []
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "list", "--repo",
+             "guilhermemellojw/better-talker", "--state", "open",
+             "--json", "number,title,url,statusCheckRollup",
+             "--limit", "20"],
+            capture_output=True, text=True, timeout=20)
+        for pr in json.loads(out.stdout or "[]"):
+            checks = pr.get("statusCheckRollup") or []
+            if not checks:
+                ci = "sem CI"
+            elif any(c.get("status") not in ("COMPLETED", None)
+                     for c in checks):
+                ci = "⏳ rodando"
+            elif any(c.get("conclusion") not in
+                     ("SUCCESS", "SKIPPED", None) for c in checks):
+                ci = "🔴 vermelho"
+            else:
+                ci = "🟢 verde"
+            prs.append({"number": pr["number"], "title": pr["title"],
+                        "url": pr["url"], "ci": ci})
+    except Exception:
+        pass
+    _PR_LIST_CACHE[0] = time.time()
+    _PR_LIST_CACHE[1] = prs
+    return prs
+
+
 def snapshot(state_dir: Path = STATE_DIR) -> dict:
     dispatcher = state_dir / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
@@ -183,6 +236,7 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
         "missions": missions,
         "proposals": proposals,
         "escalations": escalations,
+        "open_prs": _open_prs(),
         "results": results,
     }
 
@@ -276,6 +330,28 @@ async function refresh(){{try{{const r=await fetch('/api/snapshot');
   else if(b)b.remove();
  }});}}catch(e){{}}}}
 setInterval(refresh,4000);
+document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('form[method=post]').forEach(f=>{{
+ f.addEventListener('submit',async e=>{{
+  e.preventDefault();
+  if(f.action.endsWith('/merge')&&
+     !confirm('Mergear este PR?'))return;
+  if(f.action.endsWith('/close-pr')&&
+     !confirm('Excluir este PR sem merge?'))return;
+  const r=await fetch(f.action,{{method:'POST',
+   body:new URLSearchParams(new FormData(f))}});
+  const t=document.getElementById('toast');
+  t.innerHTML=(r.ok?'✅ feito':'⚠️ algo falhou')+' <button id=toast-x>✕</button>';
+  document.getElementById('toast-x').onclick=()=>{{t.hidden=true;}};
+  t.className=r.ok?'':'erro'; t.hidden=false;
+  setTimeout(()=>location.reload(),5000);
+ }});}});}});
+
+document.querySelectorAll('details').forEach((d,i)=>{{
+ d.open=sessionStorage.getItem('det'+i)==='1';
+ d.addEventListener('toggle',()=>
+  sessionStorage.setItem('det'+i,d.open?'1':'0'));}});
+setTimeout(()=>{{if(!document.querySelector('#live:not([hidden])'))
+ location.reload();}},10000);
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
  const id=d.dataset.mission; if(!id)return;
  const box=document.getElementById('live'); box.hidden=false;
@@ -286,13 +362,13 @@ document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
   body.textContent=j.ok?j.parts.map(p=>p.type==='tool'?
    '[ferramenta] '+p.name+' '+p.status+' '+
    JSON.stringify(p.input||{{}}).slice(0,200):
-   '['+p.type+'] '+p.text).join('\n'):'erro: '+j.error;
+   '['+p.type+'] '+p.text).join('\\n'):'erro: '+j.error;
   body.scrollTop=body.scrollHeight;}};
  load(); box._timer=setInterval(load,3000);}});
 document.getElementById('live-close').onclick=()=>{{
  const box=document.getElementById('live'); box.hidden=true;
  clearInterval(box._timer);}};
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+if('serviceWorker' in navigator)navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister()));
 </script>"""
 
 def render(snap: dict) -> str:
@@ -316,7 +392,7 @@ def render(snap: dict) -> str:
                       f"<input type=hidden name=mission_id "
                       f"value=\"{_esc(m['mission_id'])}\">"
                       f"<button>Retomar</button></form>")
-        when = str(m.get("when") or "")[:16].replace("T", " ")
+        when = _local_time(m.get("when"))
         mission_rows.append(
             f"<tr><td class=nowrap>{_esc(when)}</td>"
             f"<td class=nowrap>{_esc(m['mission_id'])}</td>"
@@ -350,7 +426,7 @@ def render(snap: dict) -> str:
         if pr_url:
             action = (
                 f"<form method=post action=/merge "
-                f"onsubmit=\"return confirm('Mergear este PR?')\">"
+                f">"
                 f"<input type=hidden name=pr_url value=\"{_esc(pr_url)}\">"
                 f"<button>Mergear</button></form>")
         esc_rows.append(
@@ -364,6 +440,26 @@ def render(snap: dict) -> str:
     results = table(
         [[r["file"], r["verdict_line"]] for r in snap["results"]],
         ["resultado", "veredito"])
+    pr_rows = []
+    for pr in snap.get("open_prs", []):
+        action = ""
+        if pr["ci"].startswith("🟢"):
+            action = (f"<form method=post action=/merge>"
+                      f"<input type=hidden name=pr_url "
+                      f"value=\"{_esc(pr['url'])}\">"
+                      f"<button>Mergear</button></form>")
+        close = (f"<form method=post action=/close-pr>"
+                 f"<input type=hidden name=pr_url "
+                 f"value=\"{_esc(pr['url'])}\">"
+                 f"<button class=fechar>Excluir</button></form>")
+        pr_rows.append(
+            f"<tr><td class=nowrap>#{pr['number']}</td>"
+            f"<td class=motivo>{_esc(pr['title'])}</td>"
+            f"<td class=nowrap>{_esc(pr['ci'])}</td>"
+            f"<td class=nowrap><span class=acoes>{action}{close}</span></td></tr>")
+    prs_html = ("<table><tr><th>PR</th><th>título</th><th>CI</th>"
+                "<th></th></tr>" + "".join(pr_rows) + "</table>"
+                if pr_rows else "<p class=empty>nenhum PR aberto</p>")
     usage = snap.get("usage") or {}
     auto = snap.get("auto_config") or {}
     coord = snap.get("coordinator_config") or {}
@@ -415,6 +511,7 @@ th{{opacity:.7;font-weight:600;white-space:nowrap}}
 .badge.completed{{background:#1f7a4d}}
 .badge.running{{background:#2563eb}}
 .badge.model_limited{{background:#b45309}}
+.acoes{{display:flex;gap:.4rem}}
 button{{white-space:nowrap;background:#2563eb;color:#fff;border:0;border-radius:999px;
 padding:.45rem 1rem;font-weight:700;cursor:pointer}}
 button:hover{{background:#2f74f5}}
@@ -460,6 +557,7 @@ padding:.35rem .8rem;font-size:.88rem}}
 Merge continua seu. Toque num agente pra ver a sessão ao vivo.</p></div>
 <a class=office href="http://localhost:4747" target=_blank
 rel=noopener>🏢 Abrir o escritório</a></header>
+<div id=toast hidden style='position:fixed;top:1rem;left:50%;transform:translateX(-50%);background:#1f7a4d;color:#fff;padding:.7rem 1.2rem;border-radius:999px;font-weight:700;z-index:99;box-shadow:0 4px 16px #0008'></div>
 <div class=grid>
 {_agent_scene(snap)}
 <div>
@@ -467,8 +565,8 @@ rel=noopener>🏢 Abrir o escritório</a></header>
 {section("Propostas aguardando", proposals)}
 </div>
 </div>
-<section><details><summary>Escalações ({len(snap["escalations"])})</summary>
-{escalations}</details></section>
+<section><h2>PRs abertos ({len(snap.get("open_prs", []))})</h2>
+{prs_html}</section>
 <section><details><summary>Missões ({len(snap["missions"])})</summary>
 {missions}</details></section>
 <section><details><summary>Resultados recentes</summary>
@@ -640,6 +738,22 @@ def merge_pr(pr_url, runner=subprocess.run):
     return {"ok": True, "merged": int(number), "title": data.get("title")}
 
 
+def close_pr(pr_url, runner=subprocess.run):
+    import re
+    m = re.search(r"/pull/(\d+)", pr_url or "")
+    if not m:
+        return {"ok": False, "error": "PR não identificado"}
+    done = runner(
+        ["gh", "pr", "close", m.group(1), "--repo",
+         "guilhermemellojw/better-talker", "--comment",
+         "Fechado pelo painel por decisão do mantenedor."],
+        capture_output=True, text=True, timeout=60)
+    if done.returncode != 0:
+        return {"ok": False, "error": (done.stderr or "falhou")[:300]}
+    _PR_LIST_CACHE[0] = 0
+    return {"ok": True, "closed": int(m.group(1))}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -654,15 +768,22 @@ class Handler(BaseHTTPRequestHandler):
             result = set_paused(False)
         elif self.path == "/resume-mission":
             result = resume_mission(value)
+        elif self.path == "/close-pr":
+            result = close_pr((form.get("pr_url") or [""])[0])
         elif self.path == "/merge":
             result = merge_pr((form.get("pr_url") or [""])[0])
         else:
             self.send_response(404)
             self.end_headers()
             return
+        ok = bool(result.get("ok")) if isinstance(result, dict) else False
+        msg = ("✅ feito" if ok else
+               "⚠️ " + str(result.get("error") or result))
         body = (f"<!doctype html><meta charset=utf-8>"
-                f"<p>{_esc(json.dumps(result, ensure_ascii=False))}</p>"
-                f"<p><a href=/>voltar ao painel</a></p>").encode()
+                f"<meta http-equiv=refresh content='1;url=/'>"
+                f"<body style='font-family:system-ui;background:#0f1722;"
+                f"color:#e8eef5;padding:2rem'><p>{_esc(msg)}</p>"
+                f"<p>voltando ao painel…</p></body>").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
