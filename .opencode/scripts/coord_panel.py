@@ -372,13 +372,13 @@ window.abrirLive=function(id){{
    encodeURIComponent(id)); const j=await r.json();
   const esc=t=>String(t||'').replace(/[&<>]/g,c=>(
    {{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c]));
-  body.innerHTML=j.ok?j.parts.map(p=>{
+  body.innerHTML=j.ok?j.parts.map(p=>{{
    if(p.type==='tool')return '<div class=tool-card>🔧 <b>'+esc(p.name)+
     '</b> <span>'+esc(p.status)+'</span><pre>'+
     esc(JSON.stringify(p.input||{{}},null,1).slice(0,400))+'</pre></div>';
    if(p.type==='reasoning')return '<details class=reasoning>'+
     '<summary>💭 raciocínio</summary><div>'+esc(p.text)+'</div></details>';
-   return '<div class=msg>'+esc(p.text)+'</div>';}).join('')
+   return '<div class=msg>'+esc(p.text)+'</div>';}}).join('')
    :'<div class=msg>erro: '+esc(j.error)+'</div>';
   body.scrollTop=body.scrollHeight;}};
  load(); clearInterval(box._timer); box._timer=setInterval(load,3000);}};
