@@ -73,8 +73,6 @@ class SnapshotTest(unittest.TestCase):
         self.assertIn("pronto_para_merge", page)
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class ControlsTest(unittest.TestCase):
@@ -92,3 +90,33 @@ class ControlsTest(unittest.TestCase):
             self.assertTrue(result["ok"])
             self.assertEqual(result["mission_id"], "MISS-X-001-R1")
             self.assertTrue((root / "queue" / "2.json").exists())
+
+
+class VisualPanelTest(unittest.TestCase):
+    def test_scene_shows_working_and_sleeping_agents(self):
+        snap = {
+            "paused": False, "usage": {"missions": 3, "tokens": 10},
+            "pending_queue": [], "pending_proposals": [{"file": "p.json", "data": {"mission": {"mission_id": "M3"}}}],
+            "auto_config": {}, "coordinator_config": {},
+            "escalations": [], "results": [],
+            "missions": [
+                {"mission_id": "M1", "state": "RUNNING", "agent": "A",
+                 "attempt": 1, "model": "x", "block_reason": None},
+                {"mission_id": "M2", "state": "MODEL_LIMITED",
+                 "agent": "B", "attempt": 3, "model": "y",
+                 "block_reason": "limite"},
+            ],
+        }
+        page = coord_panel.render(snap)
+        self.assertIn("desk working", page)
+        self.assertIn("desk sleeping", page)
+        self.assertIn("manifest.webmanifest", page)
+        self.assertIn("/api/session?mission=", page)
+
+    def test_session_without_session_id_errors(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = coord_panel.session_messages("X", pathlib.Path(tmp))
+        self.assertFalse(result["ok"])
+
+if __name__ == "__main__":
+    unittest.main()

@@ -33,3 +33,26 @@ estado/modelo/motivo de pausa e resultados com veredito.
   propostas só aguardando aprovação.
 
 Prova do corte: ciclo inteiro aprovado só pelo painel, sem terminal.
+
+## Visual animado, sessão ao vivo e PWA (29/12/2026)
+
+Pedido do mantenedor: painel animado com agentes trabalhando numa
+casinha/escritório, ver exatamente o que o agente está fazendo (como no
+OpenChamber) e pensar em PWA.
+
+- Cena no topo: agentes A e B nas mesinhas — digitando com balão da
+  missão quando RUNNING, dormindo com "Zzz" quando MODEL_LIMITED, café
+  quando ociosos; quadro com propostas aguardando, porta com
+  escalações, jarra com uso do dia; fila pausada apaga as luzes.
+- A cena atualiza sozinha a cada 4 segundos via `/api/snapshot`.
+- Toque num agente trabalhando abre a sessão ao vivo: o servidor busca
+  `/api/session/{id}/message` na instância OpenCode e devolve
+  raciocínio, texto e ferramentas (nome, status, entrada resumida),
+  atualizando a cada 3 segundos. A senha vem do ambiente do servidor
+  (`PW` ou `OPENCODE_SERVER_PASSWORD`) e nunca vai para a página.
+  Para a visão ao vivo funcionar, suba o painel com a senha no
+  ambiente: `PW="$PW" python3 /tmp/coord_panel.py`.
+- PWA: `/manifest.webmanifest`, `/icon.svg` e `/sw.js` (service worker
+  só para a casca; `/api/` nunca é cacheado). Instalável como app no
+  próprio computador. Acesso pelo celular continua fora: o painel só
+  escuta `127.0.0.1` até decisão expressa com token.

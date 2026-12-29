@@ -17,7 +17,9 @@ import datetime
 import html
 import json
 import os
+import base64
 import subprocess
+import urllib.request
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -74,6 +76,7 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
             "model": (mission.get("model") or {}).get("ref"),
             "block_reason": mission.get("block_reason"),
             "result_file": mission.get("result_file"),
+            "session_id": mission.get("session_id"),
         })
     missions.sort(key=lambda m: m["mission_id"])
     queue = _list_json(state_dir / "queue")
@@ -140,6 +143,80 @@ def _esc(value) -> str:
     return html.escape("" if value is None else str(value))
 
 
+def _agent_scene(snap: dict) -> str:
+    """Casinha/escritório animado: agentes nas mesinhas conforme o estado."""
+    by_agent = {}
+    for m in snap["missions"]:
+        if m["state"] in ("RUNNING", "MODEL_LIMITED"):
+            by_agent.setdefault(m["agent"], m)
+    desks = []
+    for agent, color in (("A", "#ffd9a0"), ("B", "#a0d8ff")):
+        m = by_agent.get(agent)
+        if m and m["state"] == "RUNNING":
+            cls, label = "working", m["mission_id"]
+            bubble = f"<div class=bubble>{_esc(label)}</div>"
+            extra = "<span class=keys>⌨</span>"
+        elif m:
+            cls, bubble, extra = "sleeping", "", "<span class=zzz>Zzz</span>"
+        else:
+            cls, bubble, extra = "idle", "", "<span class=coffee>☕</span>"
+        desks.append(
+            f"<div class='desk {cls}' data-agent='{_esc(agent)}' "
+            f"data-mission='{_esc(m['mission_id'] if m else '')}'>"
+            f"{bubble}<div class=person style='background:{color}'>"
+            f"{_esc(agent)}</div>{extra}"
+            f"<div class=tabletop></div></div>")
+    proposals = len(snap.get("pending_proposals", []))
+    escalations = len(snap.get("escalations", []))
+    usage = snap.get("usage") or {}
+    lights = "off" if snap["paused"] else "on"
+    return f"""
+<div class='house {lights}' id=house>
+ <div class=roof></div>
+ <div class=room>
+  <div class=board title='propostas aguardando'>📌 {proposals}</div>
+  {''.join(desks)}
+  <div class=door title='escalações'>🚪 {escalations}</div>
+  <div class=jar title='uso do dia'>🫙 {int(usage.get('missions') or 0)} missões ·
+   {int(usage.get('tokens') or 0):,} tokens</div>
+ </div>
+</div>
+<div id=live hidden><button id=live-close>fechar</button>
+ <h3 id=live-title></h3><pre id=live-body></pre></div>
+<script>
+async function refresh(){{try{{const r=await fetch('/api/snapshot');
+ const s=await r.json();
+ document.querySelectorAll('.desk').forEach(d=>{{
+  const m=s.missions.find(x=>x.agent===d.dataset.agent&&
+   ['RUNNING','MODEL_LIMITED'].includes(x.state));
+  d.dataset.mission=m?m.mission_id:'';
+  d.className='desk '+(m?(m.state==='RUNNING'?'working':'sleeping'):'idle');
+  let b=d.querySelector('.bubble');
+  if(m&&m.state==='RUNNING'){{if(!b){{b=document.createElement('div');
+    b.className='bubble';d.prepend(b);}}b.textContent=m.mission_id;}}
+  else if(b)b.remove();
+ }});}}catch(e){{}}}}
+setInterval(refresh,4000);
+document.querySelectorAll('.desk').forEach(d=>d.onclick=async()=>{{
+ const id=d.dataset.mission; if(!id)return;
+ const box=document.getElementById('live'); box.hidden=false;
+ document.getElementById('live-title').textContent=id;
+ const body=document.getElementById('live-body');
+ const load=async()=>{{const r=await fetch('/api/session?mission='+
+   encodeURIComponent(id)); const j=await r.json();
+  body.textContent=j.ok?j.parts.map(p=>p.type==='tool'?
+   '[ferramenta] '+p.name+' '+p.status+' '+
+   JSON.stringify(p.input||{{}}).slice(0,200):
+   '['+p.type+'] '+p.text).join('\n'):'erro: '+j.error;
+  body.scrollTop=body.scrollHeight;}};
+ load(); box._timer=setInterval(load,3000);}});
+document.getElementById('live-close').onclick=()=>{{
+ const box=document.getElementById('live'); box.hidden=true;
+ clearInterval(box._timer);}};
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js');
+</script>"""
+
+
 def render(snap: dict) -> str:
     def section(title: str, body: str) -> str:
         return f"<section><h2>{_esc(title)}</h2>{body}</section>"
@@ -201,15 +278,43 @@ def render(snap: dict) -> str:
 <html lang=pt-BR><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width, initial-scale=1">
 <title>Better Talker — painel</title>
+<link rel=manifest href=/manifest.webmanifest>
 <style>
 body{{font-family:system-ui,sans-serif;margin:1rem;max-width:70rem}}
 table{{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}}
 td,th{{border:1px solid #8884;padding:.35rem .5rem;text-align:left;
 font-size:.9rem;word-break:break-word}}
 .empty{{opacity:.6}}
+.house{{background:#243447;border-radius:12px;padding:0 1rem 1rem;
+ margin:1rem 0;color:#eef}}
+.house.off{{filter:brightness(.55)}}
+.roof{{height:0;border-left:60px solid transparent;
+ border-right:60px solid transparent;border-bottom:34px solid #8a4b2b;
+ margin:0 auto;width:60%}}
+.room{{display:flex;gap:1.2rem;align-items:flex-end;justify-content:center;
+ flex-wrap:wrap;background:#1d2733;border-radius:8px;padding:1.4rem 1rem 1rem}}
+.desk{{position:relative;text-align:center;cursor:pointer;min-width:7rem}}
+.person{{width:3rem;height:3rem;border-radius:50%;margin:0 auto;
+ display:flex;align-items:center;justify-content:center;font-weight:700;
+ color:#223}}
+.working .person{{animation:bob .5s infinite alternate}}
+.sleeping .person{{opacity:.55}}
+@keyframes bob{{from{{transform:translateY(0)}}to{{transform:translateY(-5px)}}}}
+.tabletop{{height:.55rem;background:#c98f4e;border-radius:3px;margin-top:.35rem}}
+.bubble{{background:#fff;color:#223;border-radius:8px;padding:.2rem .45rem;
+ font-size:.72rem;margin-bottom:.4rem;word-break:break-all}}
+.zzz{{animation:float 1.6s infinite alternate;display:inline-block}}
+@keyframes float{{from{{transform:translateY(0);opacity:.6}}
+ to{{transform:translateY(-6px);opacity:1}}}}
+.board,.door,.jar{{background:#2e4055;border-radius:8px;padding:.6rem .8rem}}
+#live{{background:#111;color:#dfe;border-radius:10px;padding:1rem;margin:1rem 0}}
+#live-body{{max-height:24rem;overflow:auto;white-space:pre-wrap;
+ font-size:.82rem}}
+
 </style></head><body>
 <h1>Better Talker — painel de aprovação</h1>
-<p>Fase 5, corte 2: aprovar proposta, pausar/retomar fila e retomar missão pausada. Merge continua fora do painel.</p>
+<p>Fase 5, corte 2: aprovar proposta, pausar/retomar fila e retomar missão pausada. Merge continua fora do painel. Toque num agente trabalhando pra ver a sessão ao vivo.</p>
+{_agent_scene(snap)}
 {section("Orçamento e fila", budget)}
 {section("Escalações", escalations)}
 {section("Propostas aguardando", proposals)}
@@ -217,6 +322,74 @@ font-size:.9rem;word-break:break-word}}
 {section("Resultados recentes", results)}
 </body></html>"""
 
+
+def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
+    """Visão ao vivo: busca a conversa da sessão na instância OpenCode.
+
+    A senha vem do ambiente do servidor (PW ou OPENCODE_SERVER_PASSWORD)
+    e nunca vai para a página; só o conteúdo buscado é devolvido.
+    """
+    state = _read_json(state_dir / "dispatcher" / "state.json") or {}
+    mission = (state.get("missions") or {}).get(mission_id) or {}
+    session_id = mission.get("session_id")
+    if not session_id:
+        return {"ok": False, "error": "missão sem sessão registrada"}
+    endpoint = (_read_json(state_dir / "endpoint.json") or {}).get(
+        "endpoint", "http://127.0.0.1:42623")
+    password = os.environ.get("PW") or os.environ.get(
+        "OPENCODE_SERVER_PASSWORD") or ""
+    auth = base64.b64encode(f"opencode:{password}".encode()).decode()
+    url = f"{endpoint}/api/session/{session_id}/message"
+    request = urllib.request.Request(
+        url, headers={"Authorization": f"Basic {auth}"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            data = json.loads(response.read()).get("data", [])
+    except Exception as exc:  # instância fora ou senha ausente
+        return {"ok": False, "error": f"não consegui ler a sessão: {exc}"}
+    parts = []
+    for message in data:
+        for part in message.get("content", []):
+            kind = part.get("type")
+            if kind in ("text", "reasoning") and part.get("text"):
+                parts.append({"type": kind, "text": part["text"]})
+            elif kind == "tool":
+                state_part = part.get("state") or {}
+                parts.append({
+                    "type": "tool",
+                    "name": part.get("name"),
+                    "status": state_part.get("status"),
+                    "input": state_part.get("input"),
+                })
+    return {"ok": True, "mission_id": mission_id, "parts": parts}
+
+
+MANIFEST = {
+    "name": "Better Talker — painel",
+    "short_name": "Painel BT",
+    "start_url": "/",
+    "display": "standalone",
+    "background_color": "#1d2733",
+    "theme_color": "#1d2733",
+    "icons": [{"src": "/icon.svg", "sizes": "any",
+               "type": "image/svg+xml", "purpose": "any"}],
+}
+
+ICON_SVG = (
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'>"
+    "<rect width='100' height='100' rx='20' fill='#1d2733'/>"
+    "<rect x='18' y='55' width='64' height='8' rx='3' fill='#c98f4e'/>"
+    "<circle cx='38' cy='40' r='11' fill='#ffd9a0'/>"
+    "<circle cx='64' cy='40' r='11' fill='#a0d8ff'/>"
+    "<rect x='30' y='63' width='6' height='18' fill='#8a5a2b'/>"
+    "<rect x='64' y='63' width='6' height='18' fill='#8a5a2b'/></svg>")
+
+SERVICE_WORKER = (
+    "self.addEventListener('fetch',e=>{"
+    "if(e.request.url.includes('/api/'))return;"
+    "e.respondWith(fetch(e.request).catch(()=>caches.match('/')))});"
+    "self.addEventListener('install',e=>{e.waitUntil("
+    "caches.open('painel-v1').then(c=>c.add('/')))});")
 
 REPO = Path(os.environ.get(
     "BETTER_TALKER_REPO",
@@ -303,7 +476,23 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):  # noqa: N802
-        if self.path == "/api/snapshot":
+        if self.path.startswith("/api/session"):
+            query = urllib.parse.parse_qs(
+                urllib.parse.urlparse(self.path).query)
+            body = json.dumps(
+                session_messages((query.get("mission") or [""])[0]),
+                ensure_ascii=False).encode()
+            content_type = "application/json; charset=utf-8"
+        elif self.path == "/manifest.webmanifest":
+            body = json.dumps(MANIFEST).encode()
+            content_type = "application/manifest+json"
+        elif self.path == "/icon.svg":
+            body = ICON_SVG.encode()
+            content_type = "image/svg+xml"
+        elif self.path == "/sw.js":
+            body = SERVICE_WORKER.encode()
+            content_type = "text/javascript"
+        elif self.path == "/api/snapshot":
             body = json.dumps(snapshot(), ensure_ascii=False).encode()
             content_type = "application/json; charset=utf-8"
         elif self.path in ("/", "/index.html"):
