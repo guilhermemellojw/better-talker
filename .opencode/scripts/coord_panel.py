@@ -284,9 +284,9 @@ document.querySelectorAll('form[method=post]').forEach(f=>{{
   const r=await fetch(f.action,{{method:'POST',
    body:new URLSearchParams(new FormData(f))}});
   const t=document.getElementById('toast');
-  t.textContent=r.ok?'✅ feito':'⚠️ algo falhou';
+  t.innerHTML=(r.ok?'✅ feito':'⚠️ algo falhou')+ " <button onclick=\"this.parentNode.hidden=true\" "+"style='background:none;border:0;color:#fff;cursor:pointer;font-weight:700'>✕</button>";
   t.className=r.ok?'':'erro'; t.hidden=false;
-  setTimeout(()=>location.reload(),1200);
+  setTimeout(()=>location.reload(),5000);
  }});}});
 
 document.querySelectorAll('details').forEach((d,i)=>{{
