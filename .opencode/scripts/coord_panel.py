@@ -216,12 +216,16 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
     pending_queue = [q for q in queue
                      if (q["data"] or {}).get("mission_id") not in known]
     pending_proposals = []
-    for proposal in proposals:
+    seen_missions = set()
+    for proposal in sorted(proposals, key=lambda p: p.get("mtime", 0),
+                           reverse=True):
         data = proposal["data"] or {}
         mission = data.get("mission") or {}
         mission_id = mission.get("mission_id")
         if data.get("action") == "propose" and mission_id \
-                and mission_id not in known and mission_id not in queued_ids:
+                and mission_id not in known and mission_id not in queued_ids \
+                and mission_id not in seen_missions:
+            seen_missions.add(mission_id)
             pending_proposals.append(proposal)
     return {
         "paused": (state_dir / "PAUSED").exists()
