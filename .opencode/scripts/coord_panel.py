@@ -616,8 +616,6 @@ rel=noopener>🏢 Abrir o escritório</a></header>
  style="padding:.45rem .8rem;border-radius:999px;border:0;max-width:55%">
 {''.join(f'<option value="{_esc(i)}">{_esc(i)} — {_esc(t)}</option>'
          for i, t in backlog_items())}</select>
-<input name=paths placeholder="paths (opcional)"
- style="padding:.45rem .8rem;border-radius:999px;border:0;width:50%">
 <button>Começar</button></form></section>
 {section("Propostas aguardando", proposals)}
 </div>
