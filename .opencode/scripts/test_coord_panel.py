@@ -70,7 +70,7 @@ class SnapshotTest(unittest.TestCase):
         page = coord_panel.render(coord_panel.snapshot(self.root))
         self.assertIn("painel de aprovação", page)
         self.assertIn("MODEL_LIMITED", page)
-        self.assertIn("pronto_para_merge", page)
+        self.assertIn("PRs abertos", page)
 
 
 
