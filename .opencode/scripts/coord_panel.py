@@ -276,6 +276,12 @@ async function refresh(){{try{{const r=await fetch('/api/snapshot');
   else if(b)b.remove();
  }});}}catch(e){{}}}}
 setInterval(refresh,4000);
+document.querySelectorAll('details').forEach((d,i)=>{
+ d.open=sessionStorage.getItem('det'+i)==='1';
+ d.addEventListener('toggle',()=>
+  sessionStorage.setItem('det'+i,d.open?'1':'0'));});
+setTimeout(()=>{if(!document.querySelector('#live:not([hidden])'))
+ location.reload();},10000);
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
  const id=d.dataset.mission; if(!id)return;
  const box=document.getElementById('live'); box.hidden=false;
