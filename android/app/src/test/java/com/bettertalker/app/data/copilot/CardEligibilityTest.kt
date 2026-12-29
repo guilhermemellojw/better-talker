@@ -226,12 +226,12 @@ class CardEligibilityTest {
     @Test
     fun revalidacaoPosProviderFalhaFechadoParaTextoAdulterado() {
         val expected = eligible()
-        val payload = expected.toPayload() + "text" to canonicalText
+        val payload = expected.toPayload() + "text".to<String, String>(canonicalText)
 
         assertEquals(expected, expected.stillValidAfterProvider(expected, payload, canonicalText))
         assertEquals(expected, expected.stillValidAfterProvider(expected, payload))
 
-        val tamperedPayload = expected.toPayload() + "text" to "$canonicalText adulterado"
+        val tamperedPayload = expected.toPayload() + "text".to<String, String>("$canonicalText adulterado")
         assertNull(expected.stillValidAfterProvider(expected, tamperedPayload, canonicalText))
         assertNull(expected.stillValidAfterProvider(expected, tamperedPayload))
     }
