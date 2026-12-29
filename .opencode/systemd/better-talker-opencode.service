@@ -1,0 +1,13 @@
+[Unit]
+Description=Instância OpenCode do better-talker (somente local)
+After=network.target
+
+[Service]
+Type=simple
+LoadCredentialEncrypted=opencode-password:%h/.config/systemd/user/opencode-password.cred
+ExecStart=/bin/bash -c 'OPENCODE_SERVER_PASSWORD="$(cat "$CREDENTIALS_DIRECTORY/opencode-password")" exec opencode serve --hostname 127.0.0.1 --port 42623'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
