@@ -348,7 +348,7 @@ details{{overflow-x:auto}}
 details table{{min-width:52rem}}
 td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
 text-align:left;font-size:.9rem;overflow-wrap:anywhere}}
-th{{opacity:.7;font-weight:600}}
+th{{opacity:.7;font-weight:600;white-space:nowrap}}
 .nowrap{{white-space:nowrap}}
 .motivo{{min-width:18rem}}
 .badge{{border-radius:999px;padding:.15rem .55rem;font-size:.78rem;font-weight:700;background:#33475e;white-space:nowrap}}
