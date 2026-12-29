@@ -24,6 +24,46 @@ def mission_paths(mission_id):
                     return list(paths)
     return []
 
+def cleanup_backlog():
+    """Remove do backlog itens com PR mergeado e abre PR de limpeza."""
+    import re
+    out = subprocess.run(
+        ["gh", "pr", "list", "--state", "merged", "--limit", "30",
+         "--json", "title"], cwd=REPO, capture_output=True, text=True)
+    try:
+        titles = [pr["title"] for pr in json.loads(out.stdout or "[]")]
+    except Exception:
+        return
+    backlog = REPO / "docs/operations/BACKLOG.md"
+    text = backlog.read_text(encoding="utf-8")
+    removed = []
+    for title in titles:
+        for item in re.findall(r"\b(BL-\d+)\b", title):
+            pattern = re.compile(
+                r"^### " + item + r" — .*?(?=^### |\Z)", re.M | re.S)
+            if pattern.search(text):
+                text = pattern.sub("", text)
+                text = re.sub(r"^\| \d+ \| " + item + r" .*\n", "",
+                              text, flags=re.M)
+                removed.append(item)
+    if not removed:
+        return
+    backlog.write_text(text, encoding="utf-8")
+    branch = "docs/limpeza-backlog-" + "-".join(sorted(set(removed))).lower()
+    for cmd in (["git", "checkout", "-B", branch],
+                ["git", "add", "docs/operations/BACKLOG.md"],
+                ["git", "commit", "-m",
+                 "docs(backlog): remove itens concluídos " +
+                 ", ".join(sorted(set(removed)))],
+                ["git", "push", "-u", "origin", branch],
+                ["gh", "pr", "create", "--title",
+                 "Backlog: remove " + ", ".join(sorted(set(removed))),
+                 "--body", "Limpeza automática após merge."]):
+        subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
+    subprocess.run(["git", "checkout", "main"], cwd=REPO,
+                   capture_output=True, text=True)
+    print("limpeza backlog", removed, flush=True)
+
 
 def main():
     seen = set(json.loads(SEEN.read_text()) if SEEN.exists() else [])
@@ -44,7 +84,8 @@ def main():
             out = subprocess.run(cmd, capture_output=True, text=True)
             print(mission_id, out.stdout[-300:], flush=True)
             SEEN.write_text(json.dumps(sorted(seen)))
-        time.sleep(15)
+        cleanup_backlog()
+        time.sleep(60)
 
 
 if __name__ == "__main__":
