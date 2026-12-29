@@ -28,7 +28,12 @@ class SnapshotTest(unittest.TestCase):
                     "result_file": None,
                 },
             },
-            "usage": {"missions": 5, "tokens": 1000, "paid_cost": 0},
+            "evaluations": [{
+                "mission_id": "MISS-X-001", "cost": 0,
+                "cost_category": "free", "tokens": 1000,
+                "finished_at": __import__("datetime").datetime.now(
+                    __import__("datetime").timezone.utc).isoformat(),
+            }],
         }))
         (self.root / "dispatcher" / "auto.json").write_text(
             json.dumps({"max_missions_per_day": 20}))
@@ -49,7 +54,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(snap["missions"][0]["state"], "MODEL_LIMITED")
         self.assertEqual(snap["missions"][0]["model"],
                          "openrouter/exemplo:free")
-        self.assertEqual(snap["usage"]["missions"], 5)
+        self.assertEqual(snap["usage"]["missions"], 1)
         self.assertEqual(snap["auto_config"]["max_missions_per_day"], 20)
         self.assertEqual(len(snap["proposals"]), 1)
         self.assertEqual(len(snap["escalations"]), 1)
@@ -69,3 +74,20 @@ class SnapshotTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControlsTest(unittest.TestCase):
+    def test_pause_resume_and_resume_mission(self):
+        import tempfile, pathlib, json
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "queue").mkdir()
+            (root / "queue" / "1.json").write_text(json.dumps(
+                {"mission_id": "MISS-X-001", "instructions": "x"}))
+            self.assertTrue(coord_panel.set_paused(True, root)["paused"])
+            self.assertTrue((root / "PAUSED").exists())
+            self.assertFalse(coord_panel.set_paused(False, root)["paused"])
+            result = coord_panel.resume_mission("MISS-X-001", root)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["mission_id"], "MISS-X-001-R1")
+            self.assertTrue((root / "queue" / "2.json").exists())
