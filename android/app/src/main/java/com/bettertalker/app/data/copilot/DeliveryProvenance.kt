@@ -215,6 +215,41 @@ data class DeliveryProvenance(
 }
 
 /**
+ * BL-093 — decisão de elegibilidade do parcial cancelado. Ignora o resultado
+ * do gate: qualquer parcial cancelado nasce rejeitado.
+ */
+@Suppress("UNUSED_PARAMETER")
+fun cancelledPartialRejected(gateAllowed: Boolean?): Boolean = true
+
+/**
+ * BL-093 — construção única da proveniência de parcial cancelado. O caminho
+ * de persistência usa esta fábrica e a prova negativa a exercita diretamente:
+ * o resultado do gate apenas informa; `rejected` é sempre `true`.
+ */
+fun cancelledPartialProvenance(
+    messageId: String,
+    turnId: String?,
+    noteId: String,
+    scopeId: String?,
+    corpus: List<String>,
+    questionRefs: List<String>,
+    content: String,
+    boundAt: Long,
+    gateAllowed: Boolean?,
+): DeliveryProvenance = DeliveryProvenance.newForMessage(
+    messageId = messageId,
+    turnId = turnId,
+    noteId = noteId,
+    scopeId = scopeId,
+    targetKey = null,
+    corpus = corpus,
+    questionRefs = questionRefs,
+    content = content,
+    boundAt = boundAt,
+    rejected = cancelledPartialRejected(gateAllowed),
+)
+
+/**
  * Resolve o vínculo persistido para cópia/histórico. Não usa estado vivo do
  * turno, não expira e exige a mesma nota; conteúdo alterado é conferido no
  * call site por [DeliveryProvenance.binds].

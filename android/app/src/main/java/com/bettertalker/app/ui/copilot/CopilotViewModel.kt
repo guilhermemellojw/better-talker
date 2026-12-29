@@ -72,6 +72,7 @@ import com.bettertalker.app.data.copilot.TurnUiState
 import com.bettertalker.app.data.copilot.SourceFidelityGate
 import com.bettertalker.app.data.copilot.ContentEligibilityGate
 import com.bettertalker.app.data.copilot.DeliveryProvenance
+import com.bettertalker.app.data.copilot.cancelledPartialProvenance
 import com.bettertalker.app.data.copilot.RewriteHandoff
 import com.bettertalker.app.data.copilot.provenanceForMessage
 import com.bettertalker.app.data.copilot.cancelledPayload
@@ -4880,17 +4881,19 @@ class CopilotViewModel(
                 turn.partialText, activeDeliveryCorpus, activeQuestionRefs,
             )
         }
-        val provenance = DeliveryProvenance.newForMessage(
+        // BL-093: toda parcial cancelada nasce rejeitada — nenhum caminho de
+        // inserção a alcança. O gate de cancelled partial só informa; a
+        // decisão de rejeição é incondicional no cancelamento.
+        val provenance = cancelledPartialProvenance(
             messageId = messageId,
             turnId = safeTurn.turnId,
             noteId = noteId,
             scopeId = scope,
-            targetKey = null,
             corpus = activeDeliveryCorpus,
             questionRefs = activeQuestionRefs,
             content = safeTurn.partialText,
             boundAt = System.currentTimeMillis(),
-            rejected = partialDecision?.allowed == false,
+            gateAllowed = partialDecision?.allowed,
         )
         payload.putAll(provenance.toPayload())
         deliveryProvenance[messageId] = provenance
