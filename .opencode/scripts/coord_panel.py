@@ -660,9 +660,14 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
+        ok = bool(result.get("ok")) if isinstance(result, dict) else False
+        msg = ("✅ feito" if ok else
+               "⚠️ " + str(result.get("error") or result))
         body = (f"<!doctype html><meta charset=utf-8>"
-                f"<p>{_esc(json.dumps(result, ensure_ascii=False))}</p>"
-                f"<p><a href=/>voltar ao painel</a></p>").encode()
+                f"<meta http-equiv=refresh content='1;url=/'>"
+                f"<body style='font-family:system-ui;background:#0f1722;"
+                f"color:#e8eef5;padding:2rem'><p>{_esc(msg)}</p>"
+                f"<p>voltando ao painel…</p></body>").encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
