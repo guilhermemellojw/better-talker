@@ -30,7 +30,7 @@ class SnapshotTest(unittest.TestCase):
             },
             "evaluations": [{
                 "mission_id": "MISS-X-001", "cost": 0,
-                "cost_category": "free", "tokens": 1000,
+                "cost_category": "free", "tokens": {"input": 700, "output": 300},
                 "finished_at": __import__("datetime").datetime.now(
                     __import__("datetime").timezone.utc).isoformat(),
             }],
@@ -55,6 +55,7 @@ class SnapshotTest(unittest.TestCase):
         self.assertEqual(snap["missions"][0]["model"],
                          "openrouter/exemplo:free")
         self.assertEqual(snap["usage"]["missions"], 1)
+        self.assertEqual(snap["usage"]["tokens"], 1000)
         self.assertEqual(snap["auto_config"]["max_missions_per_day"], 20)
         self.assertEqual(len(snap["proposals"]), 1)
         self.assertEqual(len(snap["escalations"]), 1)

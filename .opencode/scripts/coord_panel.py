@@ -45,6 +45,20 @@ def _list_json(directory: Path, limit: int = 30) -> list[dict]:
     return items
 
 
+def _token_count(evaluation: dict) -> float:
+    tokens = evaluation.get("tokens")
+    if isinstance(tokens, dict):
+        for key in ("total", "total_tokens", "count"):
+            if isinstance(tokens.get(key), (int, float)):
+                return float(tokens[key])
+        return sum(float(v) for v in tokens.values()
+                   if isinstance(v, (int, float)))
+    if isinstance(tokens, (int, float)):
+        return float(tokens)
+    total = evaluation.get("total_tokens")
+    return float(total) if isinstance(total, (int, float)) else 0.0
+
+
 def snapshot(state_dir: Path = STATE_DIR) -> dict:
     dispatcher = state_dir / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
@@ -89,8 +103,7 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
     usage = {
         "date": today,
         "missions": len({e.get("mission_id") for e in todays}),
-        "tokens": sum(float(e.get("tokens") or e.get("total_tokens") or 0)
-                      for e in todays),
+        "tokens": sum(_token_count(e) for e in todays),
         "paid_cost": sum(float(e.get("cost") or 0) for e in todays
                          if e.get("cost_category") not in (None, "free")),
     }
