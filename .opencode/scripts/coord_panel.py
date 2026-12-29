@@ -61,6 +61,50 @@ def _token_count(evaluation: dict) -> float:
     return float(total) if isinstance(total, (int, float)) else 0.0
 
 
+
+_PR_STATE_CACHE = {}
+
+
+def _pr_state(pr_url):
+    import re, time
+    m = re.search(r"/pull/(\d+)", pr_url or "")
+    if not m:
+        return None
+    number = m.group(1)
+    cached = _PR_STATE_CACHE.get(number)
+    if cached and time.time() - cached[0] < 60:
+        return cached[1]
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "view", number, "--repo",
+             "guilhermemellojw/better-talker", "--json", "state"],
+            capture_output=True, text=True, timeout=15)
+        state = json.loads(out.stdout or "{}").get("state")
+    except Exception:
+        state = None
+    _PR_STATE_CACHE[number] = (time.time(), state)
+    return state
+
+
+def _pending_escalations(escalations):
+    """Só o que precisa de você: última escalação por PR, PR aberto."""
+    seen_pr = set()
+    pending = []
+    for e in escalations:  # já vem da mais nova pra mais antiga
+        data = e["data"] or {}
+        pr_url = data.get("pr_url")
+        if pr_url:
+            if pr_url in seen_pr:
+                continue
+            seen_pr.add(pr_url)
+            if "CI vermelho" in str(data.get("reason") or ""):
+                continue
+            if _pr_state(pr_url) not in (None, "OPEN"):
+                continue
+        pending.append(e)
+    return pending
+
+
 def snapshot(state_dir: Path = STATE_DIR) -> dict:
     dispatcher = state_dir / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
@@ -84,7 +128,8 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
     missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
     queue = _list_json(state_dir / "queue")
     proposals = _list_json(state_dir / "proposals")
-    escalations = _list_json(state_dir / "escalations")
+    escalations = _pending_escalations(
+        _list_json(state_dir / "escalations"))
     results = []
     results_dir = state_dir / "results"
     if results_dir.is_dir():
