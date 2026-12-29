@@ -377,8 +377,8 @@ window.abrirLive=function(id){{
    if(p.type==='tool')return '<div class=tool-card>🔧 <b>'+esc(p.name)+
     '</b> <span>'+esc(p.status)+'</span><pre>'+
     esc(JSON.stringify(p.input||{{}},null,1).slice(0,400))+'</pre></div>';
-   if(p.type==='reasoning')return '<details class=reasoning open>'+
-    '<summary>💭 raciocínio</summary><div>'+esc(p.text)+'</div></details>';
+   if(p.type==='reasoning')return p.text?
+    '<div class=reasoning>💭 '+esc(p.text)+'</div>':'';
    return '<div class=msg>'+esc(p.text)+'</div>';}}).join('')
    :'<div class=msg>erro: '+esc(j.error)+'</div>';
   if(body.scrollHeight-body.scrollTop-body.clientHeight<120)
@@ -578,7 +578,7 @@ padding:.35rem .8rem;font-size:.88rem}}
  display:flex;flex-direction:column;gap:.6rem}}
 .msg{{background:transparent;padding:.2rem .4rem;white-space:pre-wrap;max-width:92%}}
 .reasoning{{color:#8fa3bf;font-style:italic}}
-.reasoning div{{white-space:pre-wrap;padding:.4rem .8rem}}
+.reasoning{{white-space:pre-wrap;padding:.2rem .4rem}}
 .tool-card{{background:transparent;border:0;padding:.15rem .4rem;color:#8fa3bf;font-size:.85rem}}
 .tool-card span{{color:#7ee2a8;font-size:.8rem}}
 .tool-card pre{{display:none}}
