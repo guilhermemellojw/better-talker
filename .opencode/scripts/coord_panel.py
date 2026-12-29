@@ -372,7 +372,7 @@ window.abrirLive=function(id){{
    encodeURIComponent(id)); const j=await r.json();
   const esc=t=>String(t||'').replace(/[&<>]/g,c=>(
    {{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c]));
-  body.innerHTML=j.ok?j.parts.map(p=>{{
+  body.innerHTML=j.ok?[...j.parts].reverse().map(p=>{{
    if(p.type==='tool')return '<div class=tool-card>🔧 <b>'+esc(p.name)+
     '</b> <span>'+esc(p.status)+'</span><pre>'+
     esc(JSON.stringify(p.input||{{}},null,1).slice(0,400))+'</pre></div>';
@@ -569,15 +569,15 @@ padding:.35rem .8rem;font-size:.88rem}}
 .board-tag{{left:16%;top:16%}}
 .door-tag{{right:8%;top:24%}}
 .jar-tag{{left:50%;bottom:4%;transform:translateX(-50%)}}
-#live{{background:#0b0e14;color:#c9d1d9;font-family:ui-monospace,Menlo,Consolas,monospace;border:1px solid #2a4a6b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0;box-shadow:0 8px 30px rgba(0,0,0,.35)}}
+#live{{background:#121826;color:#e6edf7;border:1px solid #2a4a6b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0;box-shadow:0 8px 30px rgba(0,0,0,.35)}}
 #live h3{{margin:.2rem 0 .6rem;color:#9fd0ff;font-size:1rem}}
 #live-close{{float:right}}
 #live-body{{max-height:28rem;overflow:auto;font-size:.92rem;line-height:1.55;
  display:flex;flex-direction:column;gap:.6rem}}
-.msg{{background:#16233a;border-radius:12px;padding:.7rem .9rem;white-space:pre-wrap}}
+.msg{{background:transparent;padding:.2rem .4rem;white-space:pre-wrap;max-width:92%}}
 .reasoning{{color:#8fa3bf;font-style:italic}}
 .reasoning div{{white-space:pre-wrap;padding:.4rem .8rem}}
-.tool-card{{background:#101a2c;border:1px solid #243b5c;border-radius:12px;
+.tool-card{{background:#1a2438;border:1px solid #2a3a57;border-radius:14px;max-width:92%;
  padding:.6rem .9rem}}
 .tool-card span{{color:#7ee2a8;font-size:.8rem}}
 .tool-card pre{{margin:.4rem 0 0;color:#8fa3bf;font-size:.78rem;
