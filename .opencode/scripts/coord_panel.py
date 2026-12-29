@@ -382,7 +382,7 @@ window.abrirLive=function(id){{
    return '<div class=msg>'+esc(p.text)+'</div>';}}).join('')
    :'<div class=msg>erro: '+esc(j.error)+'</div>';
   if(body.scrollHeight-body.scrollTop-body.clientHeight<120)
-   body.scrollTo({top:body.scrollHeight,behavior:'smooth'});}};
+   body.scrollTo({{top:body.scrollHeight,behavior:'smooth'}});}};
  load(); clearInterval(box._timer); box._timer=setInterval(load,3000);}};
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=()=>{{
  const id=d.dataset.mission; if(id)abrirLive(id);}});
