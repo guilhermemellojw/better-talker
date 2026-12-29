@@ -105,6 +105,21 @@ def _pending_escalations(escalations):
     return pending
 
 
+
+def _local_time(value):
+    """ISO (UTC ou com fuso) -> dd/mm HH:MM em America/Sao_Paulo."""
+    try:
+        from zoneinfo import ZoneInfo
+        dt = datetime.datetime.fromisoformat(
+            str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt.astimezone(
+            ZoneInfo("America/Sao_Paulo")).strftime("%d/%m %H:%M")
+    except Exception:
+        return str(value or "")[:16].replace("T", " ")
+
+
 def snapshot(state_dir: Path = STATE_DIR) -> dict:
     dispatcher = state_dir / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
@@ -335,7 +350,7 @@ def render(snap: dict) -> str:
                       f"<input type=hidden name=mission_id "
                       f"value=\"{_esc(m['mission_id'])}\">"
                       f"<button>Retomar</button></form>")
-        when = str(m.get("when") or "")[:16].replace("T", " ")
+        when = _local_time(m.get("when"))
         mission_rows.append(
             f"<tr><td class=nowrap>{_esc(when)}</td>"
             f"<td class=nowrap>{_esc(m['mission_id'])}</td>"
