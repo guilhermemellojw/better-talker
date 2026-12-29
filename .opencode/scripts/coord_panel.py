@@ -380,7 +380,8 @@ window.abrirLive=function(id){{
     '<summary>💭 raciocínio</summary><div>'+esc(p.text)+'</div></details>';
    return '<div class=msg>'+esc(p.text)+'</div>';}}).join('')
    :'<div class=msg>erro: '+esc(j.error)+'</div>';
-  body.scrollTop=body.scrollHeight;}};
+  if(body.scrollHeight-body.scrollTop-body.clientHeight<120)
+   body.scrollTop=body.scrollHeight;}};
  load(); clearInterval(box._timer); box._timer=setInterval(load,3000);}};
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=()=>{{
  const id=d.dataset.mission; if(id)abrirLive(id);}});
