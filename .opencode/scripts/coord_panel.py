@@ -330,6 +330,13 @@ async function refresh(){{try{{const r=await fetch('/api/snapshot');
   else if(b)b.remove();
  }});}}catch(e){{}}}}
 setInterval(refresh,4000);
+window.mostrarBalao=function(msg){{
+ const t=document.getElementById('toast');
+ t.innerHTML=msg+' <button id=toast-x>✕</button>';
+ t.hidden=false;
+ document.getElementById('toast-x').onclick=function(){{t.hidden=true;}};
+ setTimeout(function(){{location.reload();}},5000);
+}};
 document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('form[method=post]').forEach(f=>{{
  f.addEventListener('submit',async e=>{{
   e.preventDefault();
@@ -443,7 +450,7 @@ def render(snap: dict) -> str:
     pr_rows = []
     for pr in snap.get("open_prs", []):
         action = ""
-        if pr["ci"].startswith("🟢"):
+        if pr["ci"].startswith("🟢") or pr["ci"] == "sem CI":
             action = (f"<form method=post action=/merge>"
                       f"<input type=hidden name=pr_url "
                       f"value=\"{_esc(pr['url'])}\">"
