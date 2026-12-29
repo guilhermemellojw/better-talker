@@ -162,7 +162,7 @@ def _agent_scene(snap: dict) -> str:
             bubble = (f"<div class=bubble>{_esc(m['mission_id'])}</div>")
             extra = "<span class=keys>⌨</span>"
         elif m:
-            cls, (x, y) = "sleeping", idle_spots[agent]
+            cls, (x, y) = "desk sleeping", idle_spots[agent]
             bubble, extra = "", "<span class=zzz>Zzz</span>"
         else:
             cls, (x, y) = "idle", idle_spots[agent]
