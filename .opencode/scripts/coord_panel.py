@@ -76,9 +76,12 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
             "model": (mission.get("model") or {}).get("ref"),
             "block_reason": mission.get("block_reason"),
             "result_file": mission.get("result_file"),
+            "when": (mission.get("finished_at")
+                     or mission.get("dispatched_at")
+                     or mission.get("updated_at") or ""),
             "session_id": mission.get("session_id"),
         })
-    missions.sort(key=lambda m: m["mission_id"])
+    missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
     queue = _list_json(state_dir / "queue")
     proposals = _list_json(state_dir / "proposals")
     escalations = _list_json(state_dir / "escalations")
@@ -268,13 +271,19 @@ def render(snap: dict) -> str:
                       f"<input type=hidden name=mission_id "
                       f"value=\"{_esc(m['mission_id'])}\">"
                       f"<button>Retomar</button></form>")
+        when = str(m.get("when") or "")[:16].replace("T", " ")
         mission_rows.append(
-            "<tr>" + "".join(f"<td>{_esc(m[k])}</td>" for k in
-                             ("mission_id", "state", "agent", "attempt",
-                              "model", "block_reason"))
-            + f"<td>{action}</td></tr>")
-    missions = ("<table><tr><th>missão</th><th>estado</th><th>agente</th>"
-                "<th>tentativa</th><th>modelo</th><th>motivo</th><th></th></tr>"
+            f"<tr><td class=nowrap>{_esc(when)}</td>"
+            f"<td>{_esc(m['mission_id'])}</td>"
+            f"<td><span class='badge {_esc(str(m['state']).lower())}'>"
+            f"{_esc(m['state'])}</span></td>"
+            f"<td class=nowrap>{_esc(m['agent'])} · {_esc(m['attempt'])}</td>"
+            f"<td>{_esc(m['model'])}</td>"
+            f"<td>{_esc(m['block_reason'])}</td>"
+            f"<td>{action}</td></tr>")
+    missions = ("<table><tr><th>quando</th><th>missão</th><th>estado</th>"
+                "<th>agente · tent.</th><th>modelo</th><th>motivo</th>"
+                "<th></th></tr>"
                 + "".join(mission_rows) + "</table>")
     proposal_rows = []
     for p in snap.get("pending_proposals", []):
@@ -336,9 +345,14 @@ padding:.8rem .9rem;margin:.7rem 0;box-shadow:0 2px 10px #0004}}
 section h2{{margin:.1rem 0 .7rem;font-size:1.05rem}}
 table{{border-collapse:collapse;width:100%;margin:.25rem 0}}
 td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
-text-align:left;font-size:.9rem;word-break:break-word}}
+text-align:left;font-size:.9rem;overflow-wrap:anywhere}}
 th{{opacity:.7;font-weight:600}}
-button{{background:#2563eb;color:#fff;border:0;border-radius:999px;
+.nowrap{{white-space:nowrap}}
+.badge{{border-radius:999px;padding:.15rem .55rem;font-size:.78rem;font-weight:700;background:#33475e;white-space:nowrap}}
+.badge.completed{{background:#1f7a4d}}
+.badge.running{{background:#2563eb}}
+.badge.model_limited{{background:#b45309}}
+button{{white-space:nowrap;background:#2563eb;color:#fff;border:0;border-radius:999px;
 padding:.45rem 1rem;font-weight:700;cursor:pointer}}
 button:hover{{background:#2f74f5}}
 .empty{{opacity:.6}}
