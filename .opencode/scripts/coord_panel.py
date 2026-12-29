@@ -61,6 +61,50 @@ def _token_count(evaluation: dict) -> float:
     return float(total) if isinstance(total, (int, float)) else 0.0
 
 
+
+_PR_STATE_CACHE = {}
+
+
+def _pr_state(pr_url):
+    import re, time
+    m = re.search(r"/pull/(\d+)", pr_url or "")
+    if not m:
+        return None
+    number = m.group(1)
+    cached = _PR_STATE_CACHE.get(number)
+    if cached and time.time() - cached[0] < 60:
+        return cached[1]
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "view", number, "--repo",
+             "guilhermemellojw/better-talker", "--json", "state"],
+            capture_output=True, text=True, timeout=15)
+        state = json.loads(out.stdout or "{}").get("state")
+    except Exception:
+        state = None
+    _PR_STATE_CACHE[number] = (time.time(), state)
+    return state
+
+
+def _pending_escalations(escalations):
+    """Só o que precisa de você: última escalação por PR, PR aberto."""
+    seen_pr = set()
+    pending = []
+    for e in escalations:  # já vem da mais nova pra mais antiga
+        data = e["data"] or {}
+        pr_url = data.get("pr_url")
+        if pr_url:
+            if pr_url in seen_pr:
+                continue
+            seen_pr.add(pr_url)
+            if "CI vermelho" in str(data.get("reason") or ""):
+                continue
+            if _pr_state(pr_url) not in (None, "OPEN"):
+                continue
+        pending.append(e)
+    return pending
+
+
 def snapshot(state_dir: Path = STATE_DIR) -> dict:
     dispatcher = state_dir / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
@@ -84,7 +128,8 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
     missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
     queue = _list_json(state_dir / "queue")
     proposals = _list_json(state_dir / "proposals")
-    escalations = _list_json(state_dir / "escalations")
+    escalations = _pending_escalations(
+        _list_json(state_dir / "escalations"))
     results = []
     results_dir = state_dir / "results"
     if results_dir.is_dir():
@@ -297,10 +342,25 @@ def render(snap: dict) -> str:
     proposals = ("<table><tr><th>proposta</th><th>missão</th><th></th></tr>"
                  + "".join(proposal_rows) + "</table>"
                  if proposal_rows else "<p class=empty>nada aguardando</p>")
-    escalations = table(
-        [[e["file"], (e["data"] or {}).get("reason"),
-          (e["data"] or {}).get("pr_url")] for e in snap["escalations"]],
-        ["escalação", "motivo", "PR"])
+    esc_rows = []
+    for e in snap["escalations"]:
+        data = e["data"] or {}
+        pr_url = data.get("pr_url") or ""
+        action = ""
+        if pr_url:
+            action = (
+                f"<form method=post action=/merge "
+                f"onsubmit=\"return confirm('Mergear este PR?')\">"
+                f"<input type=hidden name=pr_url value=\"{_esc(pr_url)}\">"
+                f"<button>Mergear</button></form>")
+        esc_rows.append(
+            f"<tr><td>{_esc(e['file'])}</td>"
+            f"<td class=motivo>{_esc(data.get('reason') or '')}</td>"
+            f"<td class=nowrap>{_esc(pr_url)}</td><td>{action}</td></tr>")
+    escalations = ("<table><tr><th>escalação</th><th>motivo</th>"
+                   "<th>PR</th><th></th></tr>" + "".join(esc_rows)
+                   + "</table>" if esc_rows
+                   else "<p class=empty>nada aqui</p>")
     results = table(
         [[r["file"], r["verdict_line"]] for r in snap["results"]],
         ["resultado", "veredito"])
@@ -541,6 +601,45 @@ def resume_mission(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
     return {"ok": True, "mission_id": new_id, "queue_file": str(target)}
 
 
+def merge_pr(pr_url, runner=subprocess.run):
+    """Merge autorizado no painel: só PR aberto com checks verdes."""
+    import re
+    m = re.search(r"/pull/(\d+)", pr_url or "")
+    if not m:
+        return {"ok": False, "error": "PR não identificado"}
+    number = m.group(1)
+    view = runner(
+        ["gh", "pr", "view", number, "--repo",
+         "guilhermemellojw/better-talker", "--json",
+         "state,mergeable,statusCheckRollup,title"],
+        capture_output=True, text=True, timeout=60)
+    if view.returncode != 0:
+        return {"ok": False, "error": "gh pr view falhou"}
+    data = json.loads(view.stdout or "{}")
+    if data.get("state") != "OPEN":
+        return {"ok": False, "error": f"PR {data.get('state')}"}
+    checks = data.get("statusCheckRollup") or []
+    bad = [c for c in checks
+           if c.get("conclusion") not in ("SUCCESS", "SKIPPED", None)
+           or c.get("status") not in ("COMPLETED", None)]
+    if bad:
+        return {"ok": False, "error": "checks não estão verdes"}
+    done = runner(
+        ["gh", "pr", "merge", number, "--repo",
+         "guilhermemellojw/better-talker", "--merge"],
+        capture_output=True, text=True, timeout=120)
+    if done.returncode != 0:
+        return {"ok": False, "error": (done.stderr or "merge falhou")[:300]}
+    record = {"pr": int(number), "title": data.get("title"),
+              "authorized_by": "painel",
+              "at": datetime.datetime.now().isoformat(timespec="seconds")}
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    log = STATE_DIR / "approvals.jsonl"
+    with log.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+    return {"ok": True, "merged": int(number), "title": data.get("title")}
+
+
 class Handler(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -555,6 +654,8 @@ class Handler(BaseHTTPRequestHandler):
             result = set_paused(False)
         elif self.path == "/resume-mission":
             result = resume_mission(value)
+        elif self.path == "/merge":
+            result = merge_pr((form.get("pr_url") or [""])[0])
         else:
             self.send_response(404)
             self.end_headers()
