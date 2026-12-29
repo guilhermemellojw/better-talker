@@ -166,10 +166,7 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 |---|---|---|---|---|
 | 1 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
 | 2 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
-| 3 | BL-096 elegibilidade de card / referente AI-09 (#96) | TRUST | P1* | pronto |
-| 4 | BL-102 referente persistido validado por hash (#102) | TRUST | P1* | pronto |
 | 5 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
-| 6 | BL-109 captura de mic sem falso positivo (#109) | correção/UX | P1 | pronto |
 | 7 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
 | 8 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
 | 9 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
@@ -184,61 +181,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 ## Itens
 
 
-### BL-093 — Parcial cancelada nunca é elegível (PR #93)
-
-- **Tipo/prioridade:** TRUST · P1, candidato a P0
-- **Valor:** parcial cancelada continuava elegível e "insira isso"
-  podia inserir parcial cancelada ou resposta anterior — autoria/
-  consentimento em risco.
-- **Risco:** alto (TRUST). Delta contra a base: +180/−39, 5 arquivos;
-  empilhado sobre o #92 por acidente de base, não por dependência.
-- **Dependências:** nenhuma.
-- **Paths prováveis:** `data/copilot/DeliveryProvenance.kt`,
-  `TurnUiState.kt`, `ui/copilot/CopilotViewModel.kt`, teste
-  `CancelledEligibilityTest` equivalente.
-- **Critério de aceite:** toda parcial cancelada nasce
-  `rejected=true` e nenhum caminho de inserção a alcança; prova
-  negativa falha sem a correção.
-- **Evidência:** template TRUST completo, revisão independente.
-- **Estado/próxima ação:** `pronto` — diagnóstico confirma exposição
-  na main (se confirmar, vira P0 e salta a fila).
-- **Decisão de Guilherme:** só o merge, salvo mudança de política.
-
-### BL-096 — Elegibilidade de card e referente AI-09 (PR #96)
-
-- **Tipo/prioridade:** TRUST · P1, candidato a P0
-- **Valor:** `usableForFinalUse` comparava payload integral contra
-  texto extraído e esvaziava `eligibleCardCopyText`; correção usa
-  representação canônica mantendo hash/identidade/cancelado/
-  adulteração verificados, e `applyCard` bloqueia canceladas.
-- **Risco:** alto (TRUST). Delta contra a base: +132/−6, 6 arquivos
-  (inclui teste físico; extrair o núcleo unitário).
-- **Dependências:** nenhuma; um TRUST por vez.
-- **Paths prováveis:** `data/copilot/DeliveryContent.kt`,
-  `DeliveryProvenance.kt`, `ui/copilot/CopilotViewModel.kt`, teste
-  `P16CardReferentTest` equivalente.
-- **Critério de aceite:** card elegível copia o texto canônico; card
-  cancelado/adulterado nunca aplica; provas negativas dos dois lados.
-- **Evidência:** template TRUST completo, revisão independente.
-- **Estado/próxima ação:** `pronto` — após BL-093 ou em paralelo com
-  revisor distinto, nunca dois TRUST no mesmo ciclo.
-- **Decisão de Guilherme:** só o merge, salvo mudança de política.
-
-### BL-102 — Referente AI-09 rederivado e validado por hash (PR #102)
-
-- **Tipo/prioridade:** TRUST · P1, candidato a P0
-- **Valor:** referente rederivado do payload persistido e validado
-  contra o hash da proveniência — proveniência, não cosmética. Não
-  fechar sem reaplicar: perder isso reabre o defeito.
-- **Risco:** alto (TRUST). Delta contra a base: +101/−7, 4 arquivos.
-- **Dependências:** nenhuma; um TRUST por vez.
-- **Paths prováveis:** `ui/copilot/CopilotViewModel.kt`, teste
-  `P21_1ImmediateReferentTest` equivalente.
-- **Critério de aceite:** referente restaurado só é aceito com hash
-  conferindo; divergência falha segura e é dita como tal.
-- **Evidência:** template TRUST completo, revisão independente.
-- **Estado/próxima ação:** `pronto` — na sequência dos TRUST.
-- **Decisão de Guilherme:** só o merge, salvo mudança de política.
 
 ### BL-090 — ProviderSource: seam de testabilidade (PR #90)
 
@@ -262,31 +204,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Estado/próxima ação:** `pronto` — diagnóstico de equivalência
   contra a main atual.
 - **Decisão de Guilherme:** só o merge.
-
-### BL-109 — Captura de mic sem falso positivo (PR #109)
-
-- **Tipo/prioridade:** correção/UX · P1
-- **Valor:** captura silenciada/revogada (appops) deixava a UI em
-  "Ouvindo… 00:00" sem mensagem acionável; a versão P40-C substitui o
-  guard rejeitado por evidência positiva. Treino/Palco é caminho
-  crítico do beta.
-- **Risco:** alto pelo tamanho e pela validação física. Delta contra
-  a base: +3.421/−119, 30 arquivos (Stage/SpeechCoach/métricas).
-  Item de produto mais pesado da fila; não mergear sem validação
-  física autorizada.
-- **Dependências:** nenhuma para o diagnóstico; validação no A34
-  depende de autorização específica de Guilherme. Destrava BL-115.
-- **Paths prováveis:** `data/voice/*`, `domain/coach/*`,
-  `ui/stage/*` e testes correspondentes.
-- **Critério de aceite:** mic indisponível produz estado honesto e
-  acionável, nunca "ouvindo" falso; regressões de voz/Stage verdes;
-  roteiro físico executado ou declarado não executado.
-- **Evidência:** diagnóstico de extração do delta P39-C/P40-C,
-  revisão independente, CI verde, validação física quando autorizada.
-- **Estado/próxima ação:** `pronto` para diagnóstico de extração;
-  implementação só com plano de fatiamento se o delta não couber num
-  ciclo revisável.
-- **Decisão de Guilherme:** autorização de dispositivo e merge.
 
 ### BL-115 — Feedback do ensaio em blocos acionáveis (PR #115)
 
@@ -461,6 +378,130 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Estado/próxima ação:** `bloqueado` — registrar a lacuna agora;
   desenhar com a Fase 5.
 - **Decisão de Guilherme:** desenho e merges.
+
+
+### AUTO-8 — Detector de repetição e de falta de progresso do modelo
+
+- **Tipo/prioridade:** automação · P2 (desperdício de tempo/orçamento;
+  sobe se ocorrer em campo)
+- **Valor:** pergunta do mantenedor em 29/12/2026: modelo que trava no
+  meio já tem checkpoint/retomada e timeout de polling, e resposta
+  vazia já é detectada em segundos — mas modelo gerando texto repetido
+  (loop tipo "tytyty") não tem detector: queimaria tokens até o
+  timeout de 30 min ou entregaria resultado lixo para a revisão
+  reprovar. Detectar cedo economiza orçamento do dia e tempo do ciclo.
+- **Risco:** falso positivo interromper modelo trabalhando de verdade
+  (texto longo legítimo, código repetitivo); detector precisa olhar
+  progresso real — texto novo, ferramenta chamada, arquivo alterado —
+  e não só repetição bruta.
+- **Dependências:** nenhuma para registrar; desenho junto com a
+  Fase 5 (painel mostra missão interrompida por repetição).
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher.py`,
+  `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** repetição alta ou zero progresso por janela
+  configurável interrompe a tentativa, quarentena/cooldown do modelo
+  base e retoma em outro modelo pelo caminho do checkpoint, sem
+  duplicar escrita; texto longo legítimo não dispara.
+- **Evidência:** teste com sessão simulada repetindo e com texto longo
+  válido; prova em campo na primeira ocorrência real.
+- **Estado/próxima ação:** `bloqueado` — registrar agora; desenhar com
+  a Fase 5.
+- **Decisão de Guilherme:** desenho e merges.
+
+
+### AUTO-9 — Rotação do pool ponderada por sucesso, não só por menor uso
+
+- **Tipo/prioridade:** automação · P2 (atrito de campo repetido em
+  29/12/2026)
+- **Valor:** observação do mantenedor em 29/12/2026: os modelos do
+  OpenCode Go não estavam sendo usados. Causa: a rotação escolhe por
+  menor uso histórico dentro do tier de contexto; como os modelos
+  `opencode/*` trabalharam nos dias 26–28/12, a fila passou a pegar
+  modelos `openrouter/*` nunca usados — justamente os que limitaram
+  com zero tokens repetidas vezes no diagnóstico e na revisão do
+  BL-093. A avaliação integrada (D-014) hoje só escala ao pago; não
+  ordena o pool gratuito por quem já provou que entrega.
+- **Risco:** ponderar demais concentra uso e pode esgotar limite do
+  melhor modelo; ponderar de menos mantém o atrito atual. Precisa de
+  exploração ocasional de modelo novo, com teto.
+- **Dependências:** nenhuma para registrar; desenho junto com a
+  Fase 5 (painel mostra desempenho por modelo).
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher.py`,
+  `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** seleção no pool gratuito pesa sucesso/falha
+  recentes por modelo base e tipo de tarefa; modelo que limita com
+  zero tokens perde prioridade além do cooldown; modelo novo ainda é
+  testado ocasionalmente sem travar o ciclo.
+- **Evidência:** reproduzir o caso BL-093 de 29/12/2026 em teste;
+  prova em campo com ciclo completo sem pausa por limite.
+- **Estado/próxima ação:** `bloqueado` — registrar agora; desenhar com
+  a Fase 5.
+- **Decisão de Guilherme:** desenho e merges.
+
+### AUTO-10 — Pergunta do agente ao usuário durante a missão
+
+- **Tipo/prioridade:** automação · P1 (travou a fila em campo em
+  29/12/2026)
+- **Valor:** observação do mantenedor em 29/12/2026: durante o
+  trabalho, o agente pode pausar e perguntar algo ao usuário —
+  múltipla escolha ou resposta aberta. Caso real no BL-096: a
+  correção ficou esperando resposta à ferramenta `question`, o WIP do
+  agente B ficou preso por cerca de meia hora e a correção seguinte
+  não despachou; foi preciso interromper a sessão pela API
+  (`POST /api/session/{id}/interrupt`) e fechar a missão como
+  UNKNOWN reconciliada para liberar a fila.
+- **Risco:** pergunta sem resposta segura o WIP em silêncio; responder
+  sem contexto pode autorizar escopo que o mantenedor não aprovou.
+- **Dependências:** painel da Fase 5 (caixa de escalações) e API de
+  formulário da sessão (`/api/session/{id}/form/{formID}/reply`).
+- **Paths prováveis:** `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/coord_dispatcher.py`,
+  `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** pergunta pendente aparece no painel como
+  escalação, com opções prontas para tocar ou campo de resposta; a
+  resposta volta pela API e a missão continua; pergunta sem resposta
+  por janela configurável escala ao mantenedor em vez de segurar o
+  WIP; missão pode declarar se pergunta é permitida ou se deve
+  fechar bloqueada sem perguntar.
+- **Evidência:** reproduzir o caso BL-096 de 29/12/2026 em teste;
+  prova em campo na próxima pergunta real.
+- **Estado/próxima ação:** `pronto` — desenhar com o visual do painel
+  da Fase 5.
+- **Decisão de Guilherme:** desenho e merges.
+
+---
+
+### AUTO-11 — Agentes em paralelo: pool de trabalhadores com worktree por assento
+
+- **Tipo/prioridade:** automação · P1 (pedido do mantenedor em
+  29/12/2026: "penso poder ter vários agentes trabalhando em paralelo")
+- **Valor:** hoje só existem os papéis A e B com WIP 1 por papel e todos
+  na mesma árvore de arquivos; na prática, um ciclo por vez. Com pool
+  de trabalhadores e worktree isolada por assento, itens independentes
+  (ex.: BL-102, BL-090, BL-109) rodam ao mesmo tempo, cada um no seu
+  ciclo, e o repo principal do mantenedor sai do caminho dos agentes.
+- **Risco:** conflito de arquivo entre ciclos, gasto multiplicado sem
+  teto global, revisão pelo próprio autor se a regra ficar presa aos
+  papéis A/B. Mitigações no desenho: trava por paths declarados, teto
+  global do dia valendo para a soma dos assentos e autor≠revisor por
+  assento registrado no ciclo.
+- **Dependências:** desenho em `docs/operations/PARALLEL_AGENTS_DESIGN.md`;
+  AUTO-10 (pergunta do agente) pausa só o assento dela. Auto-enqueue
+  continua desligado e é decisão separada, posterior.
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher.py`,
+  `.opencode/scripts/coord_coordinator.py`,
+  `.opencode/scripts/coord_panel.py`,
+  `docs/operations/PARALLEL_AGENTS_DESIGN.md`.
+- **Critério de aceite:** N assentos configuráveis; cada missão roda na
+  worktree do assento; interseção de paths espera sem consumir
+  tentativa; dois itens independentes concluem ciclos simultâneos com
+  PRs separados; repo principal intocado; teto global respeitado.
+- **Evidência:** testes de trava por paths e de isolamento de worktree;
+  prova em campo com dois ciclos simultâneos e a casinha mostrando os
+  agentes trabalhando.
+- **Estado/próxima ação:** `pronto` — desenho registrado em 29/12/2026;
+  construir o corte 1 (worktree por assento) com autorização expressa.
+- **Decisão de Guilherme:** desenho, número de assentos e merges.
 
 ---
 
