@@ -360,7 +360,7 @@ document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
   body.textContent=j.ok?j.parts.map(p=>p.type==='tool'?
    '[ferramenta] '+p.name+' '+p.status+' '+
    JSON.stringify(p.input||{{}}).slice(0,200):
-   '['+p.type+'] '+p.text).join('\n'):'erro: '+j.error;
+   '['+p.type+'] '+p.text).join('\\n'):'erro: '+j.error;
   body.scrollTop=body.scrollHeight;}};
  load(); box._timer=setInterval(load,3000);}});
 document.getElementById('live-close').onclick=()=>{{
