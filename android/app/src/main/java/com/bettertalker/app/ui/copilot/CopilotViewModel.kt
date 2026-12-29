@@ -3261,20 +3261,33 @@ class CopilotViewModel(
         val text: String,
         /** Rótulo do alvo do card anterior; "· Para:" indica foco em subponto. */
         val targetLabel: String?,
-        /** Alvo persistido do card-fonte; `null` = NO_TARGET. */
+        /** Alvo persistido do card-fonte; `null` (NO_TARGET) não é recuperável. */
         val targetKey: String?,
     )
 
     /**
+     * Resultado da recuperação do referente: `StaleHash` é divergência do alvo;
+     * `UnverifiableTarget` é ausência de alvo/hash para conferir.
+     */
+    private sealed class PointDraftRecovery {
+        data class Found(val draft: RecoveredPointDraft) : PointDraftRecovery()
+        object StaleHash : PointDraftRecovery()
+        object UnverifiableTarget : PointDraftRecovery()
+        object NotFound : PointDraftRecovery()
+    }
+
+    /**
      * Recupera o texto e o rótulo do alvo do card anterior pelo contrato
      * central de referência (`ConversationalReferentRecovery`): identidade,
-     * escopo, supersessão e alvo comprovado. Sem candidato elegível, devolve
-     * null (fail-closed); nunca cai em card antigo por omissão.
+     * escopo, supersessão e alvo comprovado. O hash do alvo do card é
+     * revalidado contra o estado atual; divergência falha fechada como
+     * `StaleHash`. Sem candidato elegível, devolve `NotFound`; nunca cai em
+     * card antigo por omissão.
      */
     private suspend fun recoverPreviousPointDraft(
         nid: String,
         sectionId: String?,
-    ): RecoveredPointDraft? {
+    ): PointDraftRecovery {
         val messages = db.chatDao().all(nid).map { e ->
             ConversationalReferentRecovery.Message(
                 id = e.id,
@@ -3314,20 +3327,34 @@ class CopilotViewModel(
             ),
         )
         val found = outcome as? ConversationalReferentRecovery.Outcome.Found
-            ?: return null
-        val text = found.text?.takeIf { it.isNotBlank() } ?: return null
-        return RecoveredPointDraft(
-            messageId = found.messageId,
-            text = text,
-            targetLabel = found.card.targetLabel,
-            targetKey = cardTargetKey(found.card),
+            ?: return PointDraftRecovery.NotFound
+        val text = found.text?.takeIf { it.isNotBlank() }
+            ?: return PointDraftRecovery.NotFound
+        val targetKey = cardTargetKey(found.card)
+            ?: return PointDraftRecovery.UnverifiableTarget
+        val target = targets[targetKey]
+            ?: return PointDraftRecovery.UnverifiableTarget
+        val expectedHash: String? = target.currentHash
+            ?: return PointDraftRecovery.UnverifiableTarget
+        val baseHash: String? = found.card.baseHash
+            ?: return PointDraftRecovery.UnverifiableTarget
+        if (baseHash != expectedHash) {
+            return PointDraftRecovery.StaleHash
+        }
+        return PointDraftRecovery.Found(
+            RecoveredPointDraft(
+                messageId = found.messageId,
+                text = text,
+                targetLabel = found.card.targetLabel,
+                targetKey = targetKey,
+            ),
         )
     }
 
     /**
      * AI-09 (pedido real "Revise o rascunho acima"): usa o card/rascunho
-     * anterior do histórico como texto-fonte. O destino é o ponto em foco,
-     * quando existe; sem foco, o texto é oferecido sem aplicação automática.
+     * anterior do histórico como texto-fonte. O destino é o ponto em foco;
+     * sem alvo persistido verificável (NO_TARGET), a recuperação falha fechada.
      */
     private suspend fun runDraftRewrite(
         draft: String,
@@ -5605,21 +5632,33 @@ class CopilotViewModel(
                 val focusWhole = _focusMode.value == FocusMode.WHOLE
                 val recoveryScope = if (focusWhole) null
                 else (_chatScope.value ?: _pushedContext?.sectionId)
-                val draft = recoverPreviousPointDraft(nid, recoveryScope)
-                if (draft == null) {
-                    postText(
+                when (val recovery = recoverPreviousPointDraft(nid, recoveryScope)) {
+                    is PointDraftRecovery.Found -> {
+                        val draft = recovery.draft
+                        runDraftRewrite(
+                            draft = draft.text,
+                            request = text,
+                            hasSubPointContext = _pushedContext?.subPointId != null,
+                            previousTargetLabel = draft.targetLabel,
+                            sourceMessageId = draft.messageId,
+                            sourceTargetKey = draft.targetKey,
+                            recoveryScope = recoveryScope,
+                        )
+                    }
+                    PointDraftRecovery.StaleHash -> postText(
+                        "O texto do alvo mudou desde o rascunho (hash divergente); " +
+                            "gere o rascunho novamente e peça a revisão. " +
+                            "Nenhuma revisão foi gerada."
+                    )
+                    PointDraftRecovery.UnverifiableTarget -> postText(
+                        "O rascunho anterior não tem um alvo verificável para conferir o hash; " +
+                            "não é possível reaproveitá-lo com segurança. " +
+                            "Gere o rascunho novamente e peça a revisão. " +
+                            "Nenhuma revisão foi gerada."
+                    )
+                    PointDraftRecovery.NotFound -> postText(
                         "Não recuperei com segurança o rascunho anterior. " +
                             "Gere o rascunho e peça a revisão em seguida, ou abra o ponto."
-                    )
-                } else {
-                    runDraftRewrite(
-                        draft = draft.text,
-                        request = text,
-                        hasSubPointContext = _pushedContext?.subPointId != null,
-                        previousTargetLabel = draft.targetLabel,
-                        sourceMessageId = draft.messageId,
-                        sourceTargetKey = draft.targetKey,
-                        recoveryScope = recoveryScope,
                     )
                 }
                 return@launch
