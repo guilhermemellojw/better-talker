@@ -287,6 +287,13 @@ def _declared_permissions(worktree: str,
             policy.append({"action": action,
                            "resource": os.path.join(worktree, path),
                            "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": path.rstrip("/") + "/**",
+                           "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": os.path.join(
+                               worktree, path.rstrip("/")) + "/**",
+                           "effect": "allow"})
     policy += [
         {"action": "read", "resource": "*.env", "effect": "deny"},
         {"action": "read", "resource": "*.env.*", "effect": "deny"},
