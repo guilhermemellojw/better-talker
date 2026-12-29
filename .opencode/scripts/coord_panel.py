@@ -279,7 +279,7 @@ def render(snap: dict) -> str:
             f"{_esc(m['state'])}</span></td>"
             f"<td class=nowrap>{_esc(m['agent'])} · {_esc(m['attempt'])}</td>"
             f"<td class=nowrap>{_esc(m['model'])}</td>"
-            f"<td>{_esc(m['block_reason'])}</td>"
+            f"<td class=motivo>{_esc(m['block_reason'])}</td>"
             f"<td>{action}</td></tr>")
     missions = ("<table><tr><th>quando</th><th>missão</th><th>estado</th>"
                 "<th>agente · tent.</th><th>modelo</th><th>motivo</th>"
@@ -350,6 +350,7 @@ td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
 text-align:left;font-size:.9rem;overflow-wrap:anywhere}}
 th{{opacity:.7;font-weight:600}}
 .nowrap{{white-space:nowrap}}
+.motivo{{min-width:18rem}}
 .badge{{border-radius:999px;padding:.15rem .55rem;font-size:.78rem;font-weight:700;background:#33475e;white-space:nowrap}}
 .badge.completed{{background:#1f7a4d}}
 .badge.running{{background:#2563eb}}
