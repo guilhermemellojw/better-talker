@@ -382,7 +382,7 @@ window.abrirLive=function(id){{
    return '<div class=msg>'+esc(p.text)+'</div>';}}).join('')
    :'<div class=msg>erro: '+esc(j.error)+'</div>';
   if(body.scrollHeight-body.scrollTop-body.clientHeight<120)
-   body.scrollTop=body.scrollHeight;}};
+   body.scrollTo({top:body.scrollHeight,behavior:'smooth'});}};
  load(); clearInterval(box._timer); box._timer=setInterval(load,3000);}};
 document.querySelectorAll('.avatar').forEach(d=>d.onclick=()=>{{
  const id=d.dataset.mission; if(id)abrirLive(id);}});
@@ -574,7 +574,7 @@ padding:.35rem .8rem;font-size:.88rem}}
 #live{{background:#121826;color:#e6edf7;border:1px solid #2a4a6b;border-radius:16px;padding:1rem 1.2rem;margin:1rem 0;box-shadow:0 8px 30px rgba(0,0,0,.35)}}
 #live h3{{margin:.2rem 0 .6rem;color:#9fd0ff;font-size:1rem}}
 #live-close{{float:right}}
-#live-body{{max-height:28rem;overflow:auto;font-size:.92rem;line-height:1.55;
+#live-body{{max-height:28rem;overflow:auto;scroll-behavior:smooth;font-size:.92rem;line-height:1.55;
  display:flex;flex-direction:column;gap:.6rem}}
 .msg{{background:transparent;padding:.2rem .4rem;white-space:pre-wrap;max-width:92%}}
 .reasoning{{color:#8fa3bf;font-style:italic}}
