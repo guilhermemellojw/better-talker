@@ -361,8 +361,8 @@ document.querySelectorAll('details').forEach((d,i)=>{{
  d.open=sessionStorage.getItem('det'+i)==='1';
  d.addEventListener('toggle',()=>
   sessionStorage.setItem('det'+i,d.open?'1':'0'));}});
-setTimeout(()=>{{if(document.getElementById('live').hidden
- location.reload();}},10000);
+setTimeout(()=>{{if(document.getElementById('live').hidden&&
+ document.getElementById('toast').hidden)location.reload();}},10000);
 window.abrirLive=function(id){{
  const box=document.getElementById('live'); box.hidden=false;
  sessionStorage.setItem('live',id);
