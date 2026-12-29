@@ -276,21 +276,6 @@ def _agent_scene(snap: dict) -> str:
             f"<div class=legs></div>{extra}</div>")
     proposals = len(snap.get("pending_proposals", []))
     escalations = len(snap.get("escalations", []))
-    pr_rows = []
-    for pr in snap.get("open_prs", []):
-        action = ""
-        if pr["ci"].startswith("🟢"):
-            action = (f"<form method=post action=/merge>"
-                      f"<input type=hidden name=pr_url "
-                      f"value=\"{_esc(pr['url'])}\">"
-                      f"<button>Mergear</button></form>")
-        pr_rows.append(
-            f"<tr><td class=nowrap>#{pr['number']}</td>"
-            f"<td class=motivo>{_esc(pr['title'])}</td>"
-            f"<td class=nowrap>{_esc(pr['ci'])}</td><td>{action}</td></tr>")
-    prs_html = ("<table><tr><th>PR</th><th>título</th><th>CI</th>"
-                "<th></th></tr>" + "".join(pr_rows) + "</table>"
-                if pr_rows else "<p class=empty>nenhum PR aberto</p>")
     usage = snap.get("usage") or {}
     lights = "off" if snap["paused"] else "on"
     return f"""
@@ -452,6 +437,21 @@ def render(snap: dict) -> str:
     results = table(
         [[r["file"], r["verdict_line"]] for r in snap["results"]],
         ["resultado", "veredito"])
+    pr_rows = []
+    for pr in snap.get("open_prs", []):
+        action = ""
+        if pr["ci"].startswith("🟢"):
+            action = (f"<form method=post action=/merge>"
+                      f"<input type=hidden name=pr_url "
+                      f"value=\"{_esc(pr['url'])}\">"
+                      f"<button>Mergear</button></form>")
+        pr_rows.append(
+            f"<tr><td class=nowrap>#{pr['number']}</td>"
+            f"<td class=motivo>{_esc(pr['title'])}</td>"
+            f"<td class=nowrap>{_esc(pr['ci'])}</td><td>{action}</td></tr>")
+    prs_html = ("<table><tr><th>PR</th><th>título</th><th>CI</th>"
+                "<th></th></tr>" + "".join(pr_rows) + "</table>"
+                if pr_rows else "<p class=empty>nenhum PR aberto</p>")
     usage = snap.get("usage") or {}
     auto = snap.get("auto_config") or {}
     coord = snap.get("coordinator_config") or {}
