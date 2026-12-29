@@ -377,7 +377,7 @@ window.abrirLive=function(id){{
    if(p.type==='tool')return '<div class=tool-card>🔧 <b>'+esc(p.name)+
     '</b> <span>'+esc(p.status)+'</span><pre>'+
     esc(JSON.stringify(p.input||{{}},null,1).slice(0,400))+'</pre></div>';
-   if(p.type==='reasoning')return '<details class=reasoning>'+
+   if(p.type==='reasoning')return '<details class=reasoning open>'+
     '<summary>💭 raciocínio</summary><div>'+esc(p.text)+'</div></details>';
    return '<div class=msg>'+esc(p.text)+'</div>';}}).join('')
    :'<div class=msg>erro: '+esc(j.error)+'</div>';
