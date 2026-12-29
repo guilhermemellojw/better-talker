@@ -242,6 +242,16 @@ def classify_limit(status: Optional[int], response: Any = None,
     return None
 
 
+def _base_ref(ref: str) -> str:
+    """Modelo base sem variante: cooldown e rotação valem pela família.
+
+    Caso de campo 29/12/2026: as 3 tentativas do diagnóstico do BL-093
+    queimaram nas variantes do mesmo modelo de resposta vazia, porque
+    variante contava como modelo diferente na rotação e no cooldown.
+    """
+    return ref.split("#", 1)[0]
+
+
 def _active_limits(state: dict[str, Any],
                    now: Optional[datetime] = None) -> dict[str, dict]:
     """Modelos em cooldown vigente; expirado libera o modelo."""
@@ -498,12 +508,14 @@ def _usage_counts(state: dict[str, Any]) -> dict[str, int]:
     for evaluation in state.get("evaluations", []):
         ref = evaluation.get("model_ref")
         if ref:
-            counts[ref] = counts.get(ref, 0) + 1
+            base = _base_ref(ref)
+            counts[base] = counts.get(base, 0) + 1
     for record in state.get("missions", {}).values():
         if record.get("state") in ACTIVE_STATES:
             ref = (record.get("model") or {}).get("ref")
             if ref:
-                counts[ref] = counts.get(ref, 0) + 1
+                base = _base_ref(ref)
+                counts[base] = counts.get(base, 0) + 1
     return counts
 
 
@@ -527,10 +539,14 @@ def select_model(mission: dict[str, Any], catalog: Any,
     pool = live["pool"]
     limited = _active_limits(state, now)
     exclude = exclude or set()
+    limited_bases = {_base_ref(ref) for ref in limited}
+    exclude_bases = {_base_ref(ref) for ref in exclude}
     available = [e for e in pool
-                 if e["ref"] not in limited and e["ref"] not in exclude]
+                 if _base_ref(e["ref"]) not in limited_bases
+                 and _base_ref(e["ref"]) not in exclude_bases]
     skipped = sorted(ref for ref in set(limited) | exclude
-                     if any(e["ref"] == ref for e in pool))
+                     if any(_base_ref(e["ref"]) == _base_ref(ref)
+                            for e in pool))
     wanted = mission.get("model_ref")
 
     def paid_fallback(criterion: str, justification: str) -> dict[str, Any]:
@@ -538,10 +554,10 @@ def select_model(mission: dict[str, Any], catalog: Any,
             # Fase 2 (D-016): teto de custo pago do dia é 0 (default) ou
             # já atingido — pool esgotado pausa, nunca cai em pago.
             raise DispatchError(
-                "pool gratuito esgotado e orçamento de custo pago do "
-                "dia é zero ou já atingido (Fase 2/D-016); pausado, "
-                "nada enviado — aguardar cooldown ou o mantenedor "
-                "elevar o teto")
+                f"escalação ao pago pelo critério {criterion} bloqueada: "
+                "orçamento de custo pago do dia é zero ou já atingido "
+                "(Fase 2/D-016); pausado, nada enviado — aguardar "
+                "cooldown ou o mantenedor elevar o teto")
         for entry in _paid_candidates(catalog):
             if entry["ref"] in limited or entry["ref"] in exclude:
                 continue
@@ -557,7 +573,10 @@ def select_model(mission: dict[str, Any], catalog: Any,
     if wanted is None:
         failures = [] if ignore_evaluation else _evaluation_failures(
             state, mission["task_type"])
-        if len(failures) >= EVALUATION_FAILURE_THRESHOLD:
+        # Com teto pago zero, a escalação por avaliação não pode pausar
+        # trabalho que o pool gratuito ainda faz: teto zero significa
+        # "só gratuito", não "para tudo" (campo 29/12/2026, BL-093).
+        if allow_paid and len(failures) >= EVALUATION_FAILURE_THRESHOLD:
             cited = ", ".join(
                 f"{e['mission_id']} ({e.get('model_ref')}, "
                 f"{e.get('outcome')})" for e in failures)
@@ -575,7 +594,7 @@ def select_model(mission: dict[str, Any], catalog: Any,
                 if (e.get("context_window_tokens") or 0) >= 1_000_000] \
             or available
         counts = _usage_counts(state)
-        entry = min(tier, key=lambda e: (counts.get(e["ref"], 0),
+        entry = min(tier, key=lambda e: (counts.get(_base_ref(e["ref"]), 0),
                                          tier.index(e)))
         return {**entry, "selection": "pool_free_first",
                 "skipped_limited": skipped}
@@ -589,7 +608,7 @@ def select_model(mission: dict[str, Any], catalog: Any,
         if available:
             counts = _usage_counts(state)
             entry = min(available,
-                        key=lambda e: (counts.get(e["ref"], 0),
+                        key=lambda e: (counts.get(_base_ref(e["ref"]), 0),
                                        available.index(e)))
             return {**entry, "selection": "pool_free_substitute_limited",
                     "requested_model_ref": wanted,
