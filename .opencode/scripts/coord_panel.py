@@ -336,7 +336,7 @@ document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('fo
   if(f.action.endsWith('/merge')&&
      !confirm('Mergear este PR?'))return;
   if(f.action.endsWith('/close-pr')&&
-     !confirm('Fechar este PR sem merge?'))return;
+     !confirm('Excluir este PR sem merge?'))return;
   const r=await fetch(f.action,{{method:'POST',
    body:new URLSearchParams(new FormData(f))}});
   const t=document.getElementById('toast');
@@ -451,7 +451,7 @@ def render(snap: dict) -> str:
         close = (f"<form method=post action=/close-pr>"
                  f"<input type=hidden name=pr_url "
                  f"value=\"{_esc(pr['url'])}\">"
-                 f"<button class=fechar>Fechar</button></form>")
+                 f"<button class=fechar>Excluir</button></form>")
         pr_rows.append(
             f"<tr><td class=nowrap>#{pr['number']}</td>"
             f"<td class=motivo>{_esc(pr['title'])}</td>"
