@@ -319,7 +319,7 @@ def render(snap: dict) -> str:
 <link rel=manifest href=/manifest.webmanifest>
 <style>
 body{{font-family:system-ui,sans-serif;margin:0 auto;padding:1rem;
-max-width:70rem;background:#0f1722;color:#e8eef5}}
+max-width:110rem;background:#0f1722;color:#e8eef5}}
 header{{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;
 justify-content:space-between;margin:.5rem 0 1rem}}
 h1{{font-size:1.35rem;margin:0}}
@@ -328,11 +328,11 @@ h1{{font-size:1.35rem;margin:0}}
 padding:.6rem 1rem;border-radius:999px;font-weight:700;
 box-shadow:0 2px 8px #0006}}
 .office:hover{{background:#27965f}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(26rem,1fr));gap:1rem;align-items:start}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(26rem,1fr));gap:.7rem;align-items:start}}
 .grid section{{margin:0}}
 details summary{{cursor:pointer;font-weight:700;font-size:1.05rem}}
 section{{background:#182635;border:1px solid #ffffff14;border-radius:14px;
-padding:1rem 1.1rem;margin:1rem 0;box-shadow:0 2px 10px #0004}}
+padding:.8rem .9rem;margin:.7rem 0;box-shadow:0 2px 10px #0004}}
 section h2{{margin:.1rem 0 .7rem;font-size:1.05rem}}
 table{{border-collapse:collapse;width:100%;margin:.25rem 0}}
 td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
@@ -347,7 +347,7 @@ button:hover{{background:#2f74f5}}
 padding:.35rem .8rem;font-size:.88rem}}
 .chip b{{color:#8fd3a8}}
 .house{{position:relative;background:#243447;border-radius:12px;
- margin:1rem 0;color:#eef;overflow:hidden;max-width:760px}}
+ margin:0;color:#eef;overflow:hidden;width:100%}}
 .house.off{{filter:brightness(.55)}}
 .room-svg{{display:block;width:100%;height:auto}}
 .avatar{{position:absolute;width:44px;margin-left:-22px;margin-top:-64px;
@@ -383,10 +383,12 @@ padding:.35rem .8rem;font-size:.88rem}}
 Merge continua seu. Toque num agente pra ver a sessão ao vivo.</p></div>
 <a class=office href="http://localhost:4747" target=_blank
 rel=noopener>🏢 Abrir o escritório</a></header>
-{_agent_scene(snap)}
 <div class=grid>
+{_agent_scene(snap)}
+<div>
 {section("Orçamento e fila", budget)}
 {section("Propostas aguardando", proposals)}
+</div>
 </div>
 <section><details><summary>Escalações ({len(snap["escalations"])})</summary>
 {escalations}</details></section>
