@@ -184,25 +184,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 ## Itens
 
 
-### BL-093 — Parcial cancelada nunca é elegível (PR #93)
-
-- **Tipo/prioridade:** TRUST · P1, candidato a P0
-- **Valor:** parcial cancelada continuava elegível e "insira isso"
-  podia inserir parcial cancelada ou resposta anterior — autoria/
-  consentimento em risco.
-- **Risco:** alto (TRUST). Delta contra a base: +180/−39, 5 arquivos;
-  empilhado sobre o #92 por acidente de base, não por dependência.
-- **Dependências:** nenhuma.
-- **Paths prováveis:** `data/copilot/DeliveryProvenance.kt`,
-  `TurnUiState.kt`, `ui/copilot/CopilotViewModel.kt`, teste
-  `CancelledEligibilityTest` equivalente.
-- **Critério de aceite:** toda parcial cancelada nasce
-  `rejected=true` e nenhum caminho de inserção a alcança; prova
-  negativa falha sem a correção.
-- **Evidência:** template TRUST completo, revisão independente.
-- **Estado/próxima ação:** `pronto` — diagnóstico confirma exposição
-  na main (se confirmar, vira P0 e salta a fila).
-- **Decisão de Guilherme:** só o merge, salvo mudança de política.
 
 ### BL-096 — Elegibilidade de card e referente AI-09 (PR #96)
 
