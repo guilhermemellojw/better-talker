@@ -4,9 +4,9 @@ After=better-talker-opencode.service
 
 [Service]
 Type=simple
-WorkingDirectory=%h/Documentos/better-talker/repo
+WorkingDirectory=%h/.local/share/better-talker
 LoadCredentialEncrypted=opencode-password:%h/.config/systemd/user/opencode-password.cred
-ExecStart=/bin/bash -c 'PW="$(cat "$CREDENTIALS_DIRECTORY/opencode-password")" exec /usr/bin/python3 .opencode/scripts/coord_panel.py'
+ExecStart=/bin/bash -c 'PW="$(cat "$CREDENTIALS_DIRECTORY/opencode-password")" exec /usr/bin/python3 %h/.local/share/better-talker/coord_panel.py'
 Restart=on-failure
 RestartSec=5
 
