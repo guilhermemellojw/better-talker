@@ -429,6 +429,39 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Decisão de Guilherme:** desenho, cada aumento de autonomia e os
   merges.
 
+
+### AUTO-7 — Retomada de missão MODEL_LIMITED e pool esgotado por resposta vazia
+
+- **Tipo/prioridade:** automação · P2 (atrito de campo; sobe se
+  repetir)
+- **Valor:** em 29/12/2026, o diagnóstico do BL-093 bateu o teto de
+  3 tentativas com resposta vazia do modelo
+  (`openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`, sessão idle
+  em <1s, zero tokens) e pausou em `MODEL_LIMITED` com checkpoint
+  preservado — mas não existe caminho de retomada: o despachante só
+  redispacha `BLOCKED_LIMIT`, e a missão seguinte (002) ficou
+  esperando o cooldown de 1h porque o pool do tier esgotou com teto
+  pago zero. O mantenedor precisou gerar missão nova na mão, que é o
+  atrito que a visão do aprovador (D-016) quer eliminar.
+- **Risco:** retomada mal desenhada pode duplicar efeito ou reenviar
+  sem reconciliação; vale a mesma disciplina do UNKNOWN — reconciliar
+  por leitura antes de qualquer novo envio, escrita ambígua escala.
+- **Dependências:** nenhuma para registrar; desenho junto com a
+  Fase 5 (painel mostra missão pausada com botão de retomar).
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher.py`,
+  `coord_dispatcher_auto.py`, `docs/operations/DISPATCHER.md`,
+  `AUTO_SERVICE.md`.
+- **Critério de aceite:** missão `MODEL_LIMITED` pode ser retomada
+  por decisão do mantenedor (comando ou painel), com reconciliação
+  somente leitura, checkpoint reaproveitado e teto de tentativas
+  renovado de forma explícita e registrada; modelo que devolve vazio
+  repetido não esgota o pool do tier sem escalar com motivo claro.
+- **Evidência:** reproduzir o caso BL-093 de 29/12/2026 em teste;
+  prova em campo na próxima ocorrência real.
+- **Estado/próxima ação:** `bloqueado` — registrar a lacuna agora;
+  desenhar com a Fase 5.
+- **Decisão de Guilherme:** desenho e merges.
+
 ---
 
 ## Decisões aguardando Guilherme
