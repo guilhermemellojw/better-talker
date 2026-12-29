@@ -281,8 +281,8 @@ document.querySelectorAll('form[method=post]').forEach(f=>{{
   e.preventDefault();
   if(f.action.endsWith('/merge')&&
      !confirm('Mergear este PR?'))return;
-  const r=await fetch(f.action,{method:'POST',
-   body:new URLSearchParams(new FormData(f))});
+  const r=await fetch(f.action,{{method:'POST',
+   body:new URLSearchParams(new FormData(f))}});
   const t=document.getElementById('toast');
   t.textContent=r.ok?'✅ feito':'⚠️ algo falhou';
   t.className=r.ok?'':'erro'; t.hidden=false;
@@ -479,7 +479,7 @@ padding:.35rem .8rem;font-size:.88rem}}
 Merge continua seu. Toque num agente pra ver a sessão ao vivo.</p></div>
 <a class=office href="http://localhost:4747" target=_blank
 rel=noopener>🏢 Abrir o escritório</a></header>
-<div id=toast hidden></div>
+<div id=toast hidden style='position:fixed;top:1rem;left:50%;transform:translateX(-50%);background:#1f7a4d;color:#fff;padding:.7rem 1.2rem;border-radius:999px;font-weight:700;z-index:99;box-shadow:0 4px 16px #0008'></div>
 <div class=grid>
 {_agent_scene(snap)}
 <div>
