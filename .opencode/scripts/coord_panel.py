@@ -339,7 +339,7 @@ window.mostrarBalao=function(msg){{
  t.innerHTML=msg+' <button id=toast-x>✕</button>';
  t.hidden=false;
  document.getElementById('toast-x').onclick=function(){{t.hidden=true;}};
- setTimeout(function(){{location.reload();}},5000);
+ setTimeout(function(){{void(0);}},5000);
 }};
 document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('form[method=post]').forEach(f=>{{
  f.addEventListener('submit',async e=>{{
@@ -354,7 +354,7 @@ document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('fo
   t.innerHTML=(r.ok?'✅ feito':'⚠️ algo falhou')+' <button id=toast-x>✕</button>';
   document.getElementById('toast-x').onclick=()=>{{t.hidden=true;}};
   t.className=r.ok?'':'erro'; t.hidden=false;
-  setTimeout(()=>location.reload(),5000);
+  setTimeout(()=>void(0),5000);
  }});}});}});
 
 document.querySelectorAll('details').forEach(d=>{{
@@ -363,7 +363,7 @@ document.querySelectorAll('details').forEach(d=>{{
  d.addEventListener('toggle',()=>
   sessionStorage.setItem(chave,d.open?'1':'0'));}});
 setTimeout(()=>{{if(document.getElementById('live').hidden&&
- document.getElementById('toast').hidden)location.reload();}},10000);
+ document.getElementById('toast').hidden)void(0);}},10000);
 window.abrirLive=function(id){{
  const box=document.getElementById('live'); box.hidden=false;
  sessionStorage.setItem('live',id);
@@ -493,7 +493,7 @@ def render(snap: dict) -> str:
         close = (f"<form method=post action=/close-pr>"
                  f"<input type=hidden name=pr_url "
                  f"value=\"{_esc(pr['url'])}\">"
-                 f"<button class=fechar>Excluir</button></form>")
+                 f"<button class=fechar>Fechar PR</button></form>")
         pr_rows.append(
             f"<tr><td class=nowrap>#{pr['number']}</td>"
             f"<td class=motivo>{_esc(pr['title'])}</td>"
@@ -535,14 +535,14 @@ h1{{font-size:1.35rem;margin:0}}
 padding:.6rem 1rem;border-radius:999px;font-weight:700;
 box-shadow:0 2px 8px #0006}}
 .office:hover{{background:#27965f}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(26rem,1fr));gap:.7rem;align-items:start}}
+.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,26rem),1fr));gap:.7rem;align-items:start}}
 .grid section{{margin:0}}
 details summary{{cursor:pointer;font-weight:700;font-size:1.05rem}}
 section{{background:#182635;border:1px solid #ffffff14;border-radius:14px;
 padding:.8rem .9rem;margin:.7rem 0;box-shadow:0 2px 10px #0004}}
 section h2{{margin:.1rem 0 .7rem;font-size:1.05rem}}
 table{{border-collapse:collapse;width:100%;margin:.25rem 0}}
-details{{overflow-x:auto}}
+details{{overflow-x:auto}} table{{display:block;overflow-x:auto}}
 details table{{min-width:52rem}}
 td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
 text-align:left;font-size:.9rem;overflow-wrap:anywhere}}
@@ -554,6 +554,7 @@ th{{opacity:.7;font-weight:600;white-space:nowrap}}
 .badge.running{{background:#2563eb}}
 .badge.model_limited{{background:#b45309}}
 .acoes{{display:flex;gap:.4rem}}
+.fechar{{background:transparent!important;border:1px solid #e5534b;color:#ff9d97}}
 button{{white-space:nowrap;background:#2563eb;color:#fff;border:0;border-radius:999px;
 padding:.45rem 1rem;font-weight:700;cursor:pointer}}
 button:hover{{background:#2f74f5}}
