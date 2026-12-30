@@ -65,7 +65,7 @@ def cleanup_backlog():
                 ["git", "commit", "-m",
                  "docs(backlog): remove itens concluídos " +
                  ", ".join(sorted(set(removed)))],
-                ["git", "push", "-u", "origin", branch],
+                ["git", "push", "-f", "-u", "origin", branch],
                 ["gh", "pr", "create", "--title",
                  "Backlog: remove " + ", ".join(sorted(set(removed))),
                  "--body", "Limpeza automática após merge."]):
