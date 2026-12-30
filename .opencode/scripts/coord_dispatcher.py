@@ -84,6 +84,7 @@ import re
 import subprocess
 import sys
 import time
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, Sequence
@@ -109,6 +110,10 @@ DEFAULT_TIMEOUT_SECONDS = 1800.0
 DEFAULT_EMPTY_GRACE_SECONDS = 15.0
 DEFAULT_MAX_ATTEMPTS = 3
 MAX_ATTEMPTS_CAP = 5  # teto seguro de tentativas por missão (P1.5)
+# AUTO-8: detector de repetição/falta de progresso no polling.
+DEFAULT_NO_PROGRESS_STALL_SECONDS = 300.0
+DEFAULT_REPEAT_THRESHOLD = 3
+MIN_REPEAT_THRESHOLD = 2
 # Falhas do gratuito no mesmo tipo de tarefa para escalar direto ao pago
 # da franquia pela avaliação integrada (D-014); limiar revisável na P1.7.
 EVALUATION_FAILURE_THRESHOLD = 2
@@ -302,6 +307,329 @@ def _empty_response_evidence(evidence: dict[str, Any]) -> Optional[str]:
         return None
     return (f"resposta vazia do modelo: sessão idle {int(idle - busy)} ms "
             "após busy, zero tokens e nenhum resultado observado")
+
+
+# ------------------------------------------------- AUTO-8: sem progresso
+
+def _validate_progress_settings(stall_seconds: Any,
+                                repeat_threshold: Any) -> tuple[float, int]:
+    if isinstance(stall_seconds, bool) or \
+            not isinstance(stall_seconds, (int, float)) or \
+            stall_seconds <= 0:
+        raise DispatchError(
+            "no_progress_stall_seconds deve ser número > 0; "
+            "nada despachado")
+    if isinstance(repeat_threshold, bool) or \
+            not isinstance(repeat_threshold, int) or \
+            repeat_threshold < MIN_REPEAT_THRESHOLD:
+        raise DispatchError(
+            f"repeat_threshold deve ser inteiro >= "
+            f"{MIN_REPEAT_THRESHOLD}; nada despachado")
+    return float(stall_seconds), int(repeat_threshold)
+
+
+def _resolve_progress_settings(
+        state_path: str, *,
+        stall_seconds: Optional[float] = None,
+        repeat_threshold: Optional[int] = None,
+        config_file: Optional[str] = None) -> tuple[float, int]:
+    """Resolve limites do AUTO-8: explícito > auto.json > default."""
+    if stall_seconds is None or repeat_threshold is None:
+        try:
+            import coord_dispatcher_auto as auto_mod
+            config_path = auto_mod.config_path(state_path, config_file)
+            if os.path.exists(config_path):
+                config = auto_mod.load_config(state_path, config_file)
+                if stall_seconds is None:
+                    stall_seconds = config.get(
+                        "no_progress_stall_seconds",
+                        DEFAULT_NO_PROGRESS_STALL_SECONDS)
+                if repeat_threshold is None:
+                    repeat_threshold = config.get(
+                        "repeat_threshold", DEFAULT_REPEAT_THRESHOLD)
+        except ImportError:
+            pass
+    if stall_seconds is None:
+        stall_seconds = DEFAULT_NO_PROGRESS_STALL_SECONDS
+    if repeat_threshold is None:
+        repeat_threshold = DEFAULT_REPEAT_THRESHOLD
+    return _validate_progress_settings(stall_seconds, repeat_threshold)
+
+
+def _strip_code_for_repetition(text: str) -> str:
+    """Remove blocos/linhas de código para não confundir código legítimo."""
+    cleaned = re.sub(r"```.*?```", "\n", text, flags=re.S)
+    cleaned = re.sub(r"`[^`\n]*`", " ", cleaned)
+    kept = []
+    for line in cleaned.splitlines():
+        if line.startswith(("    ", "\t")):
+            continue
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if re.search(r"[{};]", stripped):
+            continue
+        if re.match(
+                r"^(def|fun|class|import|package|return|val|var|if|"
+                r"for|while|when|try|catch|private|public)\b",
+                stripped):
+            continue
+        kept.append(stripped)
+    return "\n".join(kept)
+
+
+def _normalize_repetition_text(text: str) -> str:
+    text = unicodedata.normalize("NFKC", str(text or "")).lower()
+    text = re.sub(r"[^\w\s]", " ", text, flags=re.UNICODE)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _assistant_progress_snapshot(messages: list[dict[str, Any]]) -> tuple[
+        str, list[str], list[str]]:
+    """Texto visível, segmentos e assinaturas de tool-call/tool-result.
+
+    Ignora partes de reasoning e conteúdo não-assistant; o snapshot de
+    ferramentas inclui status, entrada, saída e erro para contar call e
+    result como progresso real.
+    """
+    text_parts: list[str] = []
+    segments: list[str] = []
+    tool_signatures: list[str] = []
+    for item in reversed(messages):
+        if not isinstance(item, dict) or item.get("type") != "assistant":
+            continue
+        message_id = item.get("id")
+        content = item.get("content")
+        if not isinstance(content, list):
+            continue
+        for index, part in enumerate(content):
+            if not isinstance(part, dict):
+                continue
+            kind = part.get("type")
+            if kind == "text":
+                raw = part.get("text")
+                if isinstance(raw, str) and raw.strip():
+                    segments.append(raw.strip())
+                    text_parts.append(raw)
+                continue
+            if kind not in ("tool", "tool-call", "tool_call",
+                            "function_call"):
+                continue
+            state = part.get("state")
+            if isinstance(state, dict):
+                status = state.get("status") or state.get("state") \
+                    or state.get("phase")
+                tool_input = state.get("input", part.get("input"))
+                output = state.get("output", part.get("output"))
+                error = state.get("error", part.get("error"))
+                ident = part.get("id") or state.get("id") or \
+                    state.get("callID")
+            else:
+                status = state or part.get("status")
+                tool_input = part.get("input")
+                output = part.get("output")
+                error = part.get("error")
+                ident = part.get("id")
+            tool_name = part.get("tool") or part.get("name")
+            if isinstance(state, dict):
+                tool_name = tool_name or state.get("tool") or \
+                    state.get("name")
+            blob = json.dumps({
+                "message": message_id, "index": index, "id": ident,
+                "tool": tool_name, "status": status,
+                "input": tool_input, "output": output, "error": error,
+            }, sort_keys=True, ensure_ascii=False, default=str)
+            tool_signatures.append(
+                hashlib.sha256(blob.encode("utf-8")).hexdigest())
+    return "\n".join(text_parts), segments, tool_signatures
+
+
+def _repetition_evidence(segments: list[str], visible_text: str,
+                         repeat_threshold: int) -> Optional[str]:
+    """Repetição normalizada >= repeat_threshold no texto visível.
+
+    Ignora reasoning (já fora de ``segments``/``visible_text``) e código
+    em bloco/linha. Detecta segmento repetido, linha/frase repetida,
+    n-grama consecutivo repetido e padrão periódico sem espaços, sem
+    olhar palavras isoladas comuns em texto longo.
+    """
+    threshold = max(MIN_REPEAT_THRESHOLD, int(repeat_threshold))
+    stripped_text = _strip_code_for_repetition(visible_text)
+    normalized_segments = []
+    for segment in segments:
+        norm = _normalize_repetition_text(
+            _strip_code_for_repetition(segment))
+        if len(norm) >= 3:
+            normalized_segments.append(norm)
+    if normalized_segments:
+        counts: dict[str, int] = {}
+        for segment in normalized_segments:
+            counts[segment] = counts.get(segment, 0) + 1
+            if counts[segment] >= threshold:
+                sample = segment[:60]
+                return (
+                    f"repetição normalizada detectada: segmento "
+                    f"'{sample}' repetido {counts[segment]}x "
+                    f"(limite repeat_threshold={threshold})")
+    normalized = _normalize_repetition_text(stripped_text)
+    if not normalized:
+        return None
+    # Linhas/frases normalizadas repetidas (inclusive não consecutivas).
+    candidates = [line for line in stripped_text.splitlines()
+                  if line.strip()]
+    units = [part for part in re.split(r"[.!?\n]+", stripped_text)
+             if part.strip()]
+    for group in (candidates, units):
+        counts = {}
+        for raw in group:
+            norm = _normalize_repetition_text(raw)
+            if len(norm) < 3:
+                continue
+            counts[norm] = counts.get(norm, 0) + 1
+            if counts[norm] >= threshold:
+                return (
+                    f"repetição normalizada detectada: trecho "
+                    f"'{norm[:60]}' repetido {counts[norm]}x "
+                    f"(limite repeat_threshold={threshold})")
+    # N-gramas consecutivos (palavras ou frases curtas repetidas).
+    tokens = normalized.split()
+    max_ngram = min(4, len(tokens) // threshold)
+    for ngram_len in range(1, max_ngram + 1):
+        run = 1
+        previous = None
+        for i in range(0, len(tokens) - ngram_len + 1):
+            ngram = tuple(tokens[i:i + ngram_len])
+            if ngram == previous:
+                run += 1
+            else:
+                previous = ngram
+                run = 1
+            if run >= threshold:
+                unit_text = " ".join(ngram)
+                if len(unit_text.replace(" ", "")) >= 3:
+                    count = 1
+                    pos = i + ngram_len
+                    while tuple(tokens[pos:pos + ngram_len]) == ngram:
+                        count += 1
+                        pos += ngram_len
+                    return (
+                        f"repetição normalizada detectada: "
+                        f"'{unit_text[:60]}' repetido {max(count, run)}x "
+                        f"consecutivas (limite repeat_threshold={threshold})")
+    # Padrão periódico sem espaços (ex.: "tytytytyty..."): olha o texto
+    # compacto inteiro e a cauda, limitando o custo em texto longo.
+    compact = re.sub(r"\s+", "", normalized)
+    if len(compact) >= 6:
+        if len(compact) <= 1024:
+            windows = [compact]
+        else:
+            windows = [compact[:512], compact[-512:]]
+        for window in windows:
+            max_unit = min(64, len(window) // threshold)
+            for unit_len in range(2, max_unit + 1):
+                for start in range(0, len(window) -
+                                   unit_len * threshold + 1):
+                    unit = window[start:start + unit_len]
+                    if window[start:start + unit_len * threshold] != \
+                            unit * threshold:
+                        continue
+                    count = threshold
+                    pos = start + unit_len * threshold
+                    while window[pos:pos + unit_len] == unit:
+                        count += 1
+                        pos += unit_len
+                    if unit_len >= 3 or count >= threshold + 2:
+                        return (
+                            f"repetição normalizada detectada: padrão "
+                            f"'{unit[:40]}' repetido {count}x "
+                            f"(limite repeat_threshold={threshold})")
+    return None
+
+
+def _no_progress_evidence(
+        client: Any, session_id: str, mission_id: str, worktree: str,
+        tracker: dict[str, Any], *, now: float,
+        stall_seconds: float,
+        repeat_threshold: int) -> Optional[str]:
+    """Evidência de repetição normalizada ou stall sem progresso real.
+
+    Progresso real = texto visível novo, tool-call/tool-result novo ou
+    mudança de ``git status`` da worktree. Reasoning é ignorado. Atualiza
+    ``tracker`` entre polls; retorna None enquanto há progresso saudável.
+    """
+    messages_ok = True
+    try:
+        messages = _session_messages(client, session_id)
+    except Exception:
+        messages = []
+        messages_ok = False
+    visible_text, segments, tool_signatures = \
+        _assistant_progress_snapshot(messages)
+    try:
+        worktree_status = _worktree_status(worktree)
+    except Exception:
+        worktree_status = None
+    if not isinstance(tracker, dict):
+        raise DispatchError("tracker de no-progress inválido")
+    if "last_progress_at" not in tracker:
+        tracker["last_progress_at"] = now
+        tracker["text_signature"] = (
+            0, hashlib.sha256(b"").hexdigest())
+        tracker["tool_signatures"] = set()
+        tracker["worktree_status"] = tracker.get("initial_worktree_status")
+    progress_source = None
+    if messages_ok:
+        text_signature = (
+            len(visible_text),
+            hashlib.sha256(visible_text.encode("utf-8")).hexdigest())
+        if text_signature != tracker.get("text_signature"):
+            tracker["text_signature"] = text_signature
+            progress_source = "texto"
+        known_tools = tracker.get("tool_signatures")
+        if not isinstance(known_tools, set):
+            known_tools = set(known_tools or [])
+            tracker["tool_signatures"] = known_tools
+        if any(sig not in known_tools for sig in tool_signatures):
+            known_tools.update(tool_signatures)
+            progress_source = progress_source or "tool"
+    if worktree_status is not None:
+        previous_status = tracker.get("worktree_status")
+        if previous_status is not None and \
+                worktree_status != previous_status:
+            progress_source = progress_source or "worktree"
+        tracker["worktree_status"] = worktree_status
+    if progress_source:
+        tracker["last_progress_at"] = now
+        tracker["last_progress_source"] = progress_source
+    if messages_ok:
+        repetition = _repetition_evidence(
+            segments, visible_text, repeat_threshold)
+        if repetition:
+            return repetition
+    elapsed = now - float(tracker.get("last_progress_at", now))
+    if stall_seconds > 0 and elapsed >= stall_seconds:
+        return (
+            f"sem progresso há {elapsed:.0f}s "
+            f"(limite no_progress_stall_seconds={stall_seconds:g}s): "
+            "nenhum texto novo, tool-call/tool-result ou mudança de "
+            "arquivo observado")
+    return None
+
+
+def _interrupt_session(client: Any, session_id: str) -> dict[str, Any]:
+    try:
+        status, response = client.request(
+            "POST", f"/api/session/{session_id}/interrupt", {})
+        ok = 200 <= int(status) < 300
+        return {
+            "attempted": True, "ok": ok, "http_status": status,
+            "error": None if ok else _error_summary(response),
+        }
+    except Exception as exc:
+        return {
+            "attempted": True, "ok": False, "http_status": None,
+            "error": f"{type(exc).__name__}: {exc}",
+        }
 
 
 # ---------------------------------------------------------------- fila
@@ -1452,12 +1780,16 @@ def build_continuation_prompt(mission: dict[str, Any], kernel_text: str,
                     if changed is not None else
                     "(git status indisponível: confira a worktree)")
     partial = checkpoint.get("partial_text") or "(sem texto parcial)"
+    interruption = checkpoint.get("interruption_kind")
+    reason = ("repetição/falta de progresso detectada no polling "
+              "(AUTO-8)" if interruption == "no_progress"
+              else "limite do modelo")
     return (
         f"RETOMADA da missão {mission['mission_id']} para o agente "
         f"{mission['agent']} (tipo de tarefa: {mission['task_type']}).\n"
         f"A tentativa anterior (modelo {checkpoint.get('model_ref')}, "
         f"sessão {checkpoint.get('session_id')}) foi interrompida por "
-        f"limite do modelo: {checkpoint.get('limit_evidence')}.\n"
+        f"{reason}: {checkpoint.get('limit_evidence')}.\n"
         f"Escopo autorizado: {mission['scope']}\n"
         "Fora desse escopo, pare e pergunte. Merge, schema, TRUST e "
         "release só com autorização explícita do mantenedor.\n\n"
@@ -1741,9 +2073,15 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                       DEFAULT_EMPTY_GRACE_SECONDS,
                       cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
                       clock: Callable[[], float] = time.monotonic,
-                      results_dir: Optional[str] = None
+                      results_dir: Optional[str] = None,
+                      no_progress_stall_seconds: float =
+                      DEFAULT_NO_PROGRESS_STALL_SECONDS,
+                      repeat_threshold: int = DEFAULT_REPEAT_THRESHOLD
                       ) -> dict[str, Any]:
     """Uma tentativa de despacho, com estado antes de cada POST."""
+    no_progress_stall_seconds, repeat_threshold = \
+        _validate_progress_settings(no_progress_stall_seconds,
+                                    repeat_threshold)
     state, mission, info = (prepared["state"], prepared["mission"],
                             prepared["info"])
     model = model_override or prepared["model"]
@@ -1918,6 +2256,12 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
     initial_updated = (evidence.get("time") or {}).get("updated")
     progress_observed = False
     last_progress_elapsed = None
+    progress_tracker = {
+        "last_progress_at": started,
+        "text_signature": (0, hashlib.sha256(b"").hexdigest()),
+        "tool_signatures": set(),
+        "worktree_status": record.get("worktree_status_before"),
+    }
     try:
         while clock() < deadline:
             polls += 1
@@ -1951,6 +2295,21 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                 limit_evidence = empty
                 interruption_kind = "empty_response"
                 break
+            no_progress = _no_progress_evidence(
+                client, session_id, mission["mission_id"],
+                mission["worktree"], progress_tracker, now=clock(),
+                stall_seconds=no_progress_stall_seconds,
+                repeat_threshold=repeat_threshold)
+            if no_progress:
+                interrupt_result = _interrupt_session(client, session_id)
+                record["no_progress"] = {
+                    "evidence": no_progress,
+                    "interrupt": interrupt_result,
+                    "detected_at": _now(),
+                }
+                limit_evidence = no_progress
+                interruption_kind = "no_progress"
+                break
             sleep(poll_seconds)
     except KeyboardInterrupt:
         # Ctrl+C do operador durante o polling (medição P1.7,
@@ -1972,6 +2331,11 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         raise DispatchError(reason) from None
     if interruption_kind == "empty_response":
         final = last_evidence  # reler não faz tokens aparecerem
+    elif interruption_kind == "no_progress":
+        try:
+            final = _session_evidence(client, session_id)
+        except Exception:
+            final = last_evidence
     else:
         final = _final_evidence(client, session_id, sleep=sleep,
                                 poll_seconds=poll_seconds, clock=clock,
@@ -1988,6 +2352,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
     record["polling"] = {
         "timeout_seconds": timeout_seconds,
         "empty_grace_seconds": empty_grace_seconds,
+        "no_progress_stall_seconds": no_progress_stall_seconds,
+        "repeat_threshold": repeat_threshold,
         "polls": polls,
         "elapsed_seconds": round(clock() - started, 3),
         "progress_observed": progress_observed,
@@ -2028,12 +2394,16 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         # Limite durante a execução (P1.5): cooldown, checkpoint e
         # reconciliação por leitura antes de qualquer retomada. Quem
         # decide retomar/pausar/bloquear é o laço de dispatch_next.
-        info = _mark_limited(state, model["ref"],
+        limit_key = (_base_ref(model["ref"])
+                     if interruption_kind == "no_progress"
+                     else model["ref"])
+        info = _mark_limited(state, limit_key,
                              evidence=limit_evidence,
                              mission_id=mission["mission_id"],
                              cooldown_seconds=cooldown_seconds)
-        record["model_limit"] = {"ref": model["ref"], "phase": "execucao",
-                                 **info}
+        record["model_limit"] = {
+            "ref": limit_key, "model_ref": model["ref"],
+            "phase": "execucao", **info}
         reconciliation = _reconcile_interrupted(client, mission, record,
                                                 final)
         checkpoint = {
@@ -2056,6 +2426,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             },
             "created_at": _now(),
         }
+        if interruption_kind == "no_progress":
+            checkpoint["no_progress"] = record.get("no_progress")
         record["checkpoints"] = record.get("checkpoints", []) + [checkpoint]
         record["checkpoint"] = checkpoint
         if reconciliation["result"] is not None:
@@ -2133,7 +2505,9 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
                   max_attempts: int = DEFAULT_MAX_ATTEMPTS,
                   clock: Callable[[], float] = time.monotonic,
                   allow_paid: bool = True,
-                  results_dir: Optional[str] = None
+                  results_dir: Optional[str] = None,
+                  no_progress_stall_seconds: Optional[float] = None,
+                  repeat_threshold: Optional[int] = None
                   ) -> dict[str, Any]:
     """Despacha UMA missão; limite no meio retoma em outro modelo (P1.5).
 
@@ -2154,6 +2528,10 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
         raise DispatchError(
             f"max_attempts fora do teto seguro 1..{MAX_ATTEMPTS_CAP}: "
             f"{max_attempts}")
+    no_progress_stall_seconds, repeat_threshold = \
+        _resolve_progress_settings(
+            state_path, stall_seconds=no_progress_stall_seconds,
+            repeat_threshold=repeat_threshold)
     prepared = _prepare(client, queue_dir=queue_dir,
                         state_path=state_path, mission_id=mission_id,
                         sleep=sleep, allow_paid=allow_paid, claim=True)
@@ -2168,7 +2546,9 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             timeout_seconds=timeout_seconds,
             empty_grace_seconds=empty_grace_seconds,
             cooldown_seconds=cooldown_seconds, clock=clock,
-            results_dir=results_dir)
+            results_dir=results_dir,
+            no_progress_stall_seconds=no_progress_stall_seconds,
+            repeat_threshold=repeat_threshold)
         if outcome["state"] == "UNKNOWN" and outcome.get("checkpoint"):
             raise DispatchError(outcome["block_reason"])
         if outcome["state"] != "MODEL_LIMITED":
@@ -2859,7 +3239,9 @@ def resume_limited_mission(
         clock: Callable[[], float] = time.monotonic,
         allow_paid: Optional[bool] = None,
         config_file: Optional[str] = None,
-        results_dir: Optional[str] = None) -> dict[str, Any]:
+        results_dir: Optional[str] = None,
+        no_progress_stall_seconds: Optional[float] = None,
+        repeat_threshold: Optional[int] = None) -> dict[str, Any]:
     """Retoma missão MODEL_LIMITED/BLOCKED_LIMIT por decisão explícita.
 
     AUTO-7: reconcilia por leitura (resultado integral fecha COMPLETED
@@ -2891,6 +3273,10 @@ def resume_limited_mission(
     if not isinstance(mission_id, str) or not mission_id.strip():
         raise DispatchError("mission_id inválido; nada enviado")
     mission_id = mission_id.strip()
+    no_progress_stall_seconds, repeat_threshold = \
+        _resolve_progress_settings(
+            state_path, stall_seconds=no_progress_stall_seconds,
+            repeat_threshold=repeat_threshold, config_file=config_file)
     if _paused_for_resume(state_path):
         raise DispatchError(
             "fila pausada (PAUSED); retome a fila antes de retomar a "
@@ -3148,7 +3534,9 @@ def resume_limited_mission(
             timeout_seconds=timeout_seconds,
             empty_grace_seconds=empty_grace_seconds,
             cooldown_seconds=cooldown_seconds, clock=clock,
-            results_dir=results_dir)
+            results_dir=results_dir,
+            no_progress_stall_seconds=no_progress_stall_seconds,
+            repeat_threshold=repeat_threshold)
         if outcome["state"] == "UNKNOWN" and outcome.get("checkpoint"):
             raise DispatchError(outcome["block_reason"])
         if outcome["state"] != "MODEL_LIMITED":
@@ -3324,6 +3712,18 @@ def main(argv: Sequence[str] | None = None) -> int:
                         default=DEFAULT_MAX_ATTEMPTS,
                         help="teto de tentativas por missão com retomada "
                              f"em limite (P1.5, máx. {MAX_ATTEMPTS_CAP})")
+    parser.add_argument("--no-progress-stall-seconds", type=float,
+                        default=None,
+                        help="AUTO-8: segundos sem texto novo, "
+                             "tool-call/tool-result ou mudança de "
+                             "arquivo antes de interromper e retomar "
+                             "(default do auto.json ou "
+                             f"{DEFAULT_NO_PROGRESS_STALL_SECONDS:g}s)")
+    parser.add_argument("--repeat-threshold", type=int, default=None,
+                        help="AUTO-8: repetições normalizadas no texto "
+                             "visível para interromper e retomar "
+                             f"(default do auto.json ou "
+                             f"{DEFAULT_REPEAT_THRESHOLD})")
     args = parser.parse_args(argv)
     try:
         if args.export_results:
@@ -3350,7 +3750,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     timeout_seconds=args.timeout_seconds,
                     empty_grace_seconds=args.empty_grace_seconds,
                     cooldown_seconds=args.cooldown_seconds,
-                    results_dir=args.results_dir)
+                    results_dir=args.results_dir,
+                    no_progress_stall_seconds=(
+                        args.no_progress_stall_seconds),
+                    repeat_threshold=args.repeat_threshold)
             elif args.close_unknown:
                 result = close_unknown(
                     client, state_path=args.state,
@@ -3368,7 +3771,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     empty_grace_seconds=args.empty_grace_seconds,
                     cooldown_seconds=args.cooldown_seconds,
                     max_attempts=args.max_attempts,
-                    results_dir=args.results_dir)
+                    results_dir=args.results_dir,
+                    no_progress_stall_seconds=(
+                        args.no_progress_stall_seconds),
+                    repeat_threshold=args.repeat_threshold)
             else:
                 result = dry_run(client, queue_dir=args.queue_dir,
                                  state_path=args.state,

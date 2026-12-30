@@ -61,9 +61,16 @@ relido a cada ciclo — mudar teto ou desligar não pede reinício.
   "enabled": true,
   "max_missions_per_day": 12,
   "max_tokens_per_day": 500000,
-  "max_paid_cost_per_day": 0
+  "max_paid_cost_per_day": 0,
+  "no_progress_stall_seconds": 300,
+  "repeat_threshold": 3
 }
 ```
+
+`no_progress_stall_seconds` e `repeat_threshold` são os limites do
+detector AUTO-8 de repetição/falta de progresso (default 300s e 3);
+o serviço os repassa ao despacho e a retomada também os relê do
+`auto.json`. Ver [DISPATCHER.md](DISPATCHER.md).
 
 Os valores acima são os defaults atuais; campo ausente usa o
 default, `enabled` ausente é `false`. O teto de 12 missões/dia é

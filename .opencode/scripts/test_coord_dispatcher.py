@@ -65,6 +65,7 @@ class FakeClient:
         self.prompted = False
         self.mission_id = None
         self.prompts = []
+        self.interrupts = []
 
     def posts(self):
         return [c for c in self.calls if c[0] == "POST"]
@@ -98,6 +99,9 @@ class FakeClient:
             self.mission_id = body["metadata"]["mission_id"]
             assert "AGENT_KERNEL" in body["text"]
             return self.prompt_status, {"data": {"id": body["id"]}}
+        if method == "POST" and path.endswith("/interrupt"):
+            self.interrupts.append(path)
+            return 200, {"data": {"ok": True}}
         if method == "GET" and "/message" in path:
             limited = self.execution_limit_models or (
                 {"hy4-flash-free"} if self.execution_limit else set())
@@ -1129,6 +1133,316 @@ class FieldFailureTest(DispatcherTest):
             disp.dispatch_next(
                 FakeClient(), queue_dir=self.queue,
                 state_path=self.state, timeout_seconds=0)
+
+
+class NoProgressAuto8Test(unittest.TestCase):
+    """AUTO-8: detector de repetição e falta de progresso no polling."""
+
+    VARIANT_CATALOG = {"data": [
+        {"providerID": "opencode", "modelID": "loopy-free",
+         "cost": [{"input": 0, "output": 0}],
+         "capabilities": {"toolcall": True}, "enabled": True,
+         "status": "active", "limit": {"context": 1048576},
+         "variants": [{"id": "high"}]},
+        {"providerID": "opencode", "modelID": "outro-free",
+         "cost": [{"input": 0, "output": 0}],
+         "capabilities": {"toolcall": True}, "enabled": True,
+         "status": "active", "limit": {"context": 1048576},
+         "variants": [{"id": "none"}]},
+    ]}
+
+    class _MsgClient:
+        def __init__(self, messages):
+            self.messages = messages
+
+        def request(self, method, path, body=None):
+            if method == "GET" and "/message" in path:
+                return 200, {"data": self.messages}
+            return 404, {"error": "not_found"}
+
+    class _LoopThenResultClient(FakeClient):
+        def __init__(self, loop_text="tytyty " * 12, **kwargs):
+            super().__init__(**kwargs)
+            self.loop_text = loop_text
+
+        def request(self, method, path, body=None):
+            if method == "GET" and "/message" in path and self.prompted:
+                model = (self.requested_model or {}).get("id")
+                if model == "loopy-free":
+                    return 200, {"data": [{
+                        "id": "msg_loop", "type": "assistant",
+                        "content": [{"type": "text",
+                                     "text": self.loop_text}]}]}
+            return super().request(method, path, body)
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.worktree = os.path.join(self.tmp.name, "wt")
+        os.makedirs(os.path.join(self.worktree, "docs",
+                                 "operations"))
+        with open(os.path.join(self.worktree, disp.KERNEL_REL), "w") as fh:
+            fh.write("# Kernel\n## 2. Gates duros\n")
+        self.queue = os.path.join(self.tmp.name, "queue")
+        os.makedirs(self.queue)
+        self.state = os.path.join(self.tmp.name, "state.json")
+
+    def enqueue(self, **overrides):
+        mission = {
+            "mission_id": "MISS-AUTO8-001", "agent": "A",
+            "worktree": self.worktree, "scope": "somente leitura",
+            "instructions": "Leia o kernel.", "task_type": "docs",
+            "authorization_reference": "auto8-teste",
+            "paths": ["docs/operations/DISPATCHER.md"],
+        }
+        mission.update(overrides)
+        with open(os.path.join(self.queue, "001.json"), "w") as fh:
+            json.dump(mission, fh)
+        return mission
+
+    def dispatch(self, client, **kwargs):
+        kwargs.setdefault("sleep", lambda _s: None)
+        kwargs.setdefault("poll_seconds", 0)
+        kwargs.setdefault("timeout_seconds", 5)
+        return disp.dispatch_next(
+            client, queue_dir=self.queue, state_path=self.state, **kwargs)
+
+    @staticmethod
+    def _tracker(worktree_status=None):
+        import hashlib
+        return {
+            "last_progress_at": 0.0,
+            "text_signature": (0, hashlib.sha256(b"").hexdigest()),
+            "tool_signatures": set(),
+            "worktree_status": worktree_status,
+        }
+
+    @staticmethod
+    def _assistant(content):
+        return [{"id": "msg_1", "type": "assistant",
+                 "content": content}]
+
+    def test_loop_tytyty_triggers_interrupt_limit_and_checkpoint_resume(self):
+        self.enqueue(mission_id="MISS-AUTO8-001")
+        client = self._LoopThenResultClient(catalog=self.VARIANT_CATALOG)
+        result = self.dispatch(client, max_attempts=2)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["attempts_used"], 2)
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        # Interrompeu a sessão do modelo em loop antes de retomar.
+        self.assertIn("/api/session/ses_p13/interrupt", client.interrupts)
+        posts = client.posts()
+        self.assertIn(("POST", "/api/session/ses_p13/interrupt", {}), posts)
+        self.assertEqual(len(client.prompts), 2)
+        self.assertIn("RETOMADA", client.prompts[1])
+        self.assertIn("CHECKPOINT", client.prompts[1])
+        self.assertIn("repetição normalizada", client.prompts[1])
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-AUTO8-001"]
+        self.assertEqual(record["state"], "COMPLETED")
+        self.assertEqual(record["attempt"], 2)
+        self.assertTrue(record["resumed_from_checkpoint"])
+        self.assertIn("opencode/loopy-free", state["model_limits"])
+        self.assertNotIn("opencode/loopy-free#high",
+                         state["model_limits"])
+        limit = state["model_limits"]["opencode/loopy-free"]
+        self.assertIn("repetição normalizada", limit["evidence"])
+        self.assertIn("tytyty", limit["evidence"])
+        self.assertGreater(limit["cooldown_until"], limit["limited_at"])
+        self.assertEqual(len(record["checkpoints"]), 1)
+        checkpoint = record["checkpoints"][0]
+        self.assertEqual(checkpoint["interruption_kind"], "no_progress")
+        self.assertEqual(checkpoint["model_ref"],
+                         "opencode/loopy-free#high")
+        self.assertIn("repetição normalizada",
+                      checkpoint["limit_evidence"])
+        self.assertTrue(checkpoint["reconciliation"]["safe_to_resume"])
+        self.assertEqual(checkpoint["no_progress"]["interrupt"]["ok"], True)
+        self.assertEqual(
+            [(e["attempt"], e["outcome"], e["model_ref"])
+             for e in state["evaluations"]],
+            [(1, "failure", "opencode/loopy-free#high"),
+             (2, "success", "opencode/outro-free")])
+        self.assertEqual(record["previous_attempts"][-1]["state"],
+                         "MODEL_LIMITED")
+
+    def test_stall_without_real_progress_triggers_and_retries_checkpoint(self):
+        self.enqueue(mission_id="MISS-AUTO8-001")
+        client = FakeClient(silent_models={"hy4-flash-free"})
+        ticks = {"now": 0.0}
+
+        def clock():
+            return ticks["now"]
+
+        def sleep(_seconds):
+            ticks["now"] += 1.0
+
+        result = self.dispatch(
+            client, sleep=sleep, clock=clock, timeout_seconds=30,
+            no_progress_stall_seconds=10, repeat_threshold=3)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["attempts_used"], 2)
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertIn("/api/session/ses_p13/interrupt", client.interrupts)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-AUTO8-001"]
+        checkpoint = record["checkpoints"][0]
+        self.assertEqual(checkpoint["interruption_kind"], "no_progress")
+        self.assertIn("sem progresso", checkpoint["limit_evidence"])
+        self.assertIn("nenhum texto novo", checkpoint["limit_evidence"])
+        self.assertIn("opencode/hy4-flash-free", state["model_limits"])
+        self.assertEqual(record["polling"]["no_progress_stall_seconds"],
+                         10.0)
+        self.assertEqual(record["polling"]["repeat_threshold"], 3)
+
+    def test_no_progress_evidence_ignores_reasoning_and_valid_long_text(self):
+        import hashlib
+        loop = self._MsgClient(self._assistant(
+            [{"type": "text", "text": "tytyty " * 12}]))
+        tracker = self._tracker()
+        evidence = disp._no_progress_evidence(
+            loop, "ses_1", "MISS-1", self.worktree, tracker,
+            now=1.0, stall_seconds=100, repeat_threshold=3)
+        self.assertIsNotNone(evidence)
+        self.assertIn("repetição normalizada", evidence)
+        self.assertIn("tytyty", evidence)
+        # Loop sem espaços (ex.: tytytyty...) também é detectado.
+        compact_loop = self._MsgClient(self._assistant(
+            [{"type": "text", "text": "tytyty" * 12}]))
+        compact_tracker = self._tracker()
+        compact_evidence = disp._no_progress_evidence(
+            compact_loop, "ses_1", "MISS-1", self.worktree,
+            compact_tracker, now=1.0, stall_seconds=100,
+            repeat_threshold=3)
+        self.assertIsNotNone(compact_evidence)
+        self.assertIn("repetição normalizada", compact_evidence)
+
+        # Reasoning repetido é ignorado (não conta como texto/repetição).
+        reasoning = self._MsgClient(self._assistant(
+            [{"type": "reasoning", "text": "tytyty " * 20}]))
+        tracker = self._tracker()
+        evidence = disp._no_progress_evidence(
+            reasoning, "ses_1", "MISS-1", self.worktree, tracker,
+            now=1.0, stall_seconds=100, repeat_threshold=3)
+        self.assertIsNone(evidence)
+        stalled = disp._no_progress_evidence(
+            reasoning, "ses_1", "MISS-1", self.worktree, tracker,
+            now=101.0, stall_seconds=100, repeat_threshold=3)
+        self.assertIsNotNone(stalled)
+        self.assertIn("sem progresso", stalled)
+        self.assertNotIn("repetição", stalled)
+
+        # Texto longo legítimo, mesmo com bloco de código repetitivo,
+        # não dispara repetição.
+        lines = [
+            f"Parágrafo {i}: conteúdo técnico único com evidência {i} "
+            f"e detalhe progressivo {i * 7}."
+            for i in range(80)
+        ]
+        long_text = "\n".join(lines) + (
+            "\n```kotlin\n" + "fun exemplo() { return 1 }\n" * 8 +
+            "```\n")
+        long_client = self._MsgClient(self._assistant(
+            [{"type": "text", "text": long_text}]))
+        tracker = self._tracker()
+        evidence = disp._no_progress_evidence(
+            long_client, "ses_1", "MISS-1", self.worktree, tracker,
+            now=1.0, stall_seconds=100, repeat_threshold=3)
+        self.assertIsNone(evidence)
+
+    def test_text_tool_and_worktree_changes_reset_stall(self):
+        from unittest import mock
+        import hashlib
+        worktree = self.worktree
+
+        def message(text=None, content=None):
+            if content is None:
+                content = [{"type": "text", "text": text}]
+            return [{"id": "msg_x", "type": "assistant",
+                     "content": content}]
+
+        # Texto novo reinicia o relógio de stall.
+        tracker = self._tracker(worktree_status=[])
+        client = self._MsgClient(message("primeiro texto"))
+        with mock.patch.object(disp, "_worktree_status", return_value=[]):
+            self.assertIsNone(disp._no_progress_evidence(
+                client, "ses", "MISS", worktree, tracker, now=8.0,
+                stall_seconds=10, repeat_threshold=3))
+            self.assertEqual(tracker["last_progress_at"], 8.0)
+            self.assertIsNone(disp._no_progress_evidence(
+                client, "ses", "MISS", worktree, tracker, now=17.0,
+                stall_seconds=10, repeat_threshold=3))
+            stalled = disp._no_progress_evidence(
+                client, "ses", "MISS", worktree, tracker, now=18.0,
+                stall_seconds=10, repeat_threshold=3)
+            self.assertIn("sem progresso", stalled)
+
+        # Tool-call e tool-result contam como progresso.
+        tracker = self._tracker(worktree_status=[])
+        running = self._MsgClient(message(content=[{
+            "id": "p1", "type": "tool", "name": "bash",
+            "state": {"status": "running", "input": {"cmd": "ls"}}}]))
+        done = self._MsgClient(message(content=[{
+            "id": "p1", "type": "tool", "name": "bash",
+            "state": {"status": "completed", "input": {"cmd": "ls"},
+                      "output": "ok"}}]))
+        with mock.patch.object(disp, "_worktree_status", return_value=[]):
+            self.assertIsNone(disp._no_progress_evidence(
+                running, "ses", "MISS", worktree, tracker, now=1.0,
+                stall_seconds=10, repeat_threshold=3))
+            self.assertEqual(tracker["last_progress_at"], 1.0)
+            self.assertIsNone(disp._no_progress_evidence(
+                done, "ses", "MISS", worktree, tracker, now=5.0,
+                stall_seconds=10, repeat_threshold=3))
+            self.assertEqual(tracker["last_progress_at"], 5.0)
+            self.assertIsNone(disp._no_progress_evidence(
+                done, "ses", "MISS", worktree, tracker, now=14.0,
+                stall_seconds=10, repeat_threshold=3))
+            stalled = disp._no_progress_evidence(
+                done, "ses", "MISS", worktree, tracker, now=15.0,
+                stall_seconds=10, repeat_threshold=3)
+            self.assertIn("sem progresso", stalled)
+
+        # Mudança no git status da worktree reinicia o stall.
+        tracker = self._tracker(worktree_status=[" M docs/a.md"])
+        empty = self._MsgClient([])
+        statuses = iter([[" M docs/a.md"], [" M docs/a.md", " M docs/b.md"]])
+        with mock.patch.object(disp, "_worktree_status",
+                               side_effect=lambda _wt: next(statuses)):
+            self.assertIsNone(disp._no_progress_evidence(
+                empty, "ses", "MISS", worktree, tracker, now=8.0,
+                stall_seconds=10, repeat_threshold=3))
+            self.assertIsNone(disp._no_progress_evidence(
+                empty, "ses", "MISS", worktree, tracker, now=12.0,
+                stall_seconds=10, repeat_threshold=3))
+            self.assertEqual(tracker["last_progress_at"], 12.0)
+            self.assertIsNone(disp._no_progress_evidence(
+                empty, "ses", "MISS", worktree, tracker, now=21.0,
+                stall_seconds=10, repeat_threshold=3))
+            stalled = disp._no_progress_evidence(
+                empty, "ses", "MISS", worktree, tracker, now=22.0,
+                stall_seconds=10, repeat_threshold=3)
+            self.assertIn("sem progresso", stalled)
+
+    def test_repeated_assistant_segments_and_threshold_validation(self):
+        messages = [
+            {"id": f"m{i}", "type": "assistant",
+             "content": [{"type": "text", "text": "tytyty"}]}
+            for i in range(3)
+        ]
+        client = self._MsgClient(messages)
+        tracker = self._tracker()
+        evidence = disp._no_progress_evidence(
+            client, "ses", "MISS", self.worktree, tracker,
+            now=1.0, stall_seconds=100, repeat_threshold=3)
+        self.assertIn("repetição normalizada", evidence)
+        for bad in (0, 1, -1, True, "3", 3.5):
+            with self.assertRaises(disp.DispatchError):
+                disp._validate_progress_settings(60, bad)
+        for bad in (0, -1, True, "60", None):
+            with self.assertRaises(disp.DispatchError):
+                disp._validate_progress_settings(bad, 3)
+        self.assertEqual(disp._validate_progress_settings(60, 3), (60.0, 3))
 
 
 class LimitedResumeAuto7Test(unittest.TestCase):

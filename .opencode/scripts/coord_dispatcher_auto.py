@@ -213,6 +213,21 @@ def load_config(state_path: str,
             "auto.json: 'question_timeout_seconds' deve ser inteiro >= "
             f"{MIN_QUESTION_TIMEOUT_SECONDS}; nada despachado")
     config["question_timeout_seconds"] = question_timeout
+    stall = raw.get("no_progress_stall_seconds",
+                    disp.DEFAULT_NO_PROGRESS_STALL_SECONDS)
+    if isinstance(stall, bool) or not isinstance(stall, (int, float)) \
+            or stall <= 0:
+        raise disp.DispatchError(
+            "auto.json: 'no_progress_stall_seconds' deve ser número > 0; "
+            "nada despachado")
+    config["no_progress_stall_seconds"] = float(stall)
+    repeat = raw.get("repeat_threshold", disp.DEFAULT_REPEAT_THRESHOLD)
+    if isinstance(repeat, bool) or not isinstance(repeat, int) or \
+            repeat < disp.MIN_REPEAT_THRESHOLD:
+        raise disp.DispatchError(
+            "auto.json: 'repeat_threshold' deve ser inteiro >= "
+            f"{disp.MIN_REPEAT_THRESHOLD}; nada despachado")
+    config["repeat_threshold"] = repeat
     config["default_model_ref"] = validate_default_model_ref(
         raw.get("default_model_ref"))
     return config
@@ -336,9 +351,13 @@ def auto_cycle(*, queue_dir: str, state_path: str,
             resolved, allowed_port=pilot.endpoint_port(resolved),
             allow_write=True, auth=auth)
     try:
+        dkw = dict(dispatch_kwargs or {})
+        dkw.setdefault("no_progress_stall_seconds",
+                       config["no_progress_stall_seconds"])
+        dkw.setdefault("repeat_threshold", config["repeat_threshold"])
         outcome = disp.dispatch_next(
             client, queue_dir=queue_dir, state_path=state_path,
-            allow_paid=allow_paid, **(dispatch_kwargs or {}))
+            allow_paid=allow_paid, **dkw)
     except disp.DispatchError as exc:
         return {"mode": "auto", "blocked": True, "posts": 0,
                 "reason": str(exc), "usage": usage, "limits": limits,

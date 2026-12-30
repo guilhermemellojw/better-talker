@@ -335,6 +335,10 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(config["max_paid_cost_per_day"], 0.0)
         self.assertIsNone(config["default_model_ref"])
         self.assertEqual(config["question_timeout_seconds"], 900)
+        self.assertEqual(config["no_progress_stall_seconds"],
+                         disp.DEFAULT_NO_PROGRESS_STALL_SECONDS)
+        self.assertEqual(config["repeat_threshold"],
+                         disp.DEFAULT_REPEAT_THRESHOLD)
 
     # -- padrão global de modelo (Nível 2) --------------------------------
 
@@ -367,6 +371,46 @@ class AutoTest(unittest.TestCase):
             self.write_config(question_timeout_seconds=bad)
             with self.assertRaises(disp.DispatchError, msg=repr(bad)):
                 auto.load_config(self.state)
+
+    # -- AUTO-8: no-progress/repetition config -----------------------------
+
+    def test_no_progress_settings_validation(self):
+        self.write_config(no_progress_stall_seconds=12.5,
+                          repeat_threshold=4)
+        config = auto.load_config(self.state)
+        self.assertEqual(config["no_progress_stall_seconds"], 12.5)
+        self.assertEqual(config["repeat_threshold"], 4)
+        for bad in (0, -1, True, "60", None):
+            self.write_config(no_progress_stall_seconds=bad)
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                auto.load_config(self.state)
+        for bad in (1, 0, -1, True, "3", 3.5):
+            self.write_config(repeat_threshold=bad)
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                auto.load_config(self.state)
+
+    def test_auto_cycle_passes_no_progress_settings_to_dispatch(self):
+        from unittest import mock
+        self.enqueue()
+        self.write_config(no_progress_stall_seconds=17,
+                          repeat_threshold=5)
+        captured = {}
+
+        def fake_dispatch(client, **kwargs):
+            captured.update(kwargs)
+            return {
+                "mode": "dispatch", "state": "COMPLETED",
+                "mission_id": "MISS-AUTO-001", "agent": "A",
+                "model": {"ref": "opencode/hy4-flash-free"},
+                "attempts_used": 1,
+            }
+
+        with mock.patch.object(disp, "dispatch_next",
+                               side_effect=fake_dispatch):
+            result = self.cycle()
+        self.assertTrue(result["dispatched"])
+        self.assertEqual(captured["no_progress_stall_seconds"], 17.0)
+        self.assertEqual(captured["repeat_threshold"], 5)
 
     def test_pool_calls_expire_questions_before_slots(self):
         from unittest import mock

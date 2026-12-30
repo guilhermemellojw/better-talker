@@ -198,6 +198,42 @@ escrita em andamento ou sem estado observado em perfil com escrita).
   seguro 5). Atingido o teto, pausa avisando com checkpoint
   preservado; pool esgotado sem pago elegível também pausa sem enviar.
 
+## Detector de repetição e falta de progresso (AUTO-8)
+
+Durante o polling, `_no_progress_evidence` observa somente **texto
+visível** (partes `text` de mensagens assistant), **tool-call/
+tool-result** (assinatura de status, entrada, saída e erro) e mudanças
+de arquivo via `git status --porcelain` da worktree
+(`_worktree_status`). Partes de `reasoning` são ignoradas, assim como
+blocos/linhas de código legítimo na análise de repetição.
+
+Dispara quando:
+
+- há repetição normalizada do mesmo segmento/linha/frase, de n-grama
+  consecutivo ou de padrão periódico no texto visível em quantidade
+  `>= repeat_threshold` (default **3**); ou
+- passam `no_progress_stall_seconds` (default **300** segundos) sem
+  texto novo, tool-call/tool-result novo ou mudança de arquivo na
+  worktree desde o último progresso real.
+
+Esses dois limites vêm de `auto.json` (`no_progress_stall_seconds` >
+0 e `repeat_threshold` inteiro >= 2; também aceitos por
+`--no-progress-stall-seconds`/`--repeat-threshold` no CLI), com
+default seguro quando omitidos. Ao disparar, o despachante:
+
+1. chama `POST /api/session/{id}/interrupt` e registra o resultado em
+   `no_progress`/`checkpoint.no_progress`;
+2. marca cooldown do **modelo base** (`_base_ref`) em `model_limits`;
+3. grava checkpoint (`interruption_kind = "no_progress"`) com a
+   evidência e reconciliação somente leitura; escrito ambíguo continua
+   virando `UNKNOWN` sem reenvio;
+4. retoma em outro modelo pelo prompt de continuação/checkpoint (o
+   mesmo caminho do P1.5/AUTO-7), sem duplicar escrita.
+
+Texto longo legítimo, código em bloco e reasoning repetido não
+disparam repetição; reasoning também não conta como progresso para o
+stall.
+
 ## Retomada de `MODEL_LIMITED`/`BLOCKED_LIMIT` (AUTO-7)
 
 Missão pausada em `MODEL_LIMITED` ou `BLOCKED_LIMIT` pode ser retomada

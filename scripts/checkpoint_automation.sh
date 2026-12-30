@@ -31,6 +31,7 @@ tar -czf "$OUT" \
   scripts/checkpoint_automation.sh \
   docs/operations/BACKLOG.md \
   docs/operations/DISPATCHER.md \
+  docs/operations/AUTO_SERVICE.md \
   docs/operations/PHASE5_PANEL.md \
   "$HOME/.local/state/better-talker/dispatcher/auto.json" \
   "$HOME/.local/state/better-talker/dispatcher/coordinator.json" \
