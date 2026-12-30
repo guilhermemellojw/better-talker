@@ -598,18 +598,15 @@ def _agent_scene(snap: dict) -> str:
             x, y = idle_spots[agent]
         left, top = _coords_percent(x, y)
         mission_id = status.get("mission_id") or ""
-        disabled = "" if mission_id else " disabled"
-        if mission_id:
-            aria = f' aria-label="Abrir sessão ao vivo de {_esc(mission_id)}"'
-            title = f' title="{_esc(mission_id)}"'
-        else:
-            aria = f' aria-label="Agente {_esc(agent)} ocioso"'
-            title = f' title="Agente {_esc(agent)} ocioso"'
+        aria = f' aria-label="Modelo do agente {_esc(agent)}"'
+        detail = f" · {mission_id}" if mission_id else ""
+        title = f' title="Modelo do agente {_esc(agent)}{_esc(detail)}"'
         bubble = (f'<span class="bubble">{_esc(mission_id)}</span>'
                   if status["state"] == "working" and mission_id else "")
         avatars.append(
             f'<button type="button" class="{cls}" data-agent="{_esc(agent)}" '
-            f'data-mission="{_esc(mission_id)}"{aria}{title}{disabled} '
+            f'data-model-action="agent" '
+            f'data-mission="{_esc(mission_id)}"{aria}{title} '
             f'style="left:{left};top:{top}">{bubble}'
             f'<span class="head"></span>'
             f'<span class="body" style="background:{shirt}">{_esc(agent)}</span>'
@@ -741,7 +738,8 @@ def _paid_criteria() -> list[str]:
     return sorted(_PANEL_PAID_CRITERIA)
 
 
-def _model_control_html(mission: dict, mission_id: str) -> str:
+def _model_control_html(mission: dict, mission_id: str,
+                        id_prefix: str = "model") -> str:
     """Controle manual de modelo (Nível 1): picker, D-014 e voltar ao automático."""
     current = str(mission.get("model_ref") or "")
     manual = bool(mission.get("model_override"))
@@ -763,7 +761,7 @@ def _model_control_html(mission: dict, mission_id: str) -> str:
             f'<option value="{_esc(current)}" selected>{_esc(current)}</option>')
     paid_hidden = ("" if (mission.get("paid_criterion")
                           or mission.get("paid_justification")) else " hidden")
-    safe_id = "model-" + "".join(
+    safe_id = id_prefix + "-" + "".join(
         ch if ch.isalnum() or ch in "-_" else "-" for ch in mission_id)
     confirm_set = f"Definir o modelo da missão {mission_id}?"
     confirm_reset = f"Voltar a missão {mission_id} ao modelo automático?"
@@ -827,6 +825,131 @@ def _queue_block(snap: dict) -> str:
         f'<div class="section-head"><h2 id="queue-title">Fila aguardando</h2>'
         f'<span class="pill">{len(cards)}</span></div>'
         f'<ul class="attention-list">{"".join(cards)}</ul></section>')
+
+
+def _dialog_pending_missions(snap: dict, agent: str) -> list[tuple[str, dict]]:
+    seen: set[str] = set()
+    found: list[tuple[str, dict]] = []
+    for proposal in snap.get("pending_proposals") or []:
+        mission = (proposal.get("data") or {}).get("mission")
+        if not isinstance(mission, dict):
+            continue
+        mission_id = str(mission.get("mission_id") or "")
+        if mission.get("agent") == agent and mission_id and \
+                mission_id not in seen:
+            seen.add(mission_id)
+            found.append((mission_id, mission))
+    for entry in snap.get("pending_queue") or []:
+        mission = entry.get("data")
+        if not isinstance(mission, dict):
+            continue
+        mission_id = str(mission.get("mission_id") or "")
+        if mission.get("agent") == agent and mission_id and \
+                mission_id not in seen:
+            seen.add(mission_id)
+            found.append((mission_id, mission))
+    return found
+
+
+def _dialog_running_mission(snap: dict, agent: str) -> dict | None:
+    for mission in snap.get("missions") or []:
+        if not isinstance(mission, dict):
+            continue
+        if mission.get("agent") == agent and \
+                mission.get("state") in _ACTIVE_STATES:
+            return mission
+    return None
+
+
+def _dialog_model_label(mission: dict) -> str:
+    model = mission.get("model")
+    if isinstance(model, dict):
+        model = model.get("ref") or model.get("model_id") or ""
+    return str(model or "—")
+
+
+def _model_dialog_html(snap: dict) -> str:
+    auto = snap.get("auto_config") or {}
+    default_ref = str((auto.get("default_model_ref")
+                       if isinstance(auto, dict) else "") or "")
+    current_default = (_esc(default_ref) if default_ref
+                       else "automático (rotação)")
+    default_options = ['<option value="">Automático (rotação)</option>']
+    if default_ref:
+        default_options.append(
+            f'<option value="{_esc(default_ref)}" selected>'
+            f'{_esc(default_ref)}</option>')
+    agent_sections = []
+    for agent in ("A", "B"):
+        pending = _dialog_pending_missions(snap, agent)
+        if pending:
+            cards = []
+            for mission_id, mission in pending:
+                cards.append(
+                    f'<li class="attention-card">'
+                    f'<div class="card-top"><span class="mono">'
+                    f'{_esc(mission_id)}</span>'
+                    f'<span class="meta">pendente/proposta</span></div>'
+                    f'{_model_control_html(mission, mission_id, id_prefix="dialog-model")}'
+                    f'</li>')
+            pending_html = (
+                '<div class="model-dialog-pending">'
+                '<p class="meta"><b>Missão pendente/proposta</b></p>'
+                f'<ul class="attention-list">{"".join(cards)}</ul></div>')
+        else:
+            pending_html = (
+                f'<p class="empty" data-agent-no-pending>Nenhuma missão '
+                f'pendente ou proposta para o agente {_esc(agent)}.</p>')
+        running = _dialog_running_mission(snap, agent)
+        running_html = ""
+        if running:
+            mission_id = str(running.get("mission_id") or "")
+            state = str(running.get("state") or "")
+            model = _dialog_model_label(running)
+            state_text = f" ({_esc(state)})" if state else ""
+            running_html = (
+                '<div class="model-dialog-running" data-agent-running>'
+                f'<p class="meta"><b>Em andamento:</b> '
+                f'<span class="mono">{_esc(mission_id)}</span>'
+                f'{state_text} usa <span class="mono">{_esc(model)}</span>.</p>'
+                '<p class="hint">Missão em voo não é alterada; a troca de '
+                'modelo vale para o padrão global ou para a próxima missão.</p>'
+                '</div>')
+        agent_sections.append(
+            f'<div class="model-dialog-agent" data-model-agent="{_esc(agent)}" '
+            f'hidden>{pending_html}{running_html}</div>')
+    return (
+        f'<dialog id="model-dialog" aria-labelledby="model-dialog-title" '
+        f'data-default-model="{_esc(default_ref)}">'
+        '<div class="dialog-card model-dialog-card">'
+        '<div class="section-head"><h2 id="model-dialog-title">Modelo do '
+        'agente</h2><button type="button" id="model-dialog-close" '
+        'class="btn-icon" aria-label="Fechar modelo">✕</button></div>'
+        '<div class="model-dialog-section">'
+        '<h3>Padrão global (Nível 2)</h3>'
+        f'<p class="meta">Atual: <span class="mono" data-default-current>'
+        f'{current_default}</span></p>'
+        '<form method="post" action="/set-default-model" '
+        'id="default-model-form" '
+        'data-confirm="Definir o modelo padrão global?" '
+        'data-confirm-kind="">'
+        '<div class="field"><label for="default-model-picker">Modelo padrão '
+        'para novas propostas</label>'
+        f'<select id="default-model-picker" name="model_ref" '
+        f'data-default-picker data-current="{_esc(default_ref)}">'
+        f'{"".join(default_options)}</select>'
+        '<p class="hint">Restrito ao pool gratuito. Pago da franquia Go só '
+        'por missão com critério e justificativa D-014.</p></div>'
+        '<div class="dialog-actions"><button type="submit" class="btn">'
+        'Salvar padrão</button></div></form></div>'
+        '<div class="model-dialog-section">'
+        '<h3>Missão do agente</h3>'
+        f'{"".join(agent_sections)}</div>'
+        '<div class="dialog-actions">'
+        '<button type="button" id="model-dialog-live" '
+        'class="btn btn-secondary" data-model-open-live hidden>'
+        'Abrir sessão ao vivo</button>'
+        '</div></div></dialog>')
 
 
 def _escalation_block(snap: dict) -> str:
@@ -2215,6 +2338,18 @@ dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
 .model-control .paid-fields[hidden]{display:none}
 .model-control .card-actions{margin-top:.35rem}
 .queue-panel{margin-top:.85rem}
+dialog#model-dialog{border:1px solid var(--line-strong);
+ border-radius:var(--radius);background:var(--bg-elev);color:var(--text);
+ padding:0;max-width:min(94vw,38rem);width:100%;
+ box-shadow:0 20px 60px #000c}
+dialog#model-dialog::backdrop{background:rgba(4,8,14,.7)}
+.model-dialog-card{max-height:min(86vh,46rem);overflow:auto}
+.model-dialog-card h3{font-size:.94rem;margin:.65rem 0 .35rem}
+.model-dialog-section{border-top:1px dashed var(--line);padding-top:.45rem;
+ margin-top:.55rem}
+.model-dialog-agent[hidden]{display:none}
+.model-dialog-running{margin:.35rem 0}
+.model-dialog-running p{margin:.2rem 0}
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{animation-duration:.001ms!important;
   animation-iteration-count:1!important;transition-duration:.001ms!important;
@@ -2288,10 +2423,76 @@ PAGE_JS = r"""
       select.value = current;
       select.dataset.modelPopulated = '1';
     });
+    fillDefaultPickers(payload);
     syncPaidFields(document);
   }
+  function fillDefaultPickers(payload) {
+    const free = ((payload && payload.free) || []).filter(item => item && item.ref && !String(item.ref).startsWith('opencode-go/'));
+    $$('select[data-default-picker]').forEach(select => {
+      if (select.dataset.defaultPopulated === '1') return;
+      const current = select.dataset.current || '';
+      select.innerHTML = '';
+      const auto = document.createElement('option');
+      auto.value = '';
+      auto.textContent = 'Automático (rotação)';
+      select.appendChild(auto);
+      if (free.length) {
+        const group = document.createElement('optgroup');
+        group.label = 'Gratuitos (pool)';
+        free.forEach(item => {
+          const option = document.createElement('option');
+          option.value = item.ref;
+          option.textContent = item.ref + (item.context_window_tokens ? ' · ' + Math.round(item.context_window_tokens / 1000) + 'k' : '');
+          group.appendChild(option);
+        });
+        select.appendChild(group);
+      }
+      if (current && !Array.from(select.options).some(o => o.value === current)) {
+        const option = document.createElement('option');
+        option.value = current;
+        option.textContent = current + ' (atual)';
+        select.appendChild(option);
+      }
+      select.value = current;
+      select.dataset.defaultPopulated = '1';
+    });
+  }
+  const modelDialogState = {agent: '', opener: null, missionId: ''};
+  function openModelDialog(agent, opener) {
+    const dialog = $('#model-dialog');
+    if (!dialog) return;
+    modelDialogState.agent = agent || '';
+    modelDialogState.opener = opener || document.activeElement;
+    modelDialogState.missionId = (opener && opener.dataset) ? (opener.dataset.mission || '') : '';
+    const title = $('#model-dialog-title', dialog);
+    if (title) title.textContent = agent ? ('Modelo do agente ' + agent) : 'Modelo do agente';
+    $$('[data-model-agent]', dialog).forEach(section => {
+      section.hidden = section.dataset.modelAgent !== agent;
+    });
+    const liveButton = $('#model-dialog-live', dialog);
+    if (liveButton) liveButton.hidden = !modelDialogState.missionId;
+    const defaultPicker = $('[data-default-picker]', dialog);
+    if (defaultPicker && dialog.dataset.defaultModel) defaultPicker.value = dialog.dataset.defaultModel;
+    syncPaidFields(dialog);
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    if (!modelCatalog) loadModelCatalog();
+    const closeButton = $('#model-dialog-close', dialog);
+    if (closeButton) closeButton.focus();
+  }
+  function closeModelDialog() {
+    const dialog = $('#model-dialog');
+    if (!dialog) return;
+    if (dialog.open && typeof dialog.close === 'function') dialog.close();
+    else dialog.removeAttribute('open');
+    const opener = modelDialogState.opener;
+    modelDialogState.opener = null;
+    modelDialogState.missionId = '';
+    modelDialogState.agent = '';
+    if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
+  }
   async function loadModelCatalog() {
-    if (!document.querySelector('select[data-model-picker]')) return;
+    if (!document.querySelector('select[data-model-picker], select[data-default-picker]')) return;
     try {
       const response = await fetch('/api/model' + projectQuery(), {cache: 'no-store'});
       if (!response.ok) return;
@@ -2401,6 +2602,11 @@ PAGE_JS = r"""
         message = 'Definir o modelo da missão ' + mid + ' como ' + chosen + '?';
       }
     }
+    if (form.getAttribute('action') === '/set-default-model') {
+      const picker = form.querySelector('[data-default-picker]');
+      const chosen = (picker && picker.value) ? picker.value : 'Automático (rotação)';
+      message = 'Definir o modelo padrão global como ' + chosen + '?';
+    }
     if (message) {
       const confirmed = await askConfirm(message, form.dataset.confirmKind || '');
       if (!confirmed) return;
@@ -2423,6 +2629,18 @@ PAGE_JS = r"""
       showToast(msg, ok ? 'ok' : 'erro');
       if (button) button.blur();
       if (ok && form.id === 'start-form') { form.reset(); updateBacklogSummary(); }
+      if (ok && form.getAttribute('action') === '/set-default-model') {
+        const picker = form.querySelector('[data-default-picker]');
+        const value = picker ? picker.value : '';
+        const dialog = $('#model-dialog');
+        if (dialog) {
+          dialog.dataset.defaultModel = value;
+          const current = $('[data-default-current]', dialog);
+          if (current) current.textContent = value || 'automático (rotação)';
+        }
+        if (picker) picker.dataset.current = value;
+      }
+      if (ok && form.closest && form.closest('#model-dialog')) closeModelDialog();
       await refreshAll();
     } catch (_) {
       showToast('Falha de conexão com o painel. Tente novamente.', 'erro');
@@ -2532,14 +2750,10 @@ PAGE_JS = r"""
       avatar.style.left = spot.x;
       avatar.style.top = spot.y;
       avatar.dataset.mission = info.mission_id || '';
-      avatar.disabled = !info.mission_id;
-      if (info.mission_id) {
-        avatar.setAttribute('aria-label', 'Abrir sessão ao vivo de ' + info.mission_id);
-        avatar.title = info.mission_id;
-      } else {
-        avatar.setAttribute('aria-label', 'Agente ' + agent + ' ocioso');
-        avatar.title = 'Agente ' + agent + ' ocioso';
-      }
+      avatar.disabled = false;
+      avatar.setAttribute('data-model-action', 'agent');
+      avatar.setAttribute('aria-label', 'Modelo do agente ' + agent);
+      avatar.title = 'Modelo do agente ' + agent + (info.mission_id ? ' · ' + info.mission_id : '');
       const oldBubble = avatar.querySelector('.bubble');
       if (info.state === 'working' && info.mission_id) {
         let bubble = oldBubble;
@@ -2904,6 +3118,23 @@ PAGE_JS = r"""
       openResult(result.file, result.opener, result.project);
       return;
     }
+    const modelTarget = event.target.closest('.avatar[data-agent]');
+    if (modelTarget) {
+      openModelDialog(modelTarget.dataset.agent || '', modelTarget);
+      return;
+    }
+    if (event.target.closest('[data-model-open-live]')) {
+      const missionId = modelDialogState.missionId;
+      const opener = modelDialogState.opener;
+      const projectId = document.body.dataset.project || '';
+      closeModelDialog();
+      if (missionId) openLive(missionId, opener, projectId);
+      return;
+    }
+    if (event.target.closest('#model-dialog-close')) {
+      closeModelDialog();
+      return;
+    }
     const target = event.target.closest('[data-live-mission], .avatar[data-mission]');
     if (target) {
       const missionId = target.dataset.liveMission || target.dataset.mission || '';
@@ -2913,6 +3144,19 @@ PAGE_JS = r"""
     }
     if (event.target.closest('[data-live-retry]')) loadLive();
   });
+  const modelDialogEl = $('#model-dialog');
+  if (modelDialogEl) {
+    modelDialogEl.addEventListener('close', () => {
+      const opener = modelDialogState.opener;
+      modelDialogState.opener = null;
+      modelDialogState.missionId = '';
+      modelDialogState.agent = '';
+      if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
+    });
+    modelDialogEl.addEventListener('click', event => {
+      if (event.target === modelDialogEl) closeModelDialog();
+    });
+  }
   const resultCloseButton = $('#result-close');
   if (resultCloseButton) resultCloseButton.addEventListener('click', closeResult);
   const resultBackdrop = $('#result-backdrop');
@@ -3475,6 +3719,7 @@ def _project_body_content(snap: dict, project: dict) -> str:
     results = _results_html(snap, project.get("id") or "")
     mission_count = len(snap.get("missions") or [])
     results_count = len(snap.get("results") or [])
+    model_dialog = _model_dialog_html(snap)
     return f"""
  <div id="attention-region" data-region="attention">{attention}</div>
  <div class="grid">
@@ -3498,7 +3743,8 @@ def _project_body_content(snap: dict, project: dict) -> str:
    <summary>Resultados recentes <span class="pill" id="results-count">{results_count}</span></summary>
    <div id="results-region" data-region="results">{results}</div>
   </details>
- </section>"""
+ </section>
+ {model_dialog}"""
 
 
 def _inject_project_field(html_text: str, project_id: str) -> str:
@@ -4057,6 +4303,21 @@ def _panel_queue_lock(queue_dir: Path):
         os.close(fd)
 
 
+@contextlib.contextmanager
+def _panel_state_lock(path: Path):
+    """Lock equivalente ao _state_lock do despachante (arquivo .lock ao lado)."""
+    path = Path(path)
+    os.makedirs(path.parent, mode=0o700, exist_ok=True)
+    lock_path = Path(str(path) + ".lock")
+    fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def validate_mission_model(model_ref: str, *, state_dir: Path = STATE_DIR,
                            state: dict | None = None,
                            criterion: str = "",
@@ -4310,6 +4571,99 @@ def set_mission_model(mission_id: str, model_ref: str = "", *,
     return result
 
 
+def set_default_model(model_ref: str = "", *,
+                      state_dir: Path = STATE_DIR) -> dict:
+    """Padrão global (Nível 2) pelo painel: grava só default_model_ref em auto.json."""
+    state_dir = Path(state_dir)
+    dispatcher = state_dir / "dispatcher"
+
+    def queue_paused() -> bool:
+        return ((state_dir / "PAUSED").exists()
+                or (dispatcher / "PAUSED").exists())
+
+    if queue_paused():
+        return {"ok": False,
+                "error": "fila pausada (PAUSED); retome a fila para alterar "
+                         "o padrão global"}
+    raw_ref = str(model_ref or "")
+    reset = raw_ref in ("", "__auto__")
+    ref = raw_ref
+    if not reset:
+        if (ref != ref.strip() or any(ch.isspace() for ch in ref)
+                or ref.count("#") > 1 or ref.endswith("#")):
+            return {"ok": False,
+                    "error": "default_model_ref inválido; esperado "
+                             "provider/modelo[#variante]"}
+        try:
+            provider, _model, _variant = _parse_model_ref(ref)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if provider == "opencode-go":
+            return {"ok": False,
+                    "error": "padrão global restrito ao pool gratuito; "
+                             "opencode-go (franquia paga) é bloqueado — "
+                             "use override por missão com D-014"}
+        try:
+            catalog = _model_catalog_sync(state_dir)
+        except Exception as exc:
+            return {"ok": False,
+                    "error": f"não consegui ler o catálogo vivo: {exc}"}
+        free = {entry.get("ref") for entry in catalog.get("free") or []
+                if isinstance(entry, dict)}
+        if ref not in free:
+            return {"ok": False,
+                    "error": f"modelo {ref} não está no pool gratuito do "
+                             "catálogo vivo"}
+    auto_path = dispatcher / "auto.json"
+    try:
+        with _panel_state_lock(auto_path):
+            if queue_paused():
+                return {"ok": False,
+                        "error": "fila pausada (PAUSED); retome a fila "
+                                 "para alterar o padrão global"}
+            raw = _read_json(auto_path) if auto_path.exists() else {}
+            if raw is None:
+                return {"ok": False,
+                        "error": f"auto.json ilegível ({auto_path}); "
+                                 "nada gravado"}
+            if not isinstance(raw, dict):
+                return {"ok": False,
+                        "error": "auto.json inválido; nada gravado"}
+            previous = raw.get("default_model_ref")
+            previous_ref = previous if isinstance(previous, str) and \
+                previous.strip() else None
+            if reset:
+                raw.pop("default_model_ref", None)
+            else:
+                raw["default_model_ref"] = ref
+            _atomic_write_json(auto_path, raw)
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"falha ao gravar auto.json: {exc}"}
+    record = {
+        "action": "set_default_model",
+        "authorized_by": "painel",
+        "model_ref": None if reset else ref,
+        "previous_model_ref": previous_ref,
+        "reset": reset,
+        "at": datetime.datetime.now(
+            datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    audit_error = None
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with (state_dir / "approvals.jsonl").open(
+                "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        audit_error = str(exc)
+    result = {"ok": True, "model_ref": record["model_ref"],
+              "previous_model_ref": previous_ref, "reset": reset}
+    if audit_error:
+        result["warning"] = f"falha ao auditar em approvals.jsonl: {audit_error}"
+    return result
+
+
 def approve_proposal(filename: str, state_dir: Path = STATE_DIR,
                      repo: Path = REPO) -> dict:
     name = Path(filename).name
@@ -4518,6 +4872,11 @@ def action_message(path: str, result, form: dict) -> str:
                 return f"Missão {mid} voltou ao modelo automático."
             return (f"Modelo da missão {mid} definido como "
                     f"{data.get('model_ref')}.")
+        if path == "/set-default-model":
+            if data.get("reset") or not data.get("model_ref"):
+                return "Padrão global voltou à rotação automática."
+            return (f"Modelo padrão global definido como "
+                    f"{data.get('model_ref')}.")
         if path == "/start-item":
             item = data.get("item") or (form.get("item") or [""])[0]
             return f"Missão iniciada para {item}."
@@ -4533,6 +4892,7 @@ def action_message(path: str, result, form: dict) -> str:
         "/resume-mission": "Não foi possível retomar a missão",
         "/discard-mission": "Não foi possível descartar a missão",
         "/set-mission-model": "Não foi possível definir o modelo da missão",
+        "/set-default-model": "Não foi possível definir o modelo padrão",
         "/start-item": "Não foi possível iniciar a missão",
         "/close-pr": "Não foi possível fechar o PR",
         "/merge": "Não foi possível fazer merge",
@@ -4574,8 +4934,8 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile.read(length).decode("utf-8", "replace"))
         allowed_paths = {
             "/approve", "/pause", "/resume", "/resume-mission",
-            "/discard-mission", "/set-mission-model", "/start-item",
-            "/close-pr", "/merge",
+            "/discard-mission", "/set-mission-model", "/set-default-model",
+            "/start-item", "/close-pr", "/merge",
         }
         if self.path not in allowed_paths:
             self.send_response(404)
@@ -4616,6 +4976,10 @@ class Handler(BaseHTTPRequestHandler):
                     (form.get("model_ref") or [""])[0],
                     criterion=(form.get("criterion") or [""])[0],
                     justification=(form.get("justification") or [""])[0],
+                    state_dir=state_dir)
+            elif self.path == "/set-default-model":
+                result = set_default_model(
+                    (form.get("model_ref") or [""])[0],
                     state_dir=state_dir)
             elif self.path == "/start-item":
                 result = start_item((form.get("item") or [""])[0],

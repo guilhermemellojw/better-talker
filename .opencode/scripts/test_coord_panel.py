@@ -665,6 +665,139 @@ class ModelControlTest(unittest.TestCase):
         self.assertIn("opencode-go/deepseek-v4.1-flash#high", paid_refs)
         self.assertNotIn("opencode-go/deepseek-v4.1-flash", free_refs)
 
+    def test_set_default_model_accepts_free_and_preserves_auto_json(self):
+        auto = self.state / "dispatcher" / "auto.json"
+        before = json.loads(auto.read_text())
+        result = coord_panel.set_default_model(
+            "opencode/outro-free", state_dir=self.state)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["model_ref"], "opencode/outro-free")
+        stored = json.loads(auto.read_text())
+        self.assertEqual(stored["default_model_ref"], "opencode/outro-free")
+        self.assertEqual(stored["enabled"], before["enabled"])
+        self.assertEqual(stored["max_paid_cost_per_day"],
+                         before["max_paid_cost_per_day"])
+        self.assertEqual(list(auto.parent.glob("*.tmp")), [])
+        self.assertEqual(auto.stat().st_mode & 0o777, 0o600)
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        last = audit[-1]
+        self.assertEqual(last["action"], "set_default_model")
+        self.assertEqual(last["model_ref"], "opencode/outro-free")
+        self.assertIsNone(last["previous_model_ref"])
+        self.assertEqual(last["authorized_by"], "painel")
+
+    def test_set_default_model_rejects_paid_malformed_and_unknown(self):
+        auto = self.state / "dispatcher" / "auto.json"
+        before = auto.read_text()
+        for bad in ("opencode-go/deepseek-v4.1-flash",
+                    "opencode-go/deepseek-v4.1-flash#high",
+                    "sem-barra", "opencode/hy4-flash-free#",
+                    "opencode/nao-existe",
+                    " opencode/outro-free"):
+            result = coord_panel.set_default_model(bad, state_dir=self.state)
+            self.assertFalse(result["ok"], bad)
+        self.assertEqual(auto.read_text(), before)
+        # Mesmo gratuito no catálogo, opencode-go é bloqueado no padrão.
+        catalog = {"data": MODEL_CATALOG["data"] + [{
+            "providerID": "opencode-go", "modelID": "beam-contributor",
+            "cost": [{"input": 0, "output": 0}],
+            "capabilities": {"toolcall": True}, "enabled": True,
+            "status": "active", "limit": {"context": 1048576},
+            "variants": [{"id": "high"}]}]}
+        coord_panel._MODEL_CATALOG_CACHE.clear()
+        from unittest import mock
+        with mock.patch.object(coord_panel, "_fetch_model_catalog",
+                               return_value=catalog):
+            result = coord_panel.set_default_model(
+                "opencode-go/beam-contributor#high", state_dir=self.state)
+        self.assertFalse(result["ok"])
+        self.assertIn("opencode-go", result["error"])
+        self.assertEqual(auto.read_text(), before)
+        coord_panel._MODEL_CATALOG_CACHE.clear()
+
+    def test_set_default_model_reset_clears_key_and_audits(self):
+        auto = self.state / "dispatcher" / "auto.json"
+        self.assertTrue(coord_panel.set_default_model(
+            "opencode/outro-free", state_dir=self.state)["ok"])
+        result = coord_panel.set_default_model("", state_dir=self.state)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["reset"])
+        self.assertIsNone(result["model_ref"])
+        stored = json.loads(auto.read_text())
+        self.assertNotIn("default_model_ref", stored)
+        self.assertTrue(stored["enabled"])
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        last = audit[-1]
+        self.assertEqual(last["action"], "set_default_model")
+        self.assertIsNone(last["model_ref"])
+        self.assertEqual(last["previous_model_ref"], "opencode/outro-free")
+
+    def test_set_default_model_respects_paused(self):
+        auto = self.state / "dispatcher" / "auto.json"
+        before = auto.read_text()
+        (self.state / "PAUSED").write_text("pausado\n", encoding="utf-8")
+        result = coord_panel.set_default_model(
+            "opencode/outro-free", state_dir=self.state)
+        self.assertFalse(result["ok"])
+        self.assertIn("pausada", result["error"])
+        self.assertEqual(auto.read_text(), before)
+        (self.state / "PAUSED").unlink()
+        (self.state / "dispatcher" / "PAUSED").write_text(
+            "pausado\n", encoding="utf-8")
+        result = coord_panel.set_default_model(
+            "opencode/outro-free", state_dir=self.state)
+        self.assertFalse(result["ok"])
+        self.assertEqual(auto.read_text(), before)
+
+    def test_agent_avatars_have_model_action_and_dialog(self):
+        snap = {
+            "paused": False, "usage": {},
+            "pending_queue": [{
+                "file": "1.json",
+                "data": {"mission_id": "MISS-Q-001", "agent": "A",
+                         "model_ref": "opencode/outro-free"},
+            }],
+            "pending_proposals": [{
+                "file": "p.json",
+                "data": {"action": "propose",
+                         "mission": {"mission_id": "MISS-P-001",
+                                     "agent": "B"}},
+            }],
+            "auto_config": {"default_model_ref": "opencode/hy4-flash-free"},
+            "coordinator_config": {}, "escalations": [],
+            "open_prs": [], "results": [],
+            "missions": [{
+                "mission_id": "MISS-RUN-B", "state": "RUNNING",
+                "agent": "B", "attempt": 1,
+                "model": "opencode/hy4-flash-free",
+            }],
+        }
+        scene = coord_panel._agent_scene(snap)
+        self.assertIn('data-model-action="agent"', scene)
+        self.assertIn('aria-label="Modelo do agente A"', scene)
+        self.assertIn('aria-label="Modelo do agente B"', scene)
+        self.assertNotIn(" disabled", scene)
+        self.assertIn('data-agent="A"', scene)
+        self.assertIn('data-mission="MISS-RUN-B"', scene)
+        dialog = coord_panel._model_dialog_html(snap)
+        self.assertIn('id="model-dialog"', dialog)
+        self.assertIn('action="/set-default-model"', dialog)
+        self.assertIn('data-default-picker', dialog)
+        self.assertIn('data-current="opencode/hy4-flash-free"', dialog)
+        self.assertIn('data-model-agent="A"', dialog)
+        self.assertIn('data-model-agent="B"', dialog)
+        self.assertIn('action="/set-mission-model"', dialog)
+        self.assertIn('MISS-Q-001', dialog)
+        self.assertIn('MISS-P-001', dialog)
+        self.assertIn('MISS-RUN-B', dialog)
+        self.assertIn('Missão em voo não é alterada', dialog)
+        self.assertIn('data-model-open-live', dialog)
+        self.assertIn('/set-default-model', coord_panel.PAGE_JS)
+        self.assertIn('openModelDialog', coord_panel.PAGE_JS)
+        self.assertIn('dialog#model-dialog', coord_panel.PAGE_CSS)
+
     def test_model_control_html_has_picker_badge_and_reset(self):
         mission = {
             "mission_id": "MISS-X-001",
@@ -981,6 +1114,29 @@ class HandlerHttpTest(unittest.TestCase):
                 "project": "ha", "mission_id": "MISS-X-001",
                 "model_ref": "opencode/outro-free"})
             self.assertFalse(data["ok"])
+            mocked.assert_not_called()
+        with mock.patch.object(
+                coord_panel, "set_default_model",
+                return_value={"ok": True, "model_ref": "opencode/outro-free",
+                              "reset": False}) as mocked:
+            status, data = self.post_json("/set-default-model", {
+                "project": "bt", "model_ref": "opencode/outro-free"})
+            self.assertTrue(data["ok"])
+            self.assertIn("opencode/outro-free", data["message"])
+            mocked.assert_called_once()
+        with mock.patch.object(
+                coord_panel, "set_default_model",
+                return_value={"ok": True, "model_ref": None,
+                              "reset": True}) as mocked:
+            status, data = self.post_json("/set-default-model", {
+                "project": "bt", "model_ref": ""})
+            self.assertTrue(data["ok"])
+            self.assertIn("rotação automática", data["message"])
+        with mock.patch.object(coord_panel, "set_default_model") as mocked:
+            status, data = self.post_json("/set-default-model", {
+                "project": "ha", "model_ref": "opencode/outro-free"})
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
             mocked.assert_not_called()
         self.assertEqual(self.post_json("/nao-existe", {})[0], 404)
 
