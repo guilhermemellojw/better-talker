@@ -114,6 +114,7 @@ class _FakeQuestionHandler(BaseHTTPRequestHandler):
             return
         match = re.match(r"^/api/session/([^/]+)/interrupt$", path)
         if match:
+            self._body()  # consome o corpo antes de responder (evita EPIPE)
             session_id = urllib.parse.unquote(match.group(1))
             self.server.fake.interrupts.append(session_id)
             self._send(200, {"data": {"ok": True}})

@@ -103,11 +103,13 @@ class ControlsTest(unittest.TestCase):
                 },
                 "evaluations": [], "model_limits": {},
             }))
+            repo_root = pathlib.Path(__file__).resolve().parents[2]
             with mock.patch.object(coord_panel.subprocess, "Popen") as popen:
                 proc = mock.MagicMock()
                 proc.pid = 4321
                 popen.return_value = proc
-                result = coord_panel.resume_mission("MISS-X-001", root)
+                result = coord_panel.resume_mission(
+                    "MISS-X-001", root, repo=repo_root)
             self.assertTrue(result["ok"], result)
             self.assertEqual(result["state"], "RESUME_STARTED")
             self.assertFalse(result["queued"])
@@ -131,7 +133,8 @@ class ControlsTest(unittest.TestCase):
             # BLOCKED_LIMIT também é retomável pelo mesmo caminho.
             with mock.patch.object(coord_panel.subprocess, "Popen") as popen:
                 popen.return_value.pid = 4322
-                blocked = coord_panel.resume_mission("MISS-BLK-001", root)
+                blocked = coord_panel.resume_mission(
+                    "MISS-BLK-001", root, repo=repo_root)
             self.assertTrue(blocked["ok"])
             self.assertEqual(blocked["state"], "RESUME_STARTED")
             # PAUSED e estados não retomáveis são recusados sem spawn.
