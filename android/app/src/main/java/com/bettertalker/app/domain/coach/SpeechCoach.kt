@@ -5,12 +5,18 @@ import kotlin.math.abs
 /**
  * Feedback local do ensaio (T3-A). Quatro blocos, um exercício, sem nota e
  * sem julgamento. Puro/testável.
+ *
+ * [transcriptReliable] = false quando a transcrição não é confiável o
+ * bastante para afirmar cobertura, termos ou muletas: os blocos então
+ * trazem apenas orientações acionáveis de ritmo/tempo e a ressalva de
+ * que o texto não foi verificado.
  */
 data class CoachFeedback(
     val good: List<String>,
     val adjust: List<String>,
     val pattern: String,
     val exercise: String,
+    val transcriptReliable: Boolean = true,
 )
 
 /** "1 min 20 s" / "20 s" — rótulo humano de duração. Puro. */
@@ -36,30 +42,21 @@ fun buildCoachFeedback(
 ): CoachFeedback {
     val target = metrics.targetWpm
     val hasSpeech = metrics.spokenWords > 0
-    // Amostra curta/STT que perdeu fala: não julgar ritmo nem cobertura.
-    if (!metrics.hasEnoughSpeech) {
-        return CoachFeedback(
-            good = listOf(
-                if (hasSpeech) "O timer foi preservado enquanto você falava."
-                else "O timer continuou rodando mesmo sem transcrição.",
-            ),
-            adjust = listOf(
-                "Pouca fala capturada (${metrics.spokenWords} palavras em " +
-                    "${formatCoachDuration(metrics.speechDurationSec)}). " +
-                    "Ritmo e cobertura ainda não são confiáveis.",
-            ),
-            pattern = "A amostra foi curta ou o reconhecimento perdeu fala.",
-            exercise = "Grave 30 s do início, perto do microfone, e pare ao terminar.",
-        )
-    }
-    val tooFast = metrics.wpm > target + 20
-    val tooSlow = metrics.wpm > 0 && metrics.wpm < target - 20
+    // A transcrição só sustenta cobertura, termos e muletas quando a
+    // amostra é suficiente; ritmo e tempo usam o relógio e a contagem de
+    // palavras da amostra, e continuam válidos. Nunca apresentar número
+    // derivado do texto como fato quando a transcrição não é confiável.
+    val transcriptReliable = metrics.hasEnoughSpeech
     val targetSec = targetMinutes.coerceAtLeast(0) * 60
     // Ensaio de um trecho: cobertura do texto completo e “abaixo da meta”
     // não se aplicam (o usuário parou de propósito).
     val partial = targetSec > 0 && metrics.speechDurationSec < targetSec / 2
-    val lowCoverage = !partial && metrics.coveragePercent < 80
-    val manyFillers = metrics.fillerTotal > 2
+    val tooFast = metrics.wpm > target + 20
+    val tooSlow = metrics.wpm > 0 && metrics.wpm < target - 20
+    // Cobertura e muletas dependem do texto transcrito; só entram quando
+    // a transcrição é confiável.
+    val lowCoverage = transcriptReliable && !partial && metrics.coveragePercent < 80
+    val manyFillers = transcriptReliable && metrics.fillerTotal > 2
     val tooLong = hasSpeech && targetSec > 0 && metrics.speechDurationSec > targetSec + 30
     val tooShort = !partial && hasSpeech && targetSec > 0 &&
         metrics.speechDurationSec < targetSec - 30
@@ -73,7 +70,7 @@ fun buildCoachFeedback(
                     "(${target - 20}–${target + 20} wpm; você fez ${metrics.wpm})."
             )
         }
-        if (!partial && hasSpeech && metrics.coveragePercent >= 80) {
+        if (transcriptReliable && !partial && hasSpeech && metrics.coveragePercent >= 80) {
             add("Boa cobertura do texto (${metrics.coveragePercent}%).")
         }
         if (!partial && hasSpeech && targetSec > 0 &&
@@ -87,8 +84,11 @@ fun buildCoachFeedback(
                     "de uma meta de ${formatCoachDuration(targetSec)}."
             )
         }
-        if (hasSpeech && metrics.fillerTotal <= 2) {
+        if (transcriptReliable && hasSpeech && metrics.fillerTotal <= 2) {
             add("Poucas muletas.")
+        }
+        if (!transcriptReliable && hasSpeech) {
+            add("O tempo de fala foi preservado; ritmo e duração continuam acompanhados.")
         }
         if (hasSpeech && metrics.sessionDurationSec > metrics.speechDurationSec + 5) {
             add("As pausas ficaram fora do ritmo — o wpm considera só o tempo de fala.")
@@ -115,6 +115,19 @@ fun buildCoachFeedback(
             add(
                 "Ritmo abaixo da faixa de referência (~${metrics.wpm} wpm). " +
                     "Se estiver confortável, mantenha; se quiser, reduza pausas longas."
+            )
+        }
+        if (!transcriptReliable) {
+            val duration = if (hasSpeech) {
+                " (tempo de fala: ${formatCoachDuration(metrics.speechDurationSec)})"
+            } else {
+                ""
+            }
+            add(
+                "A transcrição deste ensaio não está confiável$duration; " +
+                    "palavras, cobertura do texto, termos e muletas não foram avaliados. " +
+                    "Para uma análise de texto, grave de novo perto do microfone, " +
+                    "em ambiente silencioso."
             )
         }
         if (lowCoverage) {
@@ -151,7 +164,9 @@ fun buildCoachFeedback(
         lowCoverage -> "No geral, partes do texto não apareceram na fala."
         manyFillers -> "As muletas aparecem mais nos trechos improvisados."
         partial -> "Ensaio parcial focado no trecho; a cobertura do texto completo não se aplica."
-        else -> "No geral, ritmo e cobertura ficaram consistentes."
+        transcriptReliable -> "No geral, ritmo e cobertura ficaram consistentes."
+        else -> "No geral, o ritmo foi acompanhado; a cobertura do texto " +
+            "não foi avaliada porque a transcrição não está confiável."
     }
 
     val exercise = when {
@@ -164,6 +179,9 @@ fun buildCoachFeedback(
         manyFillers && topFiller != null ->
             "Grave 1 min e troque cada “${topFiller.key}” por uma pausa de 1 segundo."
         partial -> "Continue do ponto onde parou ou grave 1 min do próximo trecho."
+        !transcriptReliable ->
+            "Grave 1 min de $ref perto do microfone, em ambiente silencioso, " +
+                "para que o texto seja capturado; enquanto isso, mantenha o ritmo."
         else -> "Grave 1 min de $ref e mantenha o mesmo ritmo."
     }
 
@@ -172,6 +190,7 @@ fun buildCoachFeedback(
         adjust = adjust,
         pattern = pattern,
         exercise = exercise,
+        transcriptReliable = transcriptReliable,
     )
 }
 
