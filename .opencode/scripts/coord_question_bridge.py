@@ -716,7 +716,10 @@ def interrupt_and_close_question(
             errors.append("close_unknown: resposta sem estado final")
     except Exception as exc:
         errors.append(f"close_unknown: {type(exc).__name__}: {exc}")
-    forget_question_wait(root, session_id, form_id)
+    # Em falha de interrupt/close NÃO apaga o first_seen: o próximo ciclo
+    # precisa retentar o timeout, não reiniciar o cronômetro do zero.
+    if close_ok:
+        forget_question_wait(root, session_id, form_id)
     return {
         "ok": close_ok,
         "mission_id": mission_id,

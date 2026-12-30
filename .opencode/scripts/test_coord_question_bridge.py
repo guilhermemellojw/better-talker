@@ -361,6 +361,71 @@ class QuestionBridgeTest(unittest.TestCase):
         self.assertNotIn("ses_q1:f1", waits)
         self.assertEqual(self.api.replies, [])
 
+    def test_timeout_close_failure_preserves_first_seen_and_retries(self):
+        self.api.add_form("ses_q1")
+        mission = self.active_mission(
+            worktree=str(self.root / "worktrees" / "worker-1"),
+            cycle_id="C1")
+        write_state(self.root, {"MISS-Q-001": mission})
+        t0 = datetime.datetime(2026, 12, 30, 12, 0,
+                               tzinfo=datetime.timezone.utc)
+        bridge.collect_pending_questions(self.root, now=t0)
+        waits_path = self.root / "question-waits.json"
+        first_seen = json.loads(waits_path.read_text())[
+            "ses_q1:f1"]["first_seen"]
+
+        def failing_close(root, mission_id, reason):
+            raise RuntimeError("falha simulada no close-unknown")
+
+        failed = bridge.expire_questions(
+            self.root, 900, now=t0 + datetime.timedelta(seconds=901),
+            close_mission=failing_close)
+        self.assertEqual(len(failed), 1)
+        self.assertFalse(failed[0]["ok"])
+        self.assertTrue(any("close_unknown" in err
+                            for err in failed[0]["errors"]))
+        # first_seen preservado para o próximo ciclo retentar o timeout.
+        stored = json.loads(waits_path.read_text())
+        self.assertIn("ses_q1:f1", stored)
+        self.assertEqual(stored["ses_q1:f1"]["first_seen"], first_seen)
+        state = json.loads(
+            (self.root / "dispatcher" / "state.json").read_text())
+        self.assertEqual(state["missions"]["MISS-Q-001"]["state"], "RUNNING")
+
+        class _CloseClient:
+            def request(self, method, path, body=None):
+                if path == "/api/session/ses_q1":
+                    return 200, {"data": {
+                        "id": "ses_q1",
+                        "model": {"providerID": "opencode",
+                                  "id": "hy4-flash-free"},
+                        "permissions": [], "time": {}, "tokens": {}}}
+                if path.startswith("/api/session/ses_q1/permission"):
+                    return 200, {"data": []}
+                if path.startswith("/api/session/ses_q1/message"):
+                    return 200, {"data": []}
+                return 404, {"error": "not found"}
+
+        def close_mission(root, mission_id, reason):
+            return disp.close_unknown(
+                _CloseClient(),
+                state_path=str(Path(root) / "dispatcher" / "state.json"),
+                mission_id=mission_id, reason=reason)
+
+        # Segunda tentativa não espera uma nova janela: o first_seen
+        # original foi preservado.
+        retried = bridge.expire_questions(
+            self.root, 900, now=t0 + datetime.timedelta(seconds=902),
+            close_mission=close_mission)
+        self.assertEqual(len(retried), 1, retried)
+        self.assertTrue(retried[0]["ok"], retried)
+        self.assertEqual(
+            json.loads(waits_path.read_text()).get("ses_q1:f1"), None)
+        state = json.loads(
+            (self.root / "dispatcher" / "state.json").read_text())
+        self.assertEqual(state["missions"]["MISS-Q-001"]["state"],
+                         "CLOSED_UNKNOWN")
+
     def test_answered_or_inactive_missions_do_not_escalate(self):
         self.api.add_form("ses_q1")
         write_state(self.root, {"MISS-Q-001": self.active_mission()})
