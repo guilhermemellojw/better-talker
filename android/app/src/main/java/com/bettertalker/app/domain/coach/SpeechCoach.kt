@@ -7,9 +7,10 @@ import kotlin.math.abs
  * sem julgamento. Puro/testável.
  *
  * [transcriptReliable] = false quando a transcrição não é confiável o
- * bastante para afirmar cobertura, termos ou muletas: os blocos então
- * trazem apenas orientações acionáveis de ritmo/tempo e a ressalva de
- * que o texto não foi verificado.
+ * bastante para afirmar cobertura, termos ou muletas. Numericamente
+ * derivado de STT são estimativas, nunca fatos verificados: os blocos
+ * trazem orientações acionáveis e a ressalva explícita de que o texto
+ * transcrito não foi verificado.
  */
 data class CoachFeedback(
     val good: List<String>,
@@ -26,9 +27,8 @@ fun formatCoachDuration(seconds: Int): String {
 }
 
 private fun sectionRef(sectionTitles: List<String>): String {
-    val title = sectionTitles.getOrNull(1)?.takeIf { it.isNotBlank() }
-        ?: sectionTitles.firstOrNull()?.takeIf { it.isNotBlank() }
-    return if (title != null) "“$title”" else "do trecho atual"
+    val title = sectionTitles.firstOrNull { it.isNotBlank() }
+    return if (title != null) "“$title”" else "o trecho atual"
 }
 
 /**
@@ -41,22 +41,38 @@ fun buildCoachFeedback(
     sectionTitles: List<String> = emptyList(),
 ): CoachFeedback {
     val target = metrics.targetWpm
+    val lowWpm = (target - 20).coerceAtLeast(0)
+    val highWpm = target + 20
+    val coveragePercent = metrics.coveragePercent.coerceIn(0, 100)
     val hasSpeech = metrics.spokenWords > 0
-    // A transcrição só sustenta cobertura, termos e muletas quando a
-    // amostra é suficiente; ritmo e tempo usam o relógio e a contagem de
-    // palavras da amostra, e continuam válidos. Nunca apresentar número
-    // derivado do texto como fato quando a transcrição não é confiável.
-    val transcriptReliable = metrics.hasEnoughSpeech
+    // Amostra curta/STT que perdeu fala: não julgar ritmo nem cobertura.
+    if (!metrics.hasEnoughSpeech) {
+        return CoachFeedback(
+            good = listOf(
+                if (hasSpeech) "Você concluiu esta tentativa de ensaio."
+                else "Não há fala analisável nesta amostra.",
+            ),
+            adjust = listOf(
+                "Pouca fala capturada (${formatCoachDuration(metrics.speechDurationSec)}). " +
+                    "A transcrição não está confiável: não avalie palavras, " +
+                    "cobertura ou muletas com base nela.",
+                "Se quiser uma análise de texto, grave 30 s do início, perto " +
+                    "do microfone, em ambiente silencioso.",
+            ),
+            pattern = "A amostra foi curta ou o reconhecimento perdeu fala; " +
+                "o texto transcrito não é confiável.",
+            exercise = "Grave 30 s do início, perto do microfone, e pare ao terminar.",
+            transcriptReliable = false,
+        )
+    }
+    val tooFast = hasSpeech && metrics.wpm > highWpm
+    val tooSlow = hasSpeech && metrics.wpm > 0 && metrics.wpm < lowWpm
     val targetSec = targetMinutes.coerceAtLeast(0) * 60
     // Ensaio de um trecho: cobertura do texto completo e “abaixo da meta”
     // não se aplicam (o usuário parou de propósito).
     val partial = targetSec > 0 && metrics.speechDurationSec < targetSec / 2
-    val tooFast = metrics.wpm > target + 20
-    val tooSlow = metrics.wpm > 0 && metrics.wpm < target - 20
-    // Cobertura e muletas dependem do texto transcrito; só entram quando
-    // a transcrição é confiável.
-    val lowCoverage = transcriptReliable && !partial && metrics.coveragePercent < 80
-    val manyFillers = transcriptReliable && metrics.fillerTotal > 2
+    val lowCoverage = hasSpeech && !partial && coveragePercent < 80
+    val manyFillers = hasSpeech && metrics.fillerTotal > 2
     val tooLong = hasSpeech && targetSec > 0 && metrics.speechDurationSec > targetSec + 30
     val tooShort = !partial && hasSpeech && targetSec > 0 &&
         metrics.speechDurationSec < targetSec - 30
@@ -64,82 +80,80 @@ fun buildCoachFeedback(
     val ref = sectionRef(sectionTitles)
 
     val good = buildList {
-        if (hasSpeech && abs(metrics.wpm - target) <= 20) {
+        if (hasSpeech && metrics.wpm > 0 && metrics.wpm in lowWpm..highWpm) {
             add(
-                "Ritmo dentro da faixa de referência " +
-                    "(${target - 20}–${target + 20} wpm; você fez ${metrics.wpm})."
+                "O ritmo ficou dentro da faixa de referência " +
+                    "(${lowWpm}–${highWpm} wpm, estimado pela transcrição: " +
+                    "${metrics.wpm} wpm). Se a transcrição não corresponder ao que " +
+                    "você disse, desconsidere este ponto."
             )
         }
-        if (transcriptReliable && !partial && hasSpeech && metrics.coveragePercent >= 80) {
-            add("Boa cobertura do texto (${metrics.coveragePercent}%).")
+        if (!partial && hasSpeech && coveragePercent >= 80) {
+            add(
+                "A transcrição registrou os pontos principais do texto " +
+                    "($coveragePercent% de cobertura estimada, sujeita à " +
+                    "qualidade do reconhecimento)."
+            )
         }
         if (!partial && hasSpeech && targetSec > 0 &&
             abs(metrics.speechDurationSec - targetSec) <= 30
         ) {
             add("Tempo próximo da meta (${formatCoachDuration(metrics.speechDurationSec)}).")
         }
-        if (partial) {
+        if (hasSpeech && partial) {
             add(
                 "Ensaio parcial: ${formatCoachDuration(metrics.speechDurationSec)} " +
                     "de uma meta de ${formatCoachDuration(targetSec)}."
             )
         }
-        if (transcriptReliable && hasSpeech && metrics.fillerTotal <= 2) {
-            add("Poucas muletas.")
-        }
-        if (!transcriptReliable && hasSpeech) {
-            add("O tempo de fala foi preservado; ritmo e duração continuam acompanhados.")
-        }
-        if (hasSpeech && metrics.sessionDurationSec > metrics.speechDurationSec + 5) {
-            add("As pausas ficaram fora do ritmo — o wpm considera só o tempo de fala.")
+        if (hasSpeech && metrics.fillerTotal <= 2) {
+            add("Poucas muletas registradas na transcrição.")
         }
         if (isEmpty()) {
             add(
-                if (hasSpeech) "Você concluiu o ensaio e já tem dados para ajustar."
-                else "O timer continuou rodando mesmo sem transcrição."
+                if (hasSpeech) "Não foi possível identificar um ponto positivo " +
+                    "confiável nesta amostra; confira a transcrição antes de " +
+                    "usar as orientações abaixo."
+                else "Não há fala analisável nesta amostra."
             )
         }
     }
 
     val adjust = buildList {
+        add(
+            "A transcrição não está confiável para verificar palavras, " +
+                "cobertura ou muletas; confira o que você realmente disse " +
+                "antes de aplicar estas orientações."
+        )
         if (!hasSpeech) {
             add("Não recebi fala suficiente para analisar. Verifique o microfone e tente de novo.")
         }
         if (tooFast) {
             add(
-                "Ritmo acima da faixa de referência (~${metrics.wpm} wpm). " +
-                    "Se estiver confortável, mantenha; para clarear, pause entre os pontos."
+                "Pela transcrição, o ritmo ficou acima da faixa de referência " +
+                    "(~${metrics.wpm} wpm, estimativa). Se estiver confortável, " +
+                    "mantenha; para clarear, pause entre os pontos."
             )
         }
         if (tooSlow) {
             add(
-                "Ritmo abaixo da faixa de referência (~${metrics.wpm} wpm). " +
-                    "Se estiver confortável, mantenha; se quiser, reduza pausas longas."
-            )
-        }
-        if (!transcriptReliable) {
-            val duration = if (hasSpeech) {
-                " (tempo de fala: ${formatCoachDuration(metrics.speechDurationSec)})"
-            } else {
-                ""
-            }
-            add(
-                "A transcrição deste ensaio não está confiável$duration; " +
-                    "palavras, cobertura do texto, termos e muletas não foram avaliados. " +
-                    "Para uma análise de texto, grave de novo perto do microfone, " +
-                    "em ambiente silencioso."
+                "Pela transcrição, o ritmo ficou abaixo da faixa de referência " +
+                    "(~${metrics.wpm} wpm, estimativa). Se estiver confortável, " +
+                    "mantenha; se quiser, reduza pausas longas."
             )
         }
         if (lowCoverage) {
             val missing = metrics.missingTerms.take(3).joinToString(", ")
             add(
-                "Faltou cobrir ${100 - metrics.coveragePercent}% do texto" +
-                    if (missing.isNotBlank()) "; verifique: $missing." else "."
+                "A transcrição não registrou cerca de ${100 - coveragePercent}% " +
+                    "do texto (estimativa)" +
+                    (if (missing.isNotBlank()) "; confira se disse: $missing." else ".")
             )
         }
         if (manyFillers && topFiller != null) {
             add(
-                "Você repetiu “${topFiller.key}” ${topFiller.value} vezes; " +
+                "A transcrição registrou “${topFiller.key}” ${topFiller.value} " +
+                    "vezes (estimativa); se corresponder ao que você disse, " +
                     "tente substituir por uma pausa."
             )
         }
@@ -158,39 +172,49 @@ fun buildCoachFeedback(
     }
 
     val pattern = when {
-        !hasSpeech -> "O reconhecimento não retornou texto; o timer foi preservado."
-        tooFast -> "No geral, o ritmo ficou acima da faixa de referência."
-        tooSlow -> "No geral, o ritmo ficou abaixo da faixa de referência."
-        lowCoverage -> "No geral, partes do texto não apareceram na fala."
-        manyFillers -> "As muletas aparecem mais nos trechos improvisados."
+        !hasSpeech -> "O reconhecimento não retornou texto; a transcrição não está confiável."
+        tooFast -> "Pela transcrição, o ritmo ficou acima da faixa de referência; " +
+            "confira se ela corresponde à sua fala."
+        tooSlow -> "Pela transcrição, o ritmo ficou abaixo da faixa de referência; " +
+            "confira se ela corresponde à sua fala."
+        lowCoverage -> "Pela transcrição, partes do texto não apareceram; " +
+            "a transcrição pode ter perdido fala."
+        manyFillers -> "Pela transcrição, houve repetição de muletas; " +
+            "confira se ela corresponde à sua fala."
         partial -> "Ensaio parcial focado no trecho; a cobertura do texto completo não se aplica."
-        transcriptReliable -> "No geral, ritmo e cobertura ficaram consistentes."
-        else -> "No geral, o ritmo foi acompanhado; a cobertura do texto " +
-            "não foi avaliada porque a transcrição não está confiável."
+        tooLong -> "O ensaio passou da meta de duração (tempo medido localmente)."
+        tooShort -> "O ensaio ficou abaixo da meta de duração (tempo medido localmente)."
+        else -> "Não há um padrão de ritmo ou cobertura que se possa afirmar " +
+            "com segurança a partir desta transcrição; use as orientações como referência."
     }
 
     val exercise = when {
         !hasSpeech -> "Verifique o microfone e grave 30 segundos do início."
-        tooFast -> "Grave 1 min de $ref e faça uma pausa curta a cada frase."
+        tooFast -> "Grave 1 min sobre $ref e faça uma pausa curta a cada frase."
         tooSlow -> "Leia $ref em voz alta uma vez, sem pausas longas; se o ritmo " +
             "estiver confortável, ele está certo para você."
         lowCoverage -> "Releia o trecho e diga com suas palavras: " +
-            "${metrics.missingTerms.firstOrNull() ?: "a ideia central"}."
+            "${metrics.missingTerms.firstOrNull() ?: "a ideia central"}; " +
+            "confira a transcrição antes de concluir que algo faltou."
         manyFillers && topFiller != null ->
-            "Grave 1 min e troque cada “${topFiller.key}” por uma pausa de 1 segundo."
+            "Grave 1 min e, se a transcrição estiver correta, troque cada " +
+                "“${topFiller.key}” por uma pausa curta."
+        tooLong -> "Grave 1 min sobre $ref e termine ao concluir o ponto, sem repetir ideias."
+        tooShort -> "Grave 1 min sobre $ref e desenvolva o ponto principal com um exemplo."
         partial -> "Continue do ponto onde parou ou grave 1 min do próximo trecho."
-        !transcriptReliable ->
-            "Grave 1 min de $ref perto do microfone, em ambiente silencioso, " +
-                "para que o texto seja capturado; enquanto isso, mantenha o ritmo."
-        else -> "Grave 1 min de $ref e mantenha o mesmo ritmo."
+        else -> "Grave 1 min sobre $ref em ritmo confortável e confira a transcrição " +
+            "antes de avaliar o resultado."
     }
 
+    // A transcrição é uma estimativa do reconhecimento de fala: mesmo com
+    // fala detectada, não sustenta afirmações de cobertura, termos ou muletas
+    // sem ressalva explícita nos blocos e no sinal para UI/TTS.
     return CoachFeedback(
         good = good,
         adjust = adjust,
         pattern = pattern,
         exercise = exercise,
-        transcriptReliable = transcriptReliable,
+        transcriptReliable = false,
     )
 }
 
@@ -204,6 +228,17 @@ fun coachFeedbackSpeech(feedback: CoachFeedback): String = buildString {
     }
     append(" Padrão observado. ")
     append(feedback.pattern)
+    // O adjust/padrão de buildCoachFeedback já trazem a ressalva ("não está
+    // confiável"); só acrescentá-la para feedbacks montados sem ela, sem
+    // repetir o que já será falado.
+    val warningPhrases = listOf("não está confiável", "não é confiável", "não confiável")
+    val transcriptWarningMentioned =
+        (feedback.good + feedback.adjust + feedback.pattern + feedback.exercise).any { text ->
+            warningPhrases.any { text.contains(it) }
+        }
+    if (!feedback.transcriptReliable && !transcriptWarningMentioned) {
+        append(" A transcrição não está confiável e não foi verificada.")
+    }
     append(" Exercício. ")
     append(feedback.exercise)
 }
