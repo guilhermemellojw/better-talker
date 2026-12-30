@@ -88,6 +88,10 @@ def auto_approve():
              "--approve-proposal", str(proposal)],
             capture_output=True, text=True)
         print("auto-aprovada", proposal.name, out.stdout[-200:], flush=True)
+        if '"blocked": true' in out.stdout:
+            arquivo = STATE / "proposals-arquivo"
+            arquivo.mkdir(exist_ok=True)
+            proposal.rename(arquivo / proposal.name)
 
 
 def main():
