@@ -378,7 +378,7 @@ window.abrirLive=function(id){{
    document.getElementById('live-stats').innerHTML=
     [m.model_id||m,m.provider_id,m.variant?'variante '+m.variant:'',
      'ferramentas '+j.stats.ferramentas,
-     (j.stats.sessao||'').slice(0,18)+'…'].filter(Boolean)
+     ].filter(Boolean)
      .map(chip).join(' ');}}
   body.innerHTML=j.ok?[...j.parts].reverse().map(p=>{{
    if(p.type==='tool')return '<div class=tool-card>🔧 <b>'+esc(p.name)+
