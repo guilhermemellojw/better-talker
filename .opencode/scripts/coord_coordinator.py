@@ -361,8 +361,9 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             "— nunca só no fim, para um corte da resposta não "
             "perder o essencial. Depois detalhe arquivo, linhas e "
             "delta mínimo sugerido.")
-        scope = f"somente leitura; diagnóstico do {item['id']}"
-        profile, permissions = "read_only", None
+        scope = f"compilação; diagnóstico do {item['id']}"
+        profile = "declared"
+        permissions = _declared_permissions(worktree, paths)
     elif stage == "implementacao":
         instructions = common + (
             "Implementação a partir do diagnóstico anterior (abaixo): "
