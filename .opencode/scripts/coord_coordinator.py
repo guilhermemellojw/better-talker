@@ -280,6 +280,7 @@ def _declared_permissions(worktree: str,
         {"action": "*", "resource": "*", "effect": "deny"},
         {"action": "question", "resource": "*", "effect": "allow"},
         {"action": "bash", "resource": "*gradlew compile*", "effect": "allow"},
+        {"action": "shell", "resource": "*gradlew compile*", "effect": "allow"},
     ]
     for path in paths:
         for action in ("read", "grep", "edit"):
