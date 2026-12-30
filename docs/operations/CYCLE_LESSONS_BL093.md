@@ -60,3 +60,7 @@ Registro para calibrar a automação, não para culpar modelo ou pessoa.
 - Tetos: não contar missão limitada sem tokens como missão útil, ou
   tetos padrão maiores com alerta no painel antes de estourar.
 - Resultado: veredito e defeitos no topo, sempre.
+
+## Nota de homologação A
+
+Homologado pelo agente B em 30/12/2026.
