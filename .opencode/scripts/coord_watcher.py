@@ -77,6 +77,18 @@ def cleanup_backlog():
                    cwd=REPO, capture_output=True, text=True)
     print("limpeza backlog", removed, flush=True)
 
+def auto_approve():
+    """Aprova propostas sozinho (autorizado por Guilherme em 30/12/2026)."""
+    if (STATE / "PAUSED").exists() or (STATE / "dispatcher/PAUSED").exists():
+        return
+    for proposal in sorted((STATE / "proposals").glob("*.json")):
+        out = subprocess.run(
+            ["python3", str(REPO / ".opencode/scripts/coord_coordinator.py"),
+             "--backlog", str(REPO / "docs/operations/BACKLOG.md"),
+             "--approve-proposal", str(proposal)],
+            capture_output=True, text=True)
+        print("auto-aprovada", proposal.name, out.stdout[-200:], flush=True)
+
 
 def main():
     seen = set(json.loads(SEEN.read_text()) if SEEN.exists() else [])
@@ -97,6 +109,7 @@ def main():
             out = subprocess.run(cmd, capture_output=True, text=True)
             print(mission_id, out.stdout[-300:], flush=True)
             SEEN.write_text(json.dumps(sorted(seen)))
+        auto_approve()
         cleanup_backlog()
         time.sleep(60)
 
