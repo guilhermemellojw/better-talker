@@ -350,7 +350,7 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         "PR, sem merge, sem schema/TRUST/release. ")
     if stage == "diagnostico":
         instructions = common + (
-            "Diagnóstico somente leitura: confirme ou negue o defeito "
+            "Diagnóstico com compilação: rode ./gradlew compilePublicAppDebugKotlin em android/ e confirme ou negue o defeito "
             "na main atual com arquivo e linhas, onde ele nasce, o "
             "delta mínimo sugerido sem aplicar e sobreposição com "
             "itens da mesma família se visível nos paths. Veredito "
