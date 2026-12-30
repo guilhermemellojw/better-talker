@@ -372,7 +372,7 @@ window.abrirLive=function(id){{
  const load=async()=>{{const r=await fetch('/api/session?mission='+
    encodeURIComponent(id)); const j=await r.json();
   if(j.stats)document.getElementById('live-stats').textContent=
-   [j.stats.modelo,'ferramentas '+j.stats.ferramentas,
+   [typeof j.stats.modelo==='object'?JSON.stringify(j.stats.modelo):j.stats.modelo,'ferramentas '+j.stats.ferramentas,
     j.stats.tokens?('tokens '+JSON.stringify(j.stats.tokens)):'',
     j.stats.sessao].filter(Boolean).join(' · ');
   const esc=t=>String(t||'').replace(/[&<>]/g,c=>(
