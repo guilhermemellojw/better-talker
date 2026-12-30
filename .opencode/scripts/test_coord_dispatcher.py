@@ -417,12 +417,154 @@ class LimitSwapTest(DispatcherTest):
         self.assertEqual(result["model"]["ref"], dry["model"]["ref"])
         self.assertEqual(result["state"], "COMPLETED")
 
-    def test_rotation_distributes_between_missions(self):
+    def test_weighted_rotation_prefers_recent_success_over_untried(self):
         self.enqueue()
         first = self.dispatch(FakeClient())
         self.enqueue("002.json", mission_id="MISS-TESTE-002", agent="B")
         second = self.dispatch(FakeClient())
-        self.assertNotEqual(first["model"]["ref"], second["model"]["ref"])
+        self.assertEqual(first["model"]["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(second["model"]["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(second["model"]["rotation"], "weighted")
+
+    def test_bl093_weighted_rotation_by_task_type_and_zero_token_penalty(self):
+        catalog = {"data": [
+            {"providerID": "opencode", "modelID": "hy4-flash-free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]},
+            {"providerID": "openrouter", "modelID": "vazio:free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]},
+        ]}
+        state = {"missions": {}, "model_limits": {}, "evaluations": [
+            {"mission_id": f"OK-{i}", "task_type": "revisao",
+             "model_ref": "opencode/hy4-flash-free",
+             "cost_category": "free", "outcome": "success",
+             "tokens": {"input": 100, "output": 20}}
+            for i in (1, 2)
+        ] + [
+            {"mission_id": f"ZERO-{i}", "task_type": "revisao",
+             "model_ref": "openrouter/vazio:free",
+             "cost_category": "free", "outcome": "failure",
+             "tokens": {"input": 0, "output": 0, "reasoning": 0}}
+            for i in (1, 2)
+        ]}
+        entry = disp.select_model({"task_type": "revisao"}, catalog,
+                                  state=state, allow_paid=False)
+        self.assertEqual(entry["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(entry["selection"], "pool_free_first")
+        self.assertEqual(entry["rotation"], "weighted")
+        self.assertEqual(entry["zero_token_failures"], 0)
+        # Por task_type: em "docs" o histórico inverte (vazio vence hy4).
+        state["evaluations"] = [
+            {"mission_id": "D1", "task_type": "docs",
+             "model_ref": "opencode/hy4-flash-free",
+             "cost_category": "free", "outcome": "failure",
+             "tokens": {"input": 0, "output": 0}},
+            {"mission_id": "D2", "task_type": "docs",
+             "model_ref": "openrouter/vazio:free",
+             "cost_category": "free", "outcome": "success",
+             "tokens": {"input": 50, "output": 10}},
+        ]
+        entry_docs = disp.select_model({"task_type": "docs"}, catalog,
+                                       state=state, allow_paid=False)
+        self.assertEqual(entry_docs["ref"], "openrouter/vazio:free")
+
+    def test_zero_token_limit_loses_priority_beyond_cooldown(self):
+        now = datetime.now(timezone.utc)
+        catalog = {"data": [
+            {"providerID": "opencode", "modelID": "hy4-flash-free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]},
+            {"providerID": "openrouter", "modelID": "vazio:free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]},
+        ]}
+        expired = (now - timedelta(minutes=5)).isoformat()
+        state = {
+            "missions": {},
+            "model_limits": {"openrouter/vazio:free": {
+                "limited_at": (now - timedelta(hours=2)).isoformat(),
+                "cooldown_until": expired,
+                "evidence": "resposta vazia do modelo",
+                "source_mission_id": "MISS-ZERO",
+            }},
+            "evaluations": [{
+                "mission_id": "MISS-ZERO", "task_type": "docs",
+                "model_ref": "openrouter/vazio:free",
+                "cost_category": "free", "outcome": "failure",
+                "tokens": {"input": 0, "output": 0, "reasoning": 0},
+            }],
+        }
+        entry = disp.select_model({"task_type": "docs"}, catalog,
+                                  state=state, now=now, allow_paid=False)
+        self.assertEqual(entry["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(entry["zero_token_failures"], 0)
+        reliability = disp._model_reliability(state, "docs")
+        self.assertLess(
+            reliability["openrouter/vazio:free"]["score"], 0.0)
+
+    def test_new_model_occasionally_explored_deterministically(self):
+        catalog = {"data": [
+            {"providerID": "opencode", "modelID": "hy4-flash-free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]},
+            {"providerID": "opencode", "modelID": "outro-free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]},
+        ]}
+        state = {"missions": {}, "model_limits": {}, "evaluations": [
+            {"mission_id": f"OK-{i}", "task_type": "docs",
+             "model_ref": "opencode/hy4-flash-free",
+             "cost_category": "free", "outcome": "success",
+             "tokens": {"input": 100, "output": 20}}
+            for i in range(4)
+        ]}
+        # 4 avaliações: exploração ainda não vence o modelo comprovado.
+        weighted = disp.select_model({"task_type": "docs"}, catalog,
+                                     state=state, allow_paid=False)
+        self.assertEqual(weighted["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(weighted["rotation"], "weighted")
+        # 5ª avaliação no task_type: rodada determinística de exploração
+        # testa o modelo novo/limpo (menos usado) sem travar o ciclo.
+        state["evaluations"].append({
+            "mission_id": "OK-5", "task_type": "docs",
+            "model_ref": "opencode/hy4-flash-free",
+            "cost_category": "free", "outcome": "success",
+            "tokens": {"input": 100, "output": 20}})
+        first = disp.select_model({"task_type": "docs"}, catalog,
+                                  state=state, allow_paid=False)
+        second = disp.select_model({"task_type": "docs"}, catalog,
+                                   state=state, allow_paid=False)
+        self.assertEqual(first["ref"], "opencode/outro-free")
+        self.assertEqual(first["rotation"], "exploration")
+        self.assertEqual(second["ref"], first["ref"])
+
+    def test_explicit_model_ref_preserved_over_weighted_preference(self):
+        state = {"missions": {}, "model_limits": {}, "evaluations": [
+            {"mission_id": f"OK-{i}", "task_type": "docs",
+             "model_ref": "opencode/outro-free",
+             "cost_category": "free", "outcome": "success",
+             "tokens": {"input": 100, "output": 20}}
+            for i in (1, 2)
+        ]}
+        entry = disp.select_model(
+            {"task_type": "docs",
+             "model_ref": "opencode/hy4-flash-free"},
+            CATALOG, state=state, allow_paid=False)
+        self.assertEqual(entry["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(entry["selection"], "pool_free_requested")
 
     def test_evaluation_failures_do_not_escalate_to_paid(self):
         # 30/12/2026: avaliação histórica não escala mais direto ao pago;

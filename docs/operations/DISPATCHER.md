@@ -127,6 +127,25 @@ python3 .opencode/scripts/coord_dispatcher.py \
 Merge, schema, TRUST e release continuam só com autorização explícita
 do mantenedor; o despachante não mergeia nada.
 
+## Rotação ponderada do pool gratuito (AUTO-9)
+
+Dentro do melhor tier de contexto, a seleção do pool gratuito não usa
+mais só "menor uso": pondera sucesso/falha recentes por **modelo base
+sem variante** e por **`task_type`**. As últimas 10 avaliações do
+modelo naquele tipo de tarefa entram com peso decrescente (mais recente
+pesa mais): sucesso soma, falha/blocked/unknown subtrai, e falha com
+**zero tokens** (incluindo limite histórico de resposta vazia em
+`model_limits`) recebe penalidade forte e perde prioridade além do
+cooldown. `model_ref` explícito e `default_model_ref` continuam tendo
+precedência; pago da franquia Go continua exigindo D-014.
+
+Para não deixar modelo novo sem teste, a cada 5 avaliações do
+`task_type` (exploração determinística) a escolha passa a ser o modelo
+limpo (sem falha zero-token) menos usado, colocando modelos com falha
+zero-token por último. Fora dessa rodada, o desempate por uso só atua
+entre scores iguais. O registro do modelo escolhido inclui `rotation`
+(`weighted`/`exploration`), `rotation_score` e `zero_token_failures`.
+
 ## Troca em limite entre missões (P1.4)
 
 Erro de rate limit/quota (HTTP 429, ou 402/503 com texto de

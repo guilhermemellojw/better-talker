@@ -538,6 +538,144 @@ def _usage_counts(state: dict[str, Any]) -> dict[str, int]:
     return counts
 
 
+# AUTO-9: rotação do pool gratuito ponderada por sucesso/falha
+# recentes por modelo base e tipo de tarefa. Mantém exploração
+# determinística ocasional de modelo novo sem voltar ao bug BL-093
+# (modelo novo/zero-token vencia só por ter uso zero).
+RECENT_MODEL_EVALUATIONS = 10
+EXPLORATION_EVERY = 5
+_ZERO_TOKEN_FAILURE_PENALTY = 3.0
+_HISTORICAL_EMPTY_LIMIT_PENALTY = 4.0
+
+
+def _evaluation_tokens_total(evaluation: dict[str, Any]) -> float:
+    tokens = evaluation.get("tokens")
+    if isinstance(tokens, (int, float)) and not isinstance(tokens, bool):
+        return float(tokens)
+    if not isinstance(tokens, dict):
+        return 0.0
+    total = 0.0
+    for key, value in tokens.items():
+        if key == "cache":
+            continue
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            total += float(value)
+        elif isinstance(value, dict):
+            total += sum(float(item) for item in value.values()
+                         if isinstance(item, (int, float))
+                         and not isinstance(item, bool))
+    return total
+
+
+def _historical_empty_limits(state: dict[str, Any], base: str) -> int:
+    """Limites históricos com resposta vazia/zero tokens por modelo base."""
+    count = 0
+    for ref, info in (state.get("model_limits") or {}).items():
+        if not isinstance(ref, str) or _base_ref(ref) != base:
+            continue
+        evidence = str((info or {}).get("evidence") or "").lower() \
+            if isinstance(info, dict) else ""
+        if any(token in evidence for token in (
+                "vazia", "vazio", "empty", "zero token", "0 token",
+                "sem token")):
+            count += 1
+    return count
+
+
+def _model_reliability(state: dict[str, Any],
+                       task_type: Any) -> dict[str, dict[str, Any]]:
+    evaluations = [
+        e for e in (state.get("evaluations") or [])
+        if isinstance(e, dict) and e.get("task_type") == task_type
+        and isinstance(e.get("model_ref"), str)]
+    bases = {_base_ref(e["model_ref"]) for e in evaluations}
+    for ref in (state.get("model_limits") or {}):
+        if isinstance(ref, str):
+            bases.add(_base_ref(ref))
+    result: dict[str, dict[str, Any]] = {}
+    for base in bases:
+        rows = [e for e in evaluations
+                if _base_ref(e["model_ref"]) == base][
+                    -RECENT_MODEL_EVALUATIONS:]
+        weighted = 0.0
+        weight_sum = 0.0
+        successes = failures = zero_failures = 0
+        for age, evaluation in enumerate(reversed(rows)):
+            weight = 0.5 ** age
+            outcome = str(evaluation.get("outcome") or "").lower()
+            if outcome == "success":
+                delta = 1.0
+                successes += 1
+            elif outcome in ("failure", "blocked", "unknown"):
+                delta = -1.0
+                failures += 1
+                if _evaluation_tokens_total(evaluation) <= 0:
+                    delta -= _ZERO_TOKEN_FAILURE_PENALTY
+                    zero_failures += 1
+            else:
+                continue
+            weighted += weight * delta
+            weight_sum += weight
+        historical_zero = _historical_empty_limits(state, base)
+        if historical_zero:
+            count = min(historical_zero, 3)
+            weighted -= _HISTORICAL_EMPTY_LIMIT_PENALTY * count
+            weight_sum += count
+            zero_failures += count
+        score = weighted / (weight_sum + 1.0)
+        result[base] = {
+            "score": round(score, 6),
+            "successes": successes,
+            "failures": failures,
+            "zero_token_failures": zero_failures,
+        }
+    return result
+
+
+def _exploration_due(state: dict[str, Any], mission: dict[str, Any]) -> bool:
+    task_type = mission.get("task_type")
+    total = sum(
+        1 for evaluation in (state.get("evaluations") or [])
+        if isinstance(evaluation, dict)
+        and evaluation.get("task_type") == task_type
+        and evaluation.get("cost_category") in (None, "free"))
+    return total > 0 and total % EXPLORATION_EVERY == 0
+
+
+def _pick_weighted_free(available: list[dict[str, Any]],
+                        state: dict[str, Any],
+                        mission: dict[str, Any]) -> Optional[dict[str, Any]]:
+    if not available:
+        return None
+    reliability = _model_reliability(state, mission.get("task_type"))
+    usage = _usage_counts(state)
+    explore = _exploration_due(state, mission)
+    ranked = []
+    for index, entry in enumerate(available):
+        base = _base_ref(entry["ref"])
+        info = reliability.get(base, {
+            "score": 0.0, "successes": 0, "failures": 0,
+            "zero_token_failures": 0})
+        used = usage.get(base, 0)
+        if explore:
+            # Exploração determinística: modelo novo/limpo (sem falha
+            # zero-token) e menos usado primeiro; falha zero-token vai
+            # para o fim mesmo na exploração.
+            key = (1 if info["zero_token_failures"] > 0 else 0,
+                   used, index)
+        else:
+            key = (-float(info["score"]), used, index)
+        ranked.append((key, entry, info))
+    ranked.sort(key=lambda item: item[0])
+    _key, entry, info = ranked[0]
+    return {
+        **entry,
+        "rotation": "exploration" if explore else "weighted",
+        "rotation_score": info.get("score", 0.0),
+        "zero_token_failures": info.get("zero_token_failures", 0),
+    }
+
+
 def select_model(mission: dict[str, Any], catalog: Any,
                  state: Optional[dict[str, Any]] = None,
                  now: Optional[datetime] = None,
@@ -546,12 +684,15 @@ def select_model(mission: dict[str, Any], catalog: Any,
                  allow_paid: bool = True) -> dict[str, Any]:
     """Gratuito do pool primeiro; pago da franquia só com critério D-014.
 
-    P1.4: modelo em cooldown é pulado; rotação por menor uso dentro do
-    melhor tier de contexto; pool esgotado (vazio ou todo em cooldown)
-    cai em pago da franquia com critério ``pool_esgotado`` registrado,
-    ou pausa avisando quando nenhum pago elegível existe. Avaliação
-    integrada com falhas repetidas do gratuito no tipo de tarefa escala
-    direto ao pago com critério ``avaliacao`` e evidência citada.
+    P1.4 + AUTO-9: modelo em cooldown é pulado; no melhor tier de
+    contexto a rotação pondera sucesso/falha recentes por modelo base
+    e ``task_type`` (falha com zero tokens perde prioridade forte além
+    do cooldown), com exploração determinística ocasional de modelo
+    novo. Pool esgotado (vazio ou todo em cooldown) cai em pago da
+    franquia com critério ``pool_esgotado`` registrado, ou pausa
+    avisando quando nenhum pago elegível existe. ``model_ref`` explícito
+    e ``default_model_ref`` preservam a precedência; D-014 continua
+    exigindo critério e justificativa para pago.
     """
     state = state or {"missions": {}, "evaluations": [], "model_limits": {}}
     live = pool_mod.build_pool(catalog, observed_at=_now())
@@ -601,9 +742,7 @@ def select_model(mission: dict[str, Any], catalog: Any,
         tier = [e for e in available
                 if (e.get("context_window_tokens") or 0) >= 1_000_000] \
             or available
-        counts = _usage_counts(state)
-        entry = min(tier, key=lambda e: (counts.get(_base_ref(e["ref"]), 0),
-                                         tier.index(e)))
+        entry = _pick_weighted_free(tier, state, mission)
         return {**entry, "selection": "pool_free_first",
                 "skipped_limited": skipped}
     for entry in available:
@@ -614,10 +753,7 @@ def select_model(mission: dict[str, Any], catalog: Any,
         # Pedido exato em cooldown/excluído: substitui por outro gratuito
         # ou cai no pago da franquia se o pool inteiro estiver limitado.
         if available:
-            counts = _usage_counts(state)
-            entry = min(available,
-                        key=lambda e: (counts.get(_base_ref(e["ref"]), 0),
-                                       available.index(e)))
+            entry = _pick_weighted_free(available, state, mission)
             return {**entry, "selection": "pool_free_substitute_limited",
                     "requested_model_ref": wanted,
                     "skipped_limited": skipped}
