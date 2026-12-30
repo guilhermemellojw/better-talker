@@ -499,6 +499,7 @@ _STATE_LABELS = {
     "RUNNING": "Executando",
     "COMPLETED": "Concluída",
     "MODEL_LIMITED": "Limite do modelo",
+    "BLOCKED_LIMIT": "Limite do modelo (bloqueada)",
     "CLOSED_UNKNOWN": "Fechada sem resultado",
     "DISCARDED": "Descartada",
     "FAILED": "Falhou",
@@ -508,6 +509,7 @@ _STATE_LABELS = {
 }
 
 _ACTIVE_STATES = ("DISPATCHING", "RUNNING", "UNKNOWN", "RESULT_NOT_OBSERVED")
+_LIMITED_STATES = ("MODEL_LIMITED", "BLOCKED_LIMIT")
 _DISCARDABLE_STATES = ("MODEL_LIMITED", "BLOCKED_LIMIT", "BLOCKED", "FAILED")
 
 
@@ -619,7 +621,7 @@ def _agent_status(missions, agent) -> dict:
                 "text": f"{verb} {mission_id}",
                 "mission_id": mission_id}
     latest = own[0] if own else None
-    if latest and latest.get("state") == "MODEL_LIMITED":
+    if latest and latest.get("state") in _LIMITED_STATES:
         mission_id = str(latest.get("mission_id") or "")
         return {"state": "limited",
                 "text": f"Limite do modelo · {mission_id}",
@@ -1201,23 +1203,31 @@ def _question_block(snap: dict) -> str:
         f'<ul class="attention-list">{cards}</ul></div>')
 
 
+def _resume_confirm(mission_id: str) -> str:
+    return (f"Retomar a missão {mission_id}? O despachante terá que "
+            "reconciliar a sessão (somente leitura), reaproveitar o "
+            "checkpoint e renovar o teto de tentativas antes de enviar "
+            "em outro modelo; escrita ambígua bloqueia sem reenvio.")
+
+
 def _limited_card(mission: dict) -> str:
     mission_id = str(mission.get("mission_id") or "")
     agent = str(mission.get("agent") or "—")
     attempt = mission.get("attempt")
+    raw_state = str(mission.get("state") or "MODEL_LIMITED")
     reason = str(mission.get("block_reason") or "")
     meta = f"agente {agent}" + (f" · tent. {attempt}" if attempt is not None else "")
     reason_text = (f'<p class="meta limited-reason" title="{_esc(reason)}">'
                    f'{_esc(_shorten(reason, 150))}</p>') if reason else ""
-    confirm = (f"Retomar a missão {mission_id}? "
-               "Uma nova tentativa será enfileirada.")
+    confirm = _resume_confirm(mission_id)
     discard_confirm = (f"Descartar a missão {mission_id}? Ela será "
                        "encerrada sem resultado e não será reexecutada.")
     return (
         f'<li class="attention-card limited-card"><div class="limited-row">'
         f'<div class="limited-main">'
         f'<div class="card-top"><span class="mono">{_esc(mission_id)}</span>'
-        f'<span class="badge model_limited" title="MODEL_LIMITED">Limite do modelo</span>'
+        f'<span class="badge model_limited" title="{_esc(raw_state)}">'
+        f'{_esc(_state_label(raw_state))}</span>'
         f'<span class="meta">{_esc(meta)}</span></div>'
         f'{reason_text}</div>'
         f'<div class="limited-actions">'
@@ -1235,7 +1245,7 @@ def _limited_card(mission: dict) -> str:
 
 def _limited_block(snap: dict) -> str:
     limited = [m for m in (snap.get("missions") or [])
-               if m.get("state") == "MODEL_LIMITED"]
+               if m.get("state") in _LIMITED_STATES]
     count = len(limited)
     shown = 2
     first = "".join(_limited_card(m) for m in limited[:shown])
@@ -1260,7 +1270,7 @@ def _attention_html(snap: dict) -> str:
     questions = snap.get("pending_questions") or []
     escalations = snap.get("escalations") or []
     limited = [m for m in (snap.get("missions") or [])
-               if m.get("state") == "MODEL_LIMITED"]
+               if m.get("state") in _LIMITED_STATES]
     blocks = []
     if proposals:
         blocks.append(_proposal_block(snap))
@@ -1424,9 +1434,8 @@ def _missions_html(snap: dict) -> str:
         else:
             reason_html = _esc(reason)
         actions = []
-        if raw_state == "MODEL_LIMITED":
-            confirm = (f"Retomar a missão {mid}? "
-                       "Uma nova tentativa será enfileirada.")
+        if raw_state in _LIMITED_STATES:
+            confirm = _resume_confirm(mid)
             actions.append(
                 f'<form method="post" action="/resume-mission" '
                 f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
@@ -1887,7 +1896,7 @@ def _project_seats(project: dict, snap: dict | None = None,
             agent = active.get("agent") or "?"
             verb = "Iniciando" if state_name == "dispatching" else "Executando"
             text = f"{verb} {active.get('mission_id')} · agente {agent}"
-        elif latest is not None and latest.get("state") == "MODEL_LIMITED":
+        elif latest is not None and latest.get("state") in _LIMITED_STATES:
             state_name = "limited"
             text = f"Limite do modelo · {latest.get('mission_id')}"
         else:
@@ -2017,7 +2026,7 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
             "read_only": not allowed,
         })
     for mission in snap.get("missions") or []:
-        if mission.get("state") != "MODEL_LIMITED":
+        if mission.get("state") not in _LIMITED_STATES:
             continue
         mid = str(mission.get("mission_id") or "")
         reason = str(mission.get("block_reason") or "")
@@ -2979,7 +2988,7 @@ PAGE_JS = r"""
       return {state: 'working', text: verb + ' ' + primary.mission_id, mission_id: primary.mission_id};
     }
     const latest = missions.length ? missions[0] : null;
-    if (latest && latest.state === 'MODEL_LIMITED') {
+    if (latest && (latest.state === 'MODEL_LIMITED' || latest.state === 'BLOCKED_LIMIT')) {
       return {state: 'limited', text: 'Limite do modelo · ' + latest.mission_id, mission_id: latest.mission_id};
     }
     return {state: 'idle', text: 'Ocioso', mission_id: ''};
@@ -3829,8 +3838,7 @@ def _attention_global_card(item: dict) -> str:
             f'</form>')
     if "resume" in actions and target.get("mission_id"):
         mid = str(target["mission_id"])
-        confirm = (f"Retomar a missão {mid}? "
-                   "Uma nova tentativa será enfileirada.")
+        confirm = _resume_confirm(mid)
         action_html.append(
             f'<form method="post" action="/resume-mission" '
             f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
@@ -4190,7 +4198,7 @@ def _attention_count_snap(snap: dict) -> int:
             + len(snap.get("pending_questions") or [])
             + len(snap.get("escalations") or [])
             + sum(1 for m in (snap.get("missions") or [])
-                  if m.get("state") == "MODEL_LIMITED"))
+                  if m.get("state") in _LIMITED_STATES))
 
 
 def _render_overview_page(registry: dict, overview: dict) -> str:
@@ -5193,37 +5201,85 @@ def set_paused(paused: bool, state_dir: Path = STATE_DIR) -> dict:
     return {"ok": True, "paused": paused}
 
 
-def resume_mission(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
-    """AUTO-7 mínimo: reenfileira a missão pausada com sufixo novo."""
-    state = _read_json(state_dir / "dispatcher" / "state.json") or {}
-    current = (state.get("missions") or {}).get(mission_id) or {}
-    if current.get("state") in ("DISCARDED", "CLOSED_UNKNOWN", "COMPLETED"):
+def resume_mission(mission_id: str, state_dir: Path = STATE_DIR,
+                   repo: Path = REPO) -> dict:
+    """AUTO-7: dispara a retomada reconciliada no despachante.
+
+    Não reenfileira mais um -R1 cego: valida o estado resumível e lança
+    em segundo plano ``coord_dispatcher.py --resume-limited`` (o painel é
+    single-thread; o despacho pode durar minutos). O despachante faz a
+    reconciliação somente leitura, o claim DISPATCHING sob lock, revalida
+    PAUSED/orçamento/WIP/paths e audita a renovação em approvals.jsonl.
+    """
+    state_dir = Path(state_dir)
+    mission_id = str(mission_id or "").strip()
+    if not mission_id:
+        return {"ok": False, "error": "missão inválida"}
+    if _state_paused(state_dir):
         return {"ok": False,
-                "error": f"missão {mission_id} já está "
-                         f"{current.get('state')}; não pode ser retomada"}
-    queue_dir = state_dir / "queue"
-    source = None
-    for path in sorted(queue_dir.glob("*.json")):
-        data = _read_json(path) or {}
-        if data.get("mission_id") == mission_id:
-            source = data
-    if source is None:
-        return {"ok": False, "error": "missão não encontrada na fila"}
-    numbers = [int(p.stem) for p in queue_dir.glob("*.json")
-               if p.stem.isdigit()]
-    new_id = mission_id + "-R1"
-    existing = {(_read_json(p) or {}).get("mission_id")
-                for p in queue_dir.glob("*.json")}
-    suffix = 1
-    while new_id in existing:
-        suffix += 1
-        new_id = f"{mission_id}-R{suffix}"
-    mission = dict(source)
-    mission["mission_id"] = new_id
-    target = queue_dir / f"{(max(numbers) + 1) if numbers else 1}.json"
-    target.write_text(json.dumps(mission, ensure_ascii=False, indent=2),
-                      encoding="utf-8")
-    return {"ok": True, "mission_id": new_id, "queue_file": str(target)}
+                "error": "fila pausada (PAUSED); retome a fila para "
+                         "retomar a missão"}
+    state_file = state_dir / "dispatcher" / "state.json"
+    state = _read_json(state_file) or {}
+    current = (state.get("missions") or {}).get(mission_id) or {}
+    if not isinstance(current, dict) or not current:
+        return {"ok": False,
+                "error": f"missão {mission_id} não encontrada no estado"}
+    previous_state = current.get("state")
+    if previous_state not in _LIMITED_STATES:
+        return {"ok": False,
+                "error": f"missão {mission_id} está {previous_state}; "
+                         "retomada só para MODEL_LIMITED/BLOCKED_LIMIT"}
+    script = Path(repo) / ".opencode" / "scripts" / "coord_dispatcher.py"
+    if not script.is_file():
+        return {"ok": False,
+                "error": "despachante não encontrado no repositório"}
+    cmd = [
+        "python3", str(script),
+        "--state", str(state_file),
+        "--queue-dir", str(state_dir / "queue"),
+        "--resume-limited", mission_id,
+        "--resume-authorized-by", "painel",
+        "--endpoint", _instance_endpoint(state_dir),
+    ]
+    auth_env = None
+    if os.environ.get("PW"):
+        auth_env = "PW"
+    elif os.environ.get("OPENCODE_SERVER_PASSWORD"):
+        auth_env = "OPENCODE_SERVER_PASSWORD"
+    if auth_env:
+        cmd += ["--auth-env", auth_env]
+    try:
+        proc = subprocess.Popen(cmd, close_fds=True, start_new_session=True)
+    except Exception as exc:
+        return {"ok": False, "error": f"falha ao chamar despachante: {exc}"}
+    try:
+        import threading
+        threading.Thread(target=proc.wait, daemon=True).start()
+    except Exception:
+        pass
+    record_audit = {
+        "action": "resume_mission",
+        "authorized_by": "painel",
+        "mission_id": mission_id,
+        "previous_state": previous_state,
+        "mode": "background",
+        "dispatcher": "coord_dispatcher.py --resume-limited",
+        "pid": getattr(proc, "pid", None),
+        "reconciliation": "somente leitura no despachante; checkpoint "
+                          "reaproveitado; teto renovado com auditoria",
+        "at": datetime.datetime.now(
+            datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    warning = _audit_append(state_dir, record_audit)
+    result = {
+        "ok": True, "mission_id": mission_id,
+        "state": "RESUME_STARTED", "previous_state": previous_state,
+        "pid": getattr(proc, "pid", None), "queued": False,
+    }
+    if warning:
+        result["warning"] = f"falha ao auditar em approvals.jsonl: {warning}"
+    return result
 
 
 def discard_mission(mission_id: str, reason: str | None = None,
@@ -5364,7 +5420,9 @@ def action_message(path: str, result, form: dict) -> str:
         if path == "/resume-mission":
             mid = (data.get("mission_id") or
                    (form.get("mission_id") or [""])[0])
-            return f"Missão retomada como {mid}."
+            return (f"Retomada da missão {mid} iniciada: reconciliação "
+                    "somente leitura, checkpoint reaproveitado e teto "
+                    "renovado antes do envio.")
         if path == "/discard-mission":
             mid = (data.get("mission_id") or
                    (form.get("mission_id") or [""])[0])
@@ -5479,7 +5537,8 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/resume":
                 result = set_paused(False, state_dir=state_dir)
             elif self.path == "/resume-mission":
-                result = resume_mission(value, state_dir=state_dir)
+                result = resume_mission(value, state_dir=state_dir,
+                                        repo=repo)
             elif self.path == "/discard-mission":
                 result = discard_mission(
                     value, (form.get("reason") or [None])[0],

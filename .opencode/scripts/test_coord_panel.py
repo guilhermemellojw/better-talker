@@ -76,8 +76,9 @@ class SnapshotTest(unittest.TestCase):
 
 
 class ControlsTest(unittest.TestCase):
-    def test_pause_resume_and_resume_mission(self):
+    def test_pause_resume_queue_and_resume_mission_uses_dispatcher(self):
         import tempfile, pathlib, json
+        from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "queue").mkdir()
@@ -86,10 +87,68 @@ class ControlsTest(unittest.TestCase):
             self.assertTrue(coord_panel.set_paused(True, root)["paused"])
             self.assertTrue((root / "PAUSED").exists())
             self.assertFalse(coord_panel.set_paused(False, root)["paused"])
-            result = coord_panel.resume_mission("MISS-X-001", root)
-            self.assertTrue(result["ok"])
-            self.assertEqual(result["mission_id"], "MISS-X-001-R1")
-            self.assertTrue((root / "queue" / "2.json").exists())
+            (root / "dispatcher").mkdir(exist_ok=True)
+            (root / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {
+                    "MISS-X-001": {"mission_id": "MISS-X-001",
+                                   "state": "MODEL_LIMITED",
+                                   "attempt": 3, "agent": "A"},
+                    "MISS-BLK-001": {"mission_id": "MISS-BLK-001",
+                                     "state": "BLOCKED_LIMIT",
+                                     "attempt": 3, "agent": "B"},
+                    "MISS-RUN-001": {"mission_id": "MISS-RUN-001",
+                                     "state": "RUNNING", "attempt": 1},
+                    "MISS-DISC-001": {"mission_id": "MISS-DISC-001",
+                                      "state": "DISCARDED", "attempt": 1},
+                },
+                "evaluations": [], "model_limits": {},
+            }))
+            with mock.patch.object(coord_panel.subprocess, "Popen") as popen:
+                proc = mock.MagicMock()
+                proc.pid = 4321
+                popen.return_value = proc
+                result = coord_panel.resume_mission("MISS-X-001", root)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["state"], "RESUME_STARTED")
+            self.assertFalse(result["queued"])
+            self.assertEqual(result["pid"], 4321)
+            # Não reenfileira -R1 cego: a fila continua só com a original.
+            self.assertEqual(sorted(p.name for p in (root / "queue").glob("*")),
+                             ["1.json"])
+            cmd = popen.call_args.args[0]
+            self.assertIn("--resume-limited", cmd)
+            self.assertIn("MISS-X-001", cmd)
+            self.assertIn("--resume-authorized-by", cmd)
+            self.assertIn("painel", cmd)
+            self.assertIn(str(root / "dispatcher" / "state.json"), cmd)
+            audit = [json.loads(line) for line in
+                     (root / "approvals.jsonl").read_text().splitlines()
+                     if line.strip()]
+            self.assertEqual(audit[-1]["action"], "resume_mission")
+            self.assertEqual(audit[-1]["authorized_by"], "painel")
+            self.assertEqual(audit[-1]["mission_id"], "MISS-X-001")
+            self.assertEqual(audit[-1]["previous_state"], "MODEL_LIMITED")
+            # BLOCKED_LIMIT também é retomável pelo mesmo caminho.
+            with mock.patch.object(coord_panel.subprocess, "Popen") as popen:
+                popen.return_value.pid = 4322
+                blocked = coord_panel.resume_mission("MISS-BLK-001", root)
+            self.assertTrue(blocked["ok"])
+            self.assertEqual(blocked["state"], "RESUME_STARTED")
+            # PAUSED e estados não retomáveis são recusados sem spawn.
+            (root / "PAUSED").write_text("pausado\n")
+            with mock.patch.object(coord_panel.subprocess, "Popen") as popen:
+                paused = coord_panel.resume_mission("MISS-X-001", root)
+                popen.assert_not_called()
+            self.assertFalse(paused["ok"])
+            self.assertIn("PAUSED", paused["error"])
+            (root / "PAUSED").unlink()
+            for mid, state in (("MISS-RUN-001", "RUNNING"),
+                               ("MISS-DISC-001", "DISCARDED")):
+                with mock.patch.object(coord_panel.subprocess, "Popen") as popen:
+                    refused = coord_panel.resume_mission(mid, root)
+                    popen.assert_not_called()
+                self.assertFalse(refused["ok"])
+                self.assertIn(state, refused["error"])
 
 
 class VisualPanelTest(unittest.TestCase):
@@ -183,6 +242,27 @@ class PanelUxTest(unittest.TestCase):
         self.assertNotIn("<script>alert(1)</script>", page)
         self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
         self.assertNotIn("<img src=x onerror=1>", page)
+
+    def test_render_retomar_for_blocked_limit_uses_confirm_and_toast(self):
+        snap = self._snap()
+        snap["missions"] = [
+            {"mission_id": "M-LIM", "state": "MODEL_LIMITED",
+             "agent": "A", "attempt": 3, "model": "m",
+             "block_reason": "limite do modelo"},
+            {"mission_id": "M-BLK", "state": "BLOCKED_LIMIT",
+             "agent": "B", "attempt": 4, "model": "m",
+             "block_reason": "falha zero-token repetida; retomar pelo painel"},
+        ]
+        page = coord_panel.render(snap)
+        self.assertIn("BLOCKED_LIMIT", page)
+        self.assertIn("Limite do modelo (bloqueada)", page)
+        self.assertGreaterEqual(page.count('action="/resume-mission"'), 2)
+        self.assertIn("reconciliar a sessão (somente leitura)", page)
+        self.assertIn("reaproveitar o checkpoint", page)
+        self.assertIn("renovar o teto de tentativas", page)
+        self.assertIn("data-confirm=", page)
+        self.assertIn("askConfirm(", coord_panel.PAGE_JS)
+        self.assertIn("showToast(", coord_panel.PAGE_JS)
 
     def test_pt_br_formatting_helpers(self):
         self.assertEqual(coord_panel._compact_tokens(1_487_395), "1,49 mi")
@@ -294,6 +374,11 @@ class PanelUxTest(unittest.TestCase):
             "/merge", {"ok": False, "error": "checks não estão verdes"}, {})
         self.assertIn("checks não estão verdes", msg)
         self.assertIn("merge", msg)
+        resume_msg = coord_panel.action_message(
+            "/resume-mission", {"ok": True, "mission_id": "M-LIM"}, {})
+        self.assertIn("Retomada da missão M-LIM iniciada", resume_msg)
+        self.assertIn("reconciliação", resume_msg)
+        self.assertIn("checkpoint", resume_msg)
 
 
 class MultiProjectTest(unittest.TestCase):
@@ -1140,6 +1225,32 @@ class HandlerHttpTest(unittest.TestCase):
             return resp.status, parsed
         finally:
             conn.close()
+
+    def test_post_resume_mission_route_uses_dispatcher_action(self):
+        from unittest import mock
+        with mock.patch.object(
+                coord_panel, "resume_mission",
+                return_value={"ok": True, "mission_id": "MISS-LIM",
+                              "state": "RESUME_STARTED",
+                              "previous_state": "MODEL_LIMITED"}) as mocked:
+            status, data = self.post_json(
+                "/resume-mission", {"project": "bt",
+                                    "mission_id": "MISS-LIM"})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertIn("Retomada da missão MISS-LIM iniciada",
+                          data["message"])
+            mocked.assert_called_once()
+            kwargs = mocked.call_args.kwargs
+            self.assertEqual(kwargs["state_dir"], self.state)
+            self.assertEqual(kwargs["repo"], self.root / "repo-bt")
+        with mock.patch.object(coord_panel, "resume_mission") as mocked:
+            status, data = self.post_json(
+                "/resume-mission", {"project": "ha",
+                                    "mission_id": "MISS-LIM"})
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
+            mocked.assert_not_called()
 
     def test_get_routes_and_apis(self):
         for path in ("/", "/projetos", "/projetos/bt", "/projetos/ha",

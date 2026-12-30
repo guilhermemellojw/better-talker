@@ -27,8 +27,13 @@ estado/modelo/motivo de pausa e resultados com veredito.
 - **Aprovar proposta** aguardando: chama o mesmo
   `--approve-proposal` do coordenador; respeita PAUSED e orçamento.
 - **Pausar/retomar fila**: arquivo `PAUSED` (kill switch existente).
-- **Retomar missão `MODEL_LIMITED`** (AUTO-7 mínimo): reenfileira a
-  missão com sufixo `-R1`, `-R2`… sem gerar missão nova manualmente.
+- **Retomar missão `MODEL_LIMITED`/`BLOCKED_LIMIT`** (AUTO-7):
+  dispara `coord_dispatcher.py --resume-limited` em segundo plano
+  (reconciliação somente leitura, checkpoint reaproveitado, exclusão do
+  modelo base limitado, teto renovado explicitamente sob lock e
+  auditoria em `approvals.jsonl`), sem reenfileirar `-R1` cego. A
+  confirmação na interface explica o caminho e o aviso (`showToast`)
+  informa o início; escrita ambígua bloqueia em `UNKNOWN` sem reenvio.
 - Filtros: uso do dia calculado das avaliações, fila só pendente,
   propostas só aguardando aprovação.
 

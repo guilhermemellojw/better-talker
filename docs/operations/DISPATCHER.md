@@ -44,7 +44,7 @@ despachadas em ordem de nome de arquivo. Formato:
 Campos opcionais:
 
 - `model_ref`: modelo exato (ex.: `opencode/hy4-flash-free`). Ausente =
-  gratuito do pool vivo por rotação de menor uso no melhor tier de
+  gratuito do pool vivo por rotação ponderada AUTO-9 no melhor tier de
   contexto (Free First / 1M Preferred). Pago da
   franquia Go (ex.: `opencode-go/deepseek-v4.1-flash`) exige também
   `paid_criterion` (`pool_esgotado` | `avaliacao` | `qualidade`) e
@@ -122,6 +122,9 @@ python3 .opencode/scripts/coord_dispatcher.py \
 python3 .opencode/scripts/coord_dispatcher.py \
   --endpoint http://127.0.0.1:<porta> --auth-env COORD_PILOT_AUTH \
   --dispatch-next
+python3 .opencode/scripts/coord_dispatcher.py \
+  --endpoint http://127.0.0.1:<porta> --auth-env COORD_PILOT_AUTH \
+  --resume-limited MISSION_ID [--max-attempts 3] [--resume-reason "..."]
 ```
 
 Merge, schema, TRUST e release continuam só com autorização explícita
@@ -161,8 +164,11 @@ integrada escalam direto ao pago com critério `avaliacao` e as
 missões citadas. Cooldown expirado libera o modelo.
 
 Rejeição definitiva antes da aceitação do prompt deixa a missão em
-`BLOCKED_LIMIT`, elegível para novo despacho em outro modelo (tentativa
-registrada, sem reenvio cego). Dry-run e despacho usam o mesmo caminho
+`BLOCKED_LIMIT` sem `closure`, elegível para novo despacho em outro
+modelo (tentativa registrada, sem reenvio cego). `BLOCKED_LIMIT` com
+`closure` (falha zero-token repetida na retomada AUTO-7) não é
+reeleito pelo despacho automático: só volta por decisão explícita
+(`--resume-limited`/painel). Dry-run e despacho usam o mesmo caminho
 de seleção, com releitura limitada do catálogo quando o pool vem vazio
 (instância aquecendo após restart).
 
@@ -191,6 +197,48 @@ escrita em andamento ou sem estado observado em perfil com escrita).
 - Teto de tentativas por missão: `--max-attempts` (default 3, máximo
   seguro 5). Atingido o teto, pausa avisando com checkpoint
   preservado; pool esgotado sem pago elegível também pausa sem enviar.
+
+## Retomada de `MODEL_LIMITED`/`BLOCKED_LIMIT` (AUTO-7)
+
+Missão pausada em `MODEL_LIMITED` ou `BLOCKED_LIMIT` pode ser retomada
+por decisão explícita do mantenedor via `--resume-limited MISSION_ID`
+ou pelo botão **Retomar** do painel (`/resume-mission`), sem gerar
+missão nova `-R1` na fila:
+
+1. **Reconciliação somente leitura** (`--status`/GET de sessão,
+   permissões e mensagens): resultado integral observado (estabilizado
+   por leitura até texto/message_id assentarem) fecha `COMPLETED`
+   gravando `result_file` e `result_sha256`, sem nenhum POST; escrita
+   ambígua ou divergência (ferramenta em andamento/desconhecida,
+   permissão pendente, mensagens ilegíveis) escala para `UNKNOWN` para
+   decisão humana, também sem reenvio.
+2. **Checkpoint reaproveitado**: a nova tentativa usa o prompt de
+   continuação com o último `checkpoint` (kernel + checkpoint, sem
+   repetir o já feito) e registra `resumed_from_checkpoint`.
+3. **Teto renovado explicitamente**: sob `_state_lock`, revalida
+   `PAUSED`, orçamento diário do `auto.json`, WIP 1 e trava por paths,
+   exclui o modelo base limitado (`_base_ref`) preservando cooldowns e a
+   rotação ponderada AUTO-9, e grava o claim `DISPATCHING` antes de
+   qualquer POST. O `attempt` é incrementado com
+   `attempt_reset_reason`, `authorized_by` (`painel`/`CLI`),
+   `reconciled_before_resume: true`, `resume_history` e registro em
+   `approvals.jsonl` (o painel também audita o pedido em segundo
+   plano). `model_ref` explícito, `paid_criterion`/`paid_justification`
+   e D-014 continuam valendo.
+4. **Zero-token repetido não esgota o tier em silêncio**: se a
+   retomada esgota o teto renovado com respostas vazias/zero tokens,
+   ou se o pool elegível já acabou em cooldown, a missão fecha
+   `BLOCKED_LIMIT` com `closure` (`action: blocked_limit`) e
+   `block_reason` legível com modelo(s), evidência de 0 tokens,
+   cooldown e instrução “retomar pelo painel”. O closure também impede
+   o despacho automático de reeleger a missão e é preservado pela
+   guarda de estado terminal contra snapshot atrasado de polling; nova
+   retomada explícita limpa o closure.
+
+O painel é single-thread e o despacho pode durar minutos, então
+`/resume-mission` valida o estado resumível e lança o CLI em segundo
+plano, com confirmação (`askConfirm`) e aviso (`showToast`) na
+interface.
 
 ## Falhas de campo de 26/12/2026 — correções
 

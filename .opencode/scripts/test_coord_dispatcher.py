@@ -1131,6 +1131,455 @@ class FieldFailureTest(DispatcherTest):
                 state_path=self.state, timeout_seconds=0)
 
 
+class LimitedResumeAuto7Test(unittest.TestCase):
+    """AUTO-7: retomada explícita de MODEL_LIMITED/BLOCKED_LIMIT."""
+
+    FOUR_FREE_CATALOG = {"data": [
+        {"providerID": "opencode", "modelID": model,
+         "cost": [{"input": 0, "output": 0}],
+         "capabilities": {"toolcall": True}, "enabled": True,
+         "status": "active", "limit": {"context": 1048576},
+         "variants": [{"id": "none"}]}
+        for model in ("a-free", "b-free", "c-free", "d-free")
+    ]}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.worktree = os.path.join(self.tmp.name, "wt")
+        os.makedirs(os.path.join(self.worktree, "docs",
+                                 "operations"))
+        with open(os.path.join(self.worktree, disp.KERNEL_REL), "w") as fh:
+            fh.write("# Kernel\n## 2. Gates duros\n")
+        self.queue = os.path.join(self.tmp.name, "queue")
+        os.makedirs(self.queue)
+        self.state = os.path.join(self.tmp.name, "state.json")
+
+    def enqueue(self, **overrides):
+        mission = {
+            "mission_id": "MISS-BL093-001", "agent": "A",
+            "worktree": self.worktree, "scope": "somente leitura",
+            "instructions": "Resuma o kernel.", "task_type": "docs",
+            "authorization_reference": "auto7-teste",
+            "paths": ["docs/operations/DISPATCHER.md"],
+        }
+        mission.update(overrides)
+        with open(os.path.join(self.queue, "001.json"), "w") as fh:
+            json.dump(mission, fh)
+        return mission
+
+    def dispatch(self, client, **kwargs):
+        kwargs.setdefault("sleep", lambda _s: None)
+        kwargs.setdefault("poll_seconds", 0)
+        kwargs.setdefault("timeout_seconds", 5)
+        kwargs.setdefault("empty_grace_seconds", 0)
+        return disp.dispatch_next(
+            client, queue_dir=self.queue, state_path=self.state,
+            **kwargs)
+
+    def resume(self, client, **kwargs):
+        kwargs.setdefault("sleep", lambda _s: None)
+        kwargs.setdefault("poll_seconds", 0)
+        kwargs.setdefault("timeout_seconds", 5)
+        kwargs.setdefault("empty_grace_seconds", 0)
+        kwargs.setdefault("authorized_by", "painel")
+        return disp.resume_limited_mission(
+            "MISS-BL093-001", state_path=self.state, client=client,
+            **kwargs)
+
+    def audit_lines(self):
+        path = os.path.join(self.tmp.name, "approvals.jsonl")
+        with open(path, encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+
+    def test_bl093_three_empty_attempts_then_resume_uses_checkpoint(self):
+        self.enqueue(mission_id="MISS-BL093-001")
+        client = FakeClient(
+            catalog=self.FOUR_FREE_CATALOG,
+            empty_models={"a-free", "b-free", "c-free"})
+        result = self.dispatch(client, max_attempts=3, allow_paid=False)
+        self.assertEqual(result["state"], "MODEL_LIMITED")
+        self.assertEqual(result["attempts_used"], 3)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["state"], "MODEL_LIMITED")
+        self.assertEqual(record["attempt"], 3)
+        self.assertEqual(len(record["checkpoints"]), 3)
+        self.assertTrue(all(
+            cp["interruption_kind"] == "empty_response"
+            for cp in record["checkpoints"]))
+        for model in ("a-free", "b-free", "c-free"):
+            ref = f"opencode/{model}"
+            self.assertIn(ref, state["model_limits"])
+            self.assertIn("resposta vazia",
+                          state["model_limits"][ref]["evidence"])
+            self.assertGreater(
+                state["model_limits"][ref]["cooldown_until"],
+                state["model_limits"][ref]["limited_at"])
+        self.assertEqual(
+            [(e["attempt"], e["outcome"], e["tokens"]["input"])
+             for e in state["evaluations"]],
+            [(1, "failure", 0), (2, "failure", 0),
+             (3, "failure", 0)])
+        posts_before = len(client.posts())
+        self.assertEqual(posts_before, 6)  # 3 create + 3 prompt
+
+        resumed = self.resume(client, max_attempts=2, allow_paid=False)
+        self.assertEqual(resumed["state"], "COMPLETED")
+        self.assertEqual(resumed["model"]["ref"], "opencode/d-free")
+        self.assertEqual(resumed["attempt"], 4)
+        self.assertEqual(resumed["attempts_used"], 1)
+        self.assertEqual(resumed["previous_state"], "MODEL_LIMITED")
+        self.assertEqual(resumed["authorized_by"], "painel")
+        self.assertTrue(resumed["reconciled_before_resume"])
+        self.assertTrue(resumed["checkpoint_reused"])
+        # Reconciliação somente leitura + nova tentativa, sem reenvio
+        # duplicado do prompt antigo.
+        self.assertEqual(len(client.posts()), posts_before + 2)
+        self.assertEqual(len(client.prompts), 4)
+        continuation = client.prompts[-1]
+        self.assertIn("RETOMADA", continuation)
+        self.assertIn("CHECKPOINT", continuation)
+        self.assertIn("NÃO repita escrita já feita", continuation)
+        self.assertIn("resposta vazia", continuation)
+
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["state"], "COMPLETED")
+        self.assertEqual(record["attempt"], 4)
+        self.assertTrue(record["attempt_reset_reason"])
+        self.assertEqual(record["authorized_by"], "painel")
+        self.assertTrue(record["reconciled_before_resume"])
+        self.assertTrue(record["resumed_from_checkpoint"])
+        self.assertEqual(len(record["resume_history"]), 1)
+        self.assertEqual(record["resume_history"][0]["previous_attempt"], 3)
+        self.assertEqual(record["resume_history"][0]["next_attempt"], 4)
+        self.assertEqual(len(record["checkpoints"]), 3)
+        self.assertEqual(record["previous_attempts"][-1]["attempt"], 3)
+        self.assertEqual(record["previous_attempts"][-1]["state"],
+                         "MODEL_LIMITED")
+        # Cooldowns e rotação preservados; novo modelo não em cooldown.
+        for model in ("a-free", "b-free", "c-free"):
+            self.assertIn(f"opencode/{model}", state["model_limits"])
+        self.assertNotIn("opencode/d-free", state["model_limits"])
+        self.assertEqual(
+            [(e["attempt"], e["outcome"])
+             for e in state["evaluations"]],
+            [(1, "failure"), (2, "failure"),
+             (3, "failure"), (4, "success")])
+        audit = [line for line in self.audit_lines()
+                 if line.get("action") == "resume_limited_mission"]
+        self.assertEqual(len(audit), 1)
+        self.assertEqual(audit[0]["mission_id"], "MISS-BL093-001")
+        self.assertEqual(audit[0]["authorized_by"], "painel")
+        self.assertEqual(audit[0]["attempt"], 4)
+        self.assertTrue(audit[0]["reconciled_before_resume"])
+        self.assertTrue(audit[0]["checkpoint_reused"])
+        self.assertIn("opencode/c-free", audit[0]["excluded_models"])
+        self.assertEqual(audit[0]["max_attempts"], 2)
+
+    def test_resume_reconciliation_completes_result_without_post(self):
+        import hashlib
+        self.enqueue(mission_id="MISS-BL093-001")
+        client = FakeClient(empty_models={"hy4-flash-free"})
+        first = self.dispatch(client, max_attempts=1, allow_paid=False)
+        self.assertEqual(first["state"], "MODEL_LIMITED")
+        posts_before = len(client.posts())
+        # O resultado integral apareceu na sessão antes da retomada.
+        client.empty_models.clear()
+        resumed = self.resume(client)
+        self.assertEqual(resumed["state"], "COMPLETED")
+        self.assertTrue(resumed["read_only_reconciliation"])
+        self.assertEqual(resumed["posts"], 0)
+        self.assertEqual(len(client.posts()), posts_before)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["state"], "COMPLETED")
+        self.assertEqual(record["attempt"], 1)
+        self.assertTrue(record["result_file"].endswith(
+            os.path.join("results", "MISS-BL093-001.md")))
+        expected = "RESULTADO MISS-BL093-001\nok"
+        self.assertEqual(
+            record["result_sha256"],
+            hashlib.sha256(expected.encode("utf-8")).hexdigest())
+        with open(record["result_file"], encoding="utf-8") as fh:
+            self.assertIn("RESULTADO MISS-BL093-001", fh.read())
+        # A avaliação da tentativa interrompida vira success, sem duplicar.
+        self.assertEqual(
+            [(e["attempt"], e["outcome"])
+             for e in state["evaluations"]],
+            [(1, "success")])
+
+    def test_resume_ambiguous_write_escalates_unknown_without_post(self):
+        self.enqueue(mission_id="MISS-BL093-001")
+        client = FakeClient(execution_limit=True)
+        first = self.dispatch(client, max_attempts=1, allow_paid=False)
+        self.assertEqual(first["state"], "MODEL_LIMITED")
+        posts_before = len(client.posts())
+        self.assertEqual(posts_before, 2)
+        client.ambiguous_write = True
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.resume(client)
+        self.assertIn("UNKNOWN", str(ctx.exception))
+        self.assertIn("escrita ambígua", str(ctx.exception))
+        self.assertEqual(len(client.posts()), posts_before)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["state"], "UNKNOWN")
+        self.assertIn("nada reenviado", record["block_reason"])
+        self.assertFalse(
+            record["resume_reconciliation"]["safe_to_resume"])
+        self.assertEqual(record["attempt"], 1)
+        self.assertEqual(
+            [(e["attempt"], e["outcome"])
+             for e in state["evaluations"]],
+            [(1, "failure")])
+
+    def test_resumed_zero_tokens_exhausted_blocks_limit_and_guard(self):
+        self.enqueue(mission_id="MISS-BL093-001")
+        catalog = {"data": [
+            row for row in self.FOUR_FREE_CATALOG["data"]
+            if row["modelID"] != "d-free"]}
+        client = FakeClient(
+            catalog=catalog,
+            empty_models={"a-free", "b-free", "c-free"})
+        first = self.dispatch(client, max_attempts=1, allow_paid=False)
+        self.assertEqual(first["state"], "MODEL_LIMITED")
+        stale = disp.load_state(self.state)
+        resumed = self.resume(client, max_attempts=2, allow_paid=False)
+        self.assertEqual(resumed["state"], "BLOCKED_LIMIT")
+        self.assertTrue(resumed["blocked_limit"])
+        self.assertEqual(resumed["attempts_used"], 2)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["state"], "BLOCKED_LIMIT")
+        self.assertEqual(record["attempt"], 3)
+        closure = record["closure"]
+        self.assertEqual(closure["action"], "blocked_limit")
+        self.assertTrue(closure["zero_token"])
+        self.assertEqual(closure["max_attempts"], 2)
+        reason = record["block_reason"]
+        for needle in ("0 tokens", "cooldown", "retomar pelo painel",
+                       "opencode/b-free", "opencode/c-free",
+                       "resposta vazia"):
+            self.assertIn(needle, reason)
+        self.assertEqual(closure["reason"], reason)
+        self.assertIn("opencode/a-free", state["model_limits"])
+        self.assertIn("opencode/b-free", state["model_limits"])
+        self.assertIn("opencode/c-free", state["model_limits"])
+        # BLOCKED_LIMIT com closure não é reeleito pelo despacho
+        # automático; só volta por decisão explícita.
+        self.assertEqual(
+            disp.eligible_missions(disp.load_queue(self.queue), state), [])
+        self.assertEqual(
+            disp.list_queue(self.queue, self.state)["pending"], [])
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(FakeClient(catalog=catalog), allow_paid=False)
+        # Guarda #194: snapshot atrasado do polling não desfaz o closure.
+        disp._save_dispatch_state(
+            self.state, stale, "MISS-BL093-001")
+        fresh = disp.load_state(self.state)["missions"]["MISS-BL093-001"]
+        self.assertEqual(fresh["state"], "BLOCKED_LIMIT")
+        self.assertEqual(fresh["closure"]["reason"], reason)
+
+    def test_resume_when_tier_exhausted_escalates_blocked_limit(self):
+        # BL-093: após 3 tentativas vazias o tier inteiro fica em
+        # cooldown; retomar sem modelo disponível não some em silêncio.
+        self.enqueue(mission_id="MISS-BL093-001")
+        catalog = {"data": [
+            row for row in self.FOUR_FREE_CATALOG["data"]
+            if row["modelID"] != "d-free"]}
+        client = FakeClient(
+            catalog=catalog,
+            empty_models={"a-free", "b-free", "c-free"})
+        first = self.dispatch(client, max_attempts=3, allow_paid=False)
+        self.assertEqual(first["state"], "MODEL_LIMITED")
+        posts_before = len(client.posts())
+        resumed = self.resume(client, max_attempts=2, allow_paid=False)
+        self.assertEqual(resumed["state"], "BLOCKED_LIMIT")
+        self.assertEqual(resumed["attempts_used"], 0)
+        self.assertEqual(len(client.posts()), posts_before)
+        record = disp.load_state(
+            self.state)["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["state"], "BLOCKED_LIMIT")
+        self.assertEqual(record["closure"]["action"], "blocked_limit")
+        self.assertEqual(record["attempt"], 3)
+        for needle in ("0 tokens", "cooldown", "retomar pelo painel",
+                       "opencode/a-free", "opencode/b-free",
+                       "opencode/c-free", "seleção sem modelo disponível"):
+            self.assertIn(needle, record["block_reason"])
+
+    def test_resume_blocked_limit_with_closure_can_be_retaken(self):
+        # BLOCKED_LIMIT com closure continua retomável pelo caminho
+        # explícito (painel/CLI), que limpa o closure ao reivindicar.
+        self.enqueue(mission_id="MISS-BL093-001")
+        client = FakeClient(catalog=self.FOUR_FREE_CATALOG,
+                            empty_models={"a-free"})
+        first = self.dispatch(client, max_attempts=1, allow_paid=False)
+        self.assertEqual(first["state"], "MODEL_LIMITED")
+        # Simula fechamento anterior em BLOCKED_LIMIT com closure e
+        # cooldown expirado; a retomada deve escolher outro modelo.
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        record["state"] = "BLOCKED_LIMIT"
+        record["closure"] = {"action": "blocked_limit",
+                             "closed_at": "2026-12-30T00:00:00+00:00",
+                             "previous_state": "MODEL_LIMITED",
+                             "reason": "bloqueio anterior"}
+        record["block_reason"] = "bloqueio anterior"
+        state["model_limits"] = {}
+        disp._write_state(self.state, state)
+        resumed = self.resume(client, max_attempts=1, allow_paid=False)
+        # A sessão antiga (a-free) não tem resultado; o novo modelo
+        # b-free conclui e o closure antigo não persiste.
+        self.assertEqual(resumed["state"], "COMPLETED")
+        fresh = disp.load_state(self.state)["missions"]["MISS-BL093-001"]
+        self.assertEqual(fresh["state"], "COMPLETED")
+        self.assertNotIn("closure", fresh)
+        self.assertEqual(fresh["attempt"], 2)
+        self.assertEqual(fresh["model"]["ref"], "opencode/b-free")
+
+    def test_resume_preserves_model_ref_and_d014_fields_in_record(self):
+        self.enqueue(
+            mission_id="MISS-BL093-001",
+            model_ref="opencode/hy4-flash-free",
+            paid_criterion="qualidade",
+            paid_justification="revisão profunda de teste")
+        first_client = FakeClient(limit_models={"hy4-flash-free"})
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(first_client, max_attempts=1,
+                          allow_paid=False)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["state"], "BLOCKED_LIMIT")
+        self.assertEqual(record["model_ref"], "opencode/hy4-flash-free")
+        self.assertEqual(record["paid_criterion"], "qualidade")
+        self.assertEqual(record["paid_justification"],
+                         "revisão profunda de teste")
+        # Retomada reconstrói a missão do registro e mantém os campos
+        # explícitos/D-014, excluindo o base limitado e usando outro livre.
+        resumed = self.resume(FakeClient(), max_attempts=1,
+                              allow_paid=False)
+        self.assertEqual(resumed["state"], "COMPLETED")
+        self.assertEqual(resumed["model"]["ref"], "opencode/outro-free")
+        fresh = disp.load_state(self.state)["missions"]["MISS-BL093-001"]
+        self.assertEqual(fresh["model_ref"], "opencode/hy4-flash-free")
+        self.assertEqual(fresh["paid_criterion"], "qualidade")
+        self.assertEqual(fresh["paid_justification"],
+                         "revisão profunda de teste")
+
+    def test_resume_revalidates_paused_budget_wip_and_paths(self):
+        self.enqueue(mission_id="MISS-BL093-001",
+                     paths=["docs/operations/DISPATCHER.md"])
+        client = FakeClient(catalog=self.FOUR_FREE_CATALOG,
+                            empty_models={"a-free"})
+        first = self.dispatch(client, max_attempts=1, allow_paid=False)
+        self.assertEqual(first["state"], "MODEL_LIMITED")
+        posts_before = len(client.posts())
+
+        paused = os.path.join(self.tmp.name, "PAUSED")
+        with open(paused, "w") as fh:
+            fh.write("pausado\n")
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.resume(client)
+        self.assertIn("PAUSED", str(ctx.exception))
+        os.unlink(paused)
+
+        auto_config = os.path.join(self.tmp.name, "auto.json")
+        with open(auto_config, "w") as fh:
+            json.dump({"enabled": True, "max_missions_per_day": 0}, fh)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.resume(client)
+        self.assertIn("orçamento", str(ctx.exception))
+        os.unlink(auto_config)
+
+        state = disp.load_state(self.state)
+        state["missions"]["MISS-OUTRA"] = {
+            "mission_id": "MISS-OUTRA", "agent": "A",
+            "state": "RUNNING", "attempt": 1,
+            "paths": ["docs/operations/OUTRO.md"],
+        }
+        disp._write_state(self.state, state)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.resume(client)
+        self.assertIn("WIP 1", str(ctx.exception))
+        state = disp.load_state(self.state)
+        del state["missions"]["MISS-OUTRA"]
+        state["missions"]["MISS-ESCRITA"] = {
+            "mission_id": "MISS-ESCRITA", "agent": "B",
+            "state": "RUNNING", "attempt": 1,
+            "permission_profile": "declared",
+            "permissions": [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "edit", "resource": "*", "effect": "allow"}],
+            "paths": ["docs/operations/DISPATCHER.md"],
+        }
+        disp._write_state(self.state, state)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.resume(client)
+        self.assertIn("trava por paths", str(ctx.exception))
+        self.assertEqual(len(client.posts()), posts_before)
+        self.assertEqual(
+            disp.load_state(self.state)["missions"]["MISS-BL093-001"]["state"],
+            "MODEL_LIMITED")
+
+    def test_cli_resume_limited_dispatches_and_audits_cli(self):
+        import contextlib
+        import io
+        from unittest import mock
+        self.enqueue(mission_id="MISS-BL093-001")
+        client = FakeClient(empty_models={"hy4-flash-free"})
+        first = self.dispatch(client, max_attempts=1, allow_paid=False)
+        self.assertEqual(first["state"], "MODEL_LIMITED")
+        out = io.StringIO()
+        with mock.patch.object(disp, "_client", return_value=client) as mocked:
+            with contextlib.redirect_stdout(out):
+                code = disp.main([
+                    "--state", self.state, "--queue-dir", self.queue,
+                    "--endpoint", "http://127.0.0.1:42623",
+                    "--resume-limited", "MISS-BL093-001",
+                    "--max-attempts", "2"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertTrue(mocked.call_args.kwargs["write"])
+        payload = json.loads(out.getvalue())
+        self.assertEqual(payload["mode"], "resume_limited")
+        self.assertEqual(payload["state"], "COMPLETED")
+        self.assertEqual(payload["attempt"], 2)
+        self.assertEqual(payload["authorized_by"], "CLI")
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-BL093-001"]
+        self.assertEqual(record["authorized_by"], "CLI")
+        self.assertTrue(record["attempt_reset_reason"])
+        self.assertEqual(
+            record["resume_history"][0]["authorized_by"], "CLI")
+        audit = [line for line in self.audit_lines()
+                 if line.get("action") == "resume_limited_mission"]
+        self.assertEqual(audit[0]["authorized_by"], "CLI")
+
+    def test_resume_rejects_terminal_active_and_unknown_id(self):
+        self.enqueue(mission_id="MISS-BL093-001")
+        client = FakeClient()
+        state = disp.load_state(self.state)
+        state["missions"]["MISS-BL093-001"] = {
+            "mission_id": "MISS-BL093-001", "agent": "A",
+            "state": "COMPLETED", "attempt": 1,
+        }
+        disp._write_state(self.state, state)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.resume(client)
+        self.assertIn("COMPLETED", str(ctx.exception))
+        state["missions"]["MISS-BL093-001"]["state"] = "RUNNING"
+        disp._write_state(self.state, state)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.resume(client)
+        self.assertIn("RUNNING", str(ctx.exception))
+        with self.assertRaises(disp.DispatchError):
+            disp.resume_limited_mission(
+                "MISS-NAO-EXISTE", state_path=self.state,
+                client=client, sleep=lambda _s: None, poll_seconds=0)
+        self.assertEqual(client.posts(), [])
+
+
 class DiscardMissionTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

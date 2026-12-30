@@ -1498,7 +1498,9 @@ def eligible_missions(queue: list[dict[str, Any]],
     for raw in queue:
         mission = validate_mission(raw)
         existing = state["missions"].get(mission["mission_id"])
-        if existing is not None and existing.get("state") != "BLOCKED_LIMIT":
+        if existing is not None and not (
+                existing.get("state") == "BLOCKED_LIMIT"
+                and not isinstance(existing.get("closure"), dict)):
             continue
         result.append(mission)
     return result
@@ -1512,11 +1514,14 @@ def _pick_mission(queue: list[dict[str, Any]], state: dict[str, Any],
     for raw in queue:
         mission = validate_mission(raw)
         existing = state["missions"].get(mission["mission_id"])
-        if existing is not None and \
-                existing.get("state") != "BLOCKED_LIMIT":
+        if existing is not None and not (
+                existing.get("state") == "BLOCKED_LIMIT"
+                and not isinstance(existing.get("closure"), dict)):
             continue  # já despachada/terminal: nunca reenviar
-        # BLOCKED_LIMIT = rejeição definitiva antes da aceitação do
-        # prompt; elegível para novo despacho em outro modelo (P1.4).
+        # BLOCKED_LIMIT sem closure = rejeição definitiva antes da
+        # aceitação do prompt; elegível para novo despacho em outro
+        # modelo (P1.4). BLOCKED_LIMIT com closure (AUTO-7) só volta
+        # pelo caminho explícito --resume-limited / painel.
         validated.append(mission)
     if mission_id:
         for mission in validated:
@@ -1670,8 +1675,9 @@ def _prepare(client: Any, *, queue_dir: str, state_path: str,
     with _state_lock(state_path):
         fresh = load_state(state_path)
         existing = fresh["missions"].get(mission["mission_id"])
-        if existing is not None and \
-                existing.get("state") != "BLOCKED_LIMIT":
+        if existing is not None and not (
+                existing.get("state") == "BLOCKED_LIMIT"
+                and not isinstance(existing.get("closure"), dict)):
             raise DispatchError(
                 f"missão {mission['mission_id']!r} já foi reivindicada/"
                 f"registrada em {existing.get('state')}; nada enviado")
@@ -1755,11 +1761,12 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
               build_prompt(mission, kernel_text))
     policy = permission_policy(mission)
     record: dict[str, Any] = {
-        **{k: mission[k] for k in (
+        **{k: mission.get(k) for k in (
             "mission_id", "agent", "worktree", "scope", "instructions",
-            "task_type", "authorization_reference", "permission_profile",
-            "question_policy", "paths", "coordinator", "risk",
-            "qa_required", "risk_reason", "queue_file")},
+            "task_type", "authorization_reference", "model_ref",
+            "paid_criterion", "paid_justification", "permission_profile",
+            "permissions", "question_policy", "paths", "coordinator",
+            "risk", "qa_required", "risk_reason", "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
         "instance_id": pilot.instance_identity(info),
@@ -1783,6 +1790,18 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         "catalog_reads": prepared["catalog_reads"],
         "dispatched_at": _now(),
     }
+    # AUTO-7: metadados de retomada explícita sobrevivem à nova
+    # tentativa (incremento de attempt com teto renovado e auditoria).
+    for key in ("attempt_reset_reason", "authorized_by",
+                "reconciled_before_resume", "attempt_reset_at",
+                "attempt_reset_max_attempts", "resume_history",
+                "resume_reconciliation"):
+        if previous.get(key) is not None:
+            record[key] = previous[key]
+    if continuation_checkpoint is not None:
+        record["checkpoint_reused_from"] = {
+            k: continuation_checkpoint.get(k)
+            for k in ("attempt", "model_ref", "session_id")}
     state["missions"][mission["mission_id"]] = record
     _save_dispatch_state(state_path, state, mission["mission_id"])
 
@@ -2197,7 +2216,9 @@ def list_queue(queue_dir: str, state_path: str) -> dict[str, Any]:
                             "reason": str(exc)})
             continue
         existing = state["missions"].get(mission["mission_id"])
-        if existing is None or existing.get("state") == "BLOCKED_LIMIT":
+        if existing is None or (
+                existing.get("state") == "BLOCKED_LIMIT"
+                and not isinstance(existing.get("closure"), dict)):
             pending.append({k: mission[k] for k in (
                 "mission_id", "agent", "worktree", "task_type",
                 "risk", "qa_required")})
@@ -2405,6 +2426,819 @@ def close_unknown(client: Any, *, state_path: str, mission_id: str,
             "result": result, "state_path": state_path}
 
 
+# --------------------------------------------------- AUTO-7: retomada
+
+def _paused_for_resume(state_path: str) -> bool:
+    """PAUSED em qualquer camada (estado e dispatcher/) bloqueia retomada."""
+    state_dir = os.path.dirname(os.path.abspath(state_path))
+    candidates = [os.path.join(state_dir, "PAUSED")]
+    if os.path.basename(state_dir) == "dispatcher":
+        candidates.append(os.path.join(os.path.dirname(state_dir), "PAUSED"))
+    return any(os.path.exists(path) for path in candidates)
+
+
+def _approvals_path(state_path: str) -> str:
+    state_dir = os.path.dirname(os.path.abspath(state_path))
+    if os.path.basename(state_dir) == "dispatcher":
+        state_dir = os.path.dirname(state_dir)
+    return os.path.join(state_dir, "approvals.jsonl")
+
+
+def _append_approval(state_path: str, record: dict[str, Any]) -> None:
+    """Auditoria explícita da retomada em approvals.jsonl (falha fecha)."""
+    path = _approvals_path(state_path)
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False,
+                                    sort_keys=True) + "\n")
+    except OSError as exc:
+        raise DispatchError(
+            f"falha ao auditar retomada em {path}: {exc}; nada enviado") from exc
+
+
+def _resume_budget_allow_paid(
+        state_path: str, state: dict[str, Any], *,
+        config_file: Optional[str] = None,
+        allow_paid: Optional[bool] = None) -> bool:
+    """Revalida orçamento diário do auto.json quando ele existe.
+
+    Sem auto.json (chamada manual/CLI em instalação sem Fase 2), não há
+    teto configurado; o override explícito de allow_paid continua valendo.
+    """
+    import coord_dispatcher_auto as auto_mod
+    config_path = auto_mod.config_path(state_path, config_file)
+    if os.path.exists(config_path):
+        config = auto_mod.load_config(state_path, config_file)
+        usage = auto_mod.daily_usage(state)
+        blocked = auto_mod.budget_block(config, usage)
+        if blocked:
+            raise DispatchError(
+                f"orçamento diário bloqueou a retomada: {blocked}; "
+                "nada enviado")
+        cap = float(config.get("max_paid_cost_per_day") or 0)
+        allowed = cap > 0 and \
+            float(usage.get("paid_cost") or 0) < cap
+        if allow_paid is not None:
+            allowed = allowed and bool(allow_paid)
+        return allowed
+    if allow_paid is not None:
+        return bool(allow_paid)
+    return True
+
+
+def _mission_for_resume(record: dict[str, Any],
+                        queue_dir: Optional[str] = None) -> dict[str, Any]:
+    """Reconstrói e valida a missão a partir do registro do estado.
+
+    Registros novos guardam model_ref/paid_*/permissions; para registros
+    legados, a fila original (quando disponível) completa os campos que
+    faltarem sem nunca sobrescrever o que o estado já tem.
+    """
+    keys = ("mission_id", "agent", "worktree", "scope", "instructions",
+            "task_type", "authorization_reference", "model_ref",
+            "paid_criterion", "paid_justification", "permission_profile",
+            "permissions", "question_policy", "paths", "coordinator",
+            "queue_file", "risk", "qa_required", "risk_reason")
+    mission = {key: record.get(key) for key in keys if key in record}
+    if mission.get("queue_file"):
+        mission["_queue_file"] = mission["queue_file"]
+    try:
+        return validate_mission(dict(mission))
+    except DispatchError as first_error:
+        if not queue_dir:
+            raise
+        try:
+            raw_queue = load_queue(queue_dir)
+        except (DispatchError, OSError):
+            raise first_error from None
+        source = next(
+            (item for item in raw_queue
+             if item.get("mission_id") == record.get("mission_id")), None)
+        if source is None:
+            raise first_error
+        merged = dict(source)
+        for key in keys:
+            if key in record and record.get(key) is not None:
+                merged[key] = record.get(key)
+        if record.get("queue_file"):
+            merged["_queue_file"] = record.get("queue_file")
+        return validate_mission(merged)
+
+
+def _limited_exclude_refs(record: dict[str, Any]) -> set[str]:
+    """Modelo base limitado a excluir na retomada (AUTO-9/cooldown)."""
+    refs: set[str] = set()
+    for source in ((record.get("model") or {}).get("ref"),
+                   (record.get("model_limit") or {}).get("ref")):
+        if isinstance(source, str) and source.strip():
+            refs.add(source)
+    checkpoints = [cp for cp in (record.get("checkpoints") or [])
+                   if isinstance(cp, dict)]
+    if checkpoints and isinstance(checkpoints[-1].get("model_ref"), str):
+        refs.add(checkpoints[-1]["model_ref"])
+    checkpoint = record.get("checkpoint")
+    if isinstance(checkpoint, dict) and \
+            isinstance(checkpoint.get("model_ref"), str):
+        refs.add(checkpoint["model_ref"])
+    return refs
+
+
+def _checkpoint_zero_tokens(checkpoint: Any) -> bool:
+    if not isinstance(checkpoint, dict):
+        return False
+    evidence = checkpoint.get("evidence_final")
+    if isinstance(evidence, dict):
+        tokens = evidence.get("tokens")
+        if isinstance(tokens, (dict, int, float)) and \
+                not isinstance(tokens, bool):
+            return _tokens_total({"tokens": tokens}) <= 0
+    text = str(checkpoint.get("limit_evidence") or "").lower()
+    return any(token in text for token in (
+        "vazia", "vazio", "empty", "zero token", "0 token", "sem token"))
+
+
+def _zero_token_checkpoints(checkpoints: Any) -> list[dict[str, Any]]:
+    return [cp for cp in (checkpoints or [])
+            if isinstance(cp, dict) and _checkpoint_zero_tokens(cp)]
+
+
+def _cooldown_for_ref(state: dict[str, Any], ref: str) -> Optional[str]:
+    base = _base_ref(ref)
+    for key, info in (state.get("model_limits") or {}).items():
+        if not isinstance(key, str) or _base_ref(key) != base:
+            continue
+        until = (info or {}).get("cooldown_until") \
+            if isinstance(info, dict) else None
+        if isinstance(until, str) and until:
+            return until
+    return None
+
+
+def _blocked_limit_reason_and_closure(
+        state: dict[str, Any], record: dict[str, Any],
+        checkpoints: list[dict[str, Any]], *, max_attempts: int,
+        selection_error: Optional[str] = None
+        ) -> tuple[str, dict[str, Any]]:
+    models: list[str] = []
+    evidences: list[str] = []
+    cooldowns: list[str] = []
+    for checkpoint in checkpoints:
+        ref = checkpoint.get("model_ref")
+        if isinstance(ref, str) and ref and ref not in models:
+            models.append(ref)
+        evidence = checkpoint.get("limit_evidence")
+        if isinstance(evidence, str) and evidence and \
+                evidence not in evidences:
+            evidences.append(evidence)
+    if not models:
+        for source in ((record.get("model_limit") or {}).get("ref"),
+                       (record.get("model") or {}).get("ref")):
+            if isinstance(source, str) and source and source not in models:
+                models.append(source)
+    for ref in models:
+        until = _cooldown_for_ref(state, ref)
+        if until:
+            cooldowns.append(f"{ref} até {until}")
+    if not evidences:
+        for source in ((record.get("model_limit") or {}).get("evidence"),
+                       (record.get("block_reason") or "")):
+            if isinstance(source, str) and source:
+                evidences.append(source)
+                break
+    prefix = (f"seleção sem modelo disponível ({selection_error}); "
+              if selection_error else "")
+    reason = (
+        f"{prefix}teto de {max_attempts} tentativa(s) renovado na retomada "
+        "esgotado com falha zero-token repetida (0 tokens) no(s) modelo(s) "
+        f"{', '.join(models) or 'desconhecido(s)'}; evidência: "
+        f"{'; '.join(evidences) or 'resposta vazia/zero tokens'}; "
+        f"cooldown: {'; '.join(cooldowns) or 'registrado em model_limits'}; "
+        "missão encerrada em BLOCKED_LIMIT para não esgotar o tier em "
+        "silêncio — retomar pelo painel após o cooldown")
+    closure = {
+        "action": "blocked_limit",
+        "closed_at": _now(),
+        "previous_state": "MODEL_LIMITED",
+        "reason": reason,
+        "zero_token": True,
+        "max_attempts": max_attempts,
+        "models": models,
+        "zero_token_evidence": evidences,
+        "cooldown_until": cooldowns,
+    }
+    return reason, closure
+
+
+def _mark_blocked_limit_zero_tokens(
+        state_path: str, state: dict[str, Any], mission_id: str,
+        checkpoints: list[dict[str, Any]], *, max_attempts: int,
+        selection_error: Optional[str] = None,
+        save_state: bool = True) -> dict[str, Any]:
+    """Encerra em BLOCKED_LIMIT (com closure) após zero-token repetido."""
+    record = state["missions"][mission_id]
+    reason, closure = _blocked_limit_reason_and_closure(
+        state, record, checkpoints, max_attempts=max_attempts,
+        selection_error=selection_error)
+    record["state"] = "BLOCKED_LIMIT"
+    record["block_reason"] = reason
+    record["closure"] = closure
+    record["blocked_limit"] = {
+        "reason": reason, "models": closure["models"],
+        "zero_token_evidence": closure["zero_token_evidence"],
+        "cooldown_until": closure["cooldown_until"],
+        "max_attempts": max_attempts, "at": closure["closed_at"],
+    }
+    if save_state:
+        _save_dispatch_state(state_path, state, mission_id)
+    return closure
+
+
+def _reconcile_for_resume(client: Any, *, state_path: str,
+                          mission: dict[str, Any], record: dict[str, Any],
+                          sleep: Callable[[float], None],
+                          poll_seconds: float) -> dict[str, Any]:
+    """Reconciliação somente leitura da missão limitada (status + escrita)."""
+    mission_id = mission["mission_id"]
+    session_id = record.get("session_id")
+    if not session_id:
+        # BLOCKED_LIMIT de rejeição antes do prompt nunca executou nada;
+        # qualquer outro caso sem sessão é ambíguo e escala.
+        if record.get("state") == "BLOCKED_LIMIT" and \
+                not record.get("checkpoint"):
+            return {
+                "safe_to_resume": True,
+                "result": None,
+                "partial_text": None,
+                "reasons": [],
+                "tool_states": [],
+                "confirmed": {
+                    "prompt_accepted": False,
+                    "result_observed": False,
+                    "pending_permissions": None,
+                    "changed_files": None,
+                    "worktree_status_known":
+                        _worktree_status(mission["worktree"]) is not None,
+                },
+                "reconciled_at": _now(),
+                "no_session": True,
+            }
+        return {
+            "safe_to_resume": False,
+            "result": None,
+            "partial_text": None,
+            "reasons": [
+                "missão sem sessão registrada; estado da tentativa desconhecido"],
+            "tool_states": [],
+            "confirmed": {},
+            "reconciled_at": _now(),
+        }
+    snapshot = status(client, state_path=state_path, mission_id=mission_id)
+    evidence = snapshot.get("evidence") or {}
+    result = snapshot.get("result")
+    if result is not None:
+        result = _stable_assistant_result(
+            client, session_id, mission_id, initial=result,
+            sleep=sleep, poll_seconds=poll_seconds)
+    reconciliation = _reconcile_interrupted(
+        client, mission, record, evidence)
+    if result is not None:
+        reconciliation["result"] = result
+    elif reconciliation.get("result") is not None:
+        reconciliation["result"] = _stable_assistant_result(
+            client, session_id, mission_id,
+            initial=reconciliation["result"], sleep=sleep,
+            poll_seconds=poll_seconds)
+    reconciliation["evidence"] = evidence
+    return reconciliation
+
+
+def _complete_reconciled_resume(
+        state_path: str, mission_id: str, result: dict[str, Any],
+        evidence: dict[str, Any], *, authorized_by: str,
+        previous_state: str, results_dir: Optional[str] = None
+        ) -> dict[str, Any]:
+    """Fecha COMPLETED resultado integral visto na reconciliação (0 POST)."""
+    closed_at = _now()
+    reason = ("resultado integral observado na reconciliação somente "
+              "leitura da retomada; missão concluída sem reenvio")
+    with _state_lock(state_path):
+        fresh = load_state(state_path)
+        record = fresh["missions"].get(mission_id)
+        if record is None:
+            raise DispatchError(
+                f"missão {mission_id!r} sem registro no estado")
+        if _record_closed(record) and record.get("state") in (
+                "COMPLETED", "CLOSED_UNKNOWN", "DISCARDED"):
+            return record
+        current = record.get("state")
+        if current not in ("MODEL_LIMITED", "BLOCKED_LIMIT"):
+            raise DispatchError(
+                f"missão {mission_id!r} está em {current}; não pode ser "
+                "concluída pela reconciliação da retomada")
+        record.pop("closure", None)
+        record["state"] = "COMPLETED"
+        record["result"] = result
+        record["evidence_final"] = evidence
+        record["reconciled_at"] = closed_at
+        record["block_reason"] = reason
+        record["resume_reconciliation"] = {
+            "authorized_by": authorized_by,
+            "previous_state": previous_state,
+            "result_observed": True,
+            "posts": 0,
+            "reconciled_at": closed_at,
+        }
+        _record_result_file(state_path, record, result, results_dir)
+        _record_evaluation(fresh, record, outcome="success",
+                           evidence=evidence, reason=reason)
+        for evaluation in fresh.get("evaluations", []):
+            if evaluation.get("mission_id") == mission_id and \
+                    evaluation.get("attempt", 1) == \
+                    record.get("attempt", 1):
+                evaluation["outcome"] = "success"
+                evaluation["closed_at"] = closed_at
+                evaluation["closure_reason"] = reason
+                evaluation["reconciled_from_state"] = previous_state
+                evaluation["result_observed"] = True
+                if evidence:
+                    if evidence.get("cost") is not None:
+                        evaluation["cost"] = evidence.get("cost")
+                    if evidence.get("tokens") is not None:
+                        evaluation["tokens"] = evidence.get("tokens")
+        _write_state_raw(state_path, fresh)
+        return record
+
+
+def _escalate_resume_unknown(
+        state_path: str, mission_id: str, reconciliation: dict[str, Any], *,
+        authorized_by: str, previous_state: str) -> str:
+    """Escala ambiguidade da retomada para UNKNOWN, sem nenhum POST."""
+    reasons = reconciliation.get("reasons") or ["escrita ambígua"]
+    reason = (
+        "reconciliação somente leitura da retomada encontrou ambiguidade "
+        "(escrita ambígua/divergência); missão vira UNKNOWN para decisão "
+        "humana, nada reenviado: " + "; ".join(reasons))
+    closed_at = _now()
+    with _state_lock(state_path):
+        fresh = load_state(state_path)
+        record = fresh["missions"].get(mission_id)
+        if record is None:
+            raise DispatchError(
+                f"missão {mission_id!r} sem registro no estado")
+        if _record_closed(record) and record.get("state") in (
+                "COMPLETED", "CLOSED_UNKNOWN", "DISCARDED"):
+            raise DispatchError(
+                f"missão {mission_id!r} já está {record.get('state')}; "
+                "nada reenviado")
+        current = record.get("state")
+        if current not in ("MODEL_LIMITED", "BLOCKED_LIMIT"):
+            raise DispatchError(
+                f"missão {mission_id!r} está em {current}; nada reenviado")
+        record["state"] = "UNKNOWN"
+        record["block_reason"] = reason
+        record["resume_reconciliation"] = {
+            "authorized_by": authorized_by,
+            "previous_state": previous_state,
+            "safe_to_resume": False,
+            "reasons": reasons,
+            "tool_states": reconciliation.get("tool_states") or [],
+            "reconciled_at":
+                reconciliation.get("reconciled_at") or closed_at,
+            "posts": 0,
+        }
+        for evaluation in fresh.get("evaluations", []):
+            if evaluation.get("mission_id") == mission_id and \
+                    evaluation.get("attempt", 1) == \
+                    record.get("attempt", 1):
+                evaluation["resume_reconciliation_failed_at"] = closed_at
+                evaluation["resume_reconciliation_reasons"] = reasons
+        _write_state_raw(state_path, fresh)
+    try:
+        _append_approval(state_path, {
+            "action": "resume_limited_mission",
+            "authorized_by": authorized_by,
+            "mission_id": mission_id,
+            "previous_state": previous_state,
+            "result": "blocked_ambiguous_write",
+            "state": "UNKNOWN",
+            "reason": reason,
+            "posts": 0,
+            "at": closed_at,
+        })
+    except DispatchError:
+        pass
+    return reason
+
+
+def _resume_outcome_metadata(outcome: dict[str, Any], *, previous_state: str,
+                             authorized_by: str, attempt_reset_reason: str,
+                             checkpoint_reused: bool,
+                             attempt_reset_at: str) -> dict[str, Any]:
+    outcome["mode"] = "resume_limited"
+    outcome["previous_state"] = previous_state
+    outcome["authorized_by"] = authorized_by
+    outcome["attempt_reset_reason"] = attempt_reset_reason
+    outcome["reconciled_before_resume"] = True
+    outcome["checkpoint_reused"] = checkpoint_reused
+    outcome["attempt_reset_at"] = attempt_reset_at
+    return outcome
+
+
+def resume_limited_mission(
+        mission_id: str, *, state_path: str, client: Any,
+        queue_dir: Optional[str] = None,
+        authorized_by: str = "CLI",
+        reason: Optional[str] = None,
+        max_attempts: int = DEFAULT_MAX_ATTEMPTS,
+        sleep: Callable[[float], None] = time.sleep,
+        poll_seconds: float = 5.0,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+        empty_grace_seconds: float = DEFAULT_EMPTY_GRACE_SECONDS,
+        cooldown_seconds: float = DEFAULT_COOLDOWN_SECONDS,
+        clock: Callable[[], float] = time.monotonic,
+        allow_paid: Optional[bool] = None,
+        config_file: Optional[str] = None,
+        results_dir: Optional[str] = None) -> dict[str, Any]:
+    """Retoma missão MODEL_LIMITED/BLOCKED_LIMIT por decisão explícita.
+
+    AUTO-7: reconcilia por leitura (resultado integral fecha COMPLETED
+    com result_file/result_sha256; escrita ambígua vira UNKNOWN sem
+    reenvio), reutiliza o checkpoint e renova o teto de tentativas com
+    auditoria em approvals.jsonl. PAUSED, orçamento, WIP e trava por
+    paths são revalidados sob ``_state_lock`` no claim DISPATCHING antes
+    de qualquer POST. Falha zero-token repetida que esgota o teto
+    renovado encerra BLOCKED_LIMIT com closure legível e só volta por
+    nova decisão explícita (painel/CLI), sem esgotar o tier em silêncio.
+    """
+    if authorized_by not in ("painel", "CLI"):
+        raise DispatchError(
+            "authorized_by deve ser 'painel' ou 'CLI'; nada enviado")
+    if isinstance(max_attempts, bool) or not isinstance(max_attempts, int):
+        raise DispatchError(
+            f"max_attempts inválido: {max_attempts!r}; nada enviado")
+    if not 1 <= max_attempts <= MAX_ATTEMPTS_CAP:
+        raise DispatchError(
+            f"max_attempts fora do teto seguro 1..{MAX_ATTEMPTS_CAP}: "
+            f"{max_attempts}")
+    if timeout_seconds <= 0:
+        raise DispatchError(
+            f"timeout_seconds deve ser positivo: {timeout_seconds}")
+    if empty_grace_seconds < 0:
+        raise DispatchError(
+            f"empty_grace_seconds não pode ser negativo: "
+            f"{empty_grace_seconds}")
+    if not isinstance(mission_id, str) or not mission_id.strip():
+        raise DispatchError("mission_id inválido; nada enviado")
+    mission_id = mission_id.strip()
+    if _paused_for_resume(state_path):
+        raise DispatchError(
+            "fila pausada (PAUSED); retome a fila antes de retomar a "
+            "missão; nada enviado")
+    state = load_state(state_path)
+    record = state["missions"].get(mission_id)
+    if record is None:
+        raise DispatchError(
+            f"missão {mission_id!r} sem registro no estado; nada enviado")
+    previous_state = record.get("state")
+    if _record_closed(record) and previous_state in (
+            "COMPLETED", "CLOSED_UNKNOWN", "DISCARDED"):
+        raise DispatchError(
+            f"missão {mission_id!r} já está {previous_state}; não pode "
+            "ser retomada")
+    if previous_state not in ("MODEL_LIMITED", "BLOCKED_LIMIT"):
+        raise DispatchError(
+            f"missão {mission_id!r} está em {previous_state}; "
+            "--resume-limited só retoma MODEL_LIMITED/BLOCKED_LIMIT")
+    allow_paid = _resume_budget_allow_paid(
+        state_path, state, config_file=config_file, allow_paid=allow_paid)
+    mission = _mission_for_resume(record, queue_dir)
+    reconciliation = _reconcile_for_resume(
+        client, state_path=state_path, mission=mission, record=record,
+        sleep=sleep, poll_seconds=poll_seconds)
+    if reconciliation.get("result") is not None:
+        result = reconciliation["result"]
+        finished = _complete_reconciled_resume(
+            state_path, mission_id, result,
+            reconciliation.get("evidence") or {}, authorized_by=authorized_by,
+            previous_state=previous_state, results_dir=results_dir)
+        if finished.get("state") != "COMPLETED":
+            raise DispatchError(
+                f"missão {mission_id!r} já está "
+                f"{finished.get('state')}; nada reenviado")
+        try:
+            _append_approval(state_path, {
+                "action": "resume_limited_mission",
+                "authorized_by": authorized_by,
+                "mission_id": mission_id,
+                "previous_state": previous_state,
+                "result": "completed_by_reconciliation",
+                "state": "COMPLETED",
+                "posts": 0,
+                "at": _now(),
+            })
+        except DispatchError:
+            pass
+        return {
+            "mode": "resume_limited", "state": "COMPLETED",
+            "mission_id": mission_id,
+            "agent": finished.get("agent"),
+            "previous_state": previous_state,
+            "read_only_reconciliation": True,
+            "posts": 0, "authorized_by": authorized_by,
+            "reconciled_before_resume": True,
+            "result": result,
+            "result_file": finished.get("result_file"),
+            "result_sha256": finished.get("result_sha256"),
+            "attempt": finished.get("attempt"),
+            "state_path": state_path,
+        }
+    if not reconciliation.get("safe_to_resume"):
+        why = _escalate_resume_unknown(
+            state_path, mission_id, reconciliation,
+            authorized_by=authorized_by, previous_state=previous_state)
+        raise DispatchError(why)
+    checkpoint = record.get("checkpoint")
+    if not isinstance(checkpoint, dict):
+        previous_checkpoints = [cp for cp in (record.get("checkpoints") or [])
+                                if isinstance(cp, dict)]
+        checkpoint = previous_checkpoints[-1] if previous_checkpoints else None
+    checkpoint_reused = bool(checkpoint)
+    info = _get(client, pilot.INFO_PATH)
+    catalog = _get(client, "/api/model")
+    reads = 1
+    while reads <= 2 and not pool_mod.build_pool(
+            catalog, observed_at=_now())["pool"]:
+        sleep(2.0)
+        catalog = _get(client, "/api/model")
+        reads += 1
+    excluded = set(_limited_exclude_refs(record))
+    attempt_reset_reason = reason or (
+        f"retomada manual de {previous_state} via {authorized_by} com "
+        "reconciliação somente leitura")
+    claim: dict[str, Any] = {}
+    with _state_lock(state_path):
+        fresh = load_state(state_path)
+        fresh_record = fresh["missions"].get(mission_id)
+        if fresh_record is None:
+            raise DispatchError(
+                f"missão {mission_id!r} sem registro no estado")
+        if _record_closed(fresh_record) and fresh_record.get("state") in (
+                "COMPLETED", "CLOSED_UNKNOWN", "DISCARDED"):
+            raise DispatchError(
+                f"missão {mission_id!r} já está "
+                f"{fresh_record.get('state')}; não pode ser retomada")
+        fresh_state = fresh_record.get("state")
+        if fresh_state not in ("MODEL_LIMITED", "BLOCKED_LIMIT"):
+            raise DispatchError(
+                f"missão {mission_id!r} está em {fresh_state}; "
+                "--resume-limited só retoma MODEL_LIMITED/BLOCKED_LIMIT")
+        if _paused_for_resume(state_path):
+            raise DispatchError(
+                "fila pausada (PAUSED); retome a fila antes de retomar a "
+                "missão; nada enviado")
+        allow_paid = _resume_budget_allow_paid(
+            state_path, fresh, config_file=config_file,
+            allow_paid=allow_paid)
+        conflict = (wip_conflict(fresh, mission) or
+                    path_lock_conflict(fresh, mission))
+        if conflict:
+            raise DispatchError(conflict)
+        try:
+            model = select_model(mission, catalog, fresh,
+                                 exclude=excluded, allow_paid=allow_paid)
+        except DispatchError as exc:
+            zero_cps = _zero_token_checkpoints(
+                fresh_record.get("checkpoints") or [])
+            if zero_cps:
+                closure = _mark_blocked_limit_zero_tokens(
+                    state_path, fresh, mission_id, zero_cps,
+                    max_attempts=max_attempts, selection_error=str(exc),
+                    save_state=False)
+                _write_state_raw(state_path, fresh)
+                outcome = {
+                    "mode": "resume_limited", "state": "BLOCKED_LIMIT",
+                    "mission_id": mission_id,
+                    "agent": fresh_record.get("agent"),
+                    "model": fresh_record.get("model"),
+                    "session_id": fresh_record.get("session_id"),
+                    "attempt": fresh_record.get("attempt"),
+                    "attempts_used": 0, "posts": 0,
+                    "block_reason": fresh_record.get("block_reason"),
+                    "closure": closure, "paused": False,
+                    "blocked_limit": True, "state_path": state_path,
+                }
+            else:
+                fresh_record["block_reason"] = (
+                    f"retomada pausada sem enviar: {exc}; checkpoint "
+                    "preservado para decisão do mantenedor")
+                _write_state_raw(state_path, fresh)
+                outcome = {
+                    "mode": "resume_limited",
+                    "state": fresh_record.get("state"),
+                    "mission_id": mission_id,
+                    "agent": fresh_record.get("agent"),
+                    "model": fresh_record.get("model"),
+                    "session_id": fresh_record.get("session_id"),
+                    "attempt": fresh_record.get("attempt"),
+                    "attempts_used": 0, "posts": 0,
+                    "block_reason": fresh_record.get("block_reason"),
+                    "paused": True, "state_path": state_path,
+                }
+            claim = {"outcome": outcome}
+        else:
+            previous_attempt = int(fresh_record.get("attempt", 0) or 0)
+            claim_time = _now()
+            reset_entry = {
+                "at": claim_time,
+                "authorized_by": authorized_by,
+                "reason": attempt_reset_reason,
+                "previous_state": fresh_state,
+                "previous_attempt": previous_attempt,
+                "next_attempt": previous_attempt + 1,
+                "max_attempts": max_attempts,
+                "reconciled_before_resume": True,
+                "checkpoint_reused": checkpoint_reused,
+                "excluded_models": sorted(excluded),
+                "selected_model_ref": model["ref"],
+            }
+            audit_record = {
+                "action": "resume_limited_mission",
+                "authorized_by": authorized_by,
+                "mission_id": mission_id,
+                "previous_state": fresh_state,
+                "previous_attempt": previous_attempt,
+                "attempt": previous_attempt + 1,
+                "attempt_reset_reason": attempt_reset_reason,
+                "reconciled_before_resume": True,
+                "checkpoint_reused": checkpoint_reused,
+                "excluded_models": sorted(excluded),
+                "selected_model_ref": model["ref"],
+                "max_attempts": max_attempts,
+                "at": claim_time,
+            }
+            claim_record = dict(fresh_record)
+            claim_record.pop("closure", None)
+            claim_record.update({
+                "state": "DISPATCHING",
+                "claim": True,
+                "claim_previous_state": fresh_state,
+                "attempt_reset_reason": attempt_reset_reason,
+                "authorized_by": authorized_by,
+                "reconciled_before_resume": True,
+                "attempt_reset_at": claim_time,
+                "attempt_reset_max_attempts": max_attempts,
+                "resume_history": list(
+                    fresh_record.get("resume_history") or []) + [reset_entry],
+                "resume_reconciliation": {
+                    "safe_to_resume": True,
+                    "reasons": reconciliation.get("reasons") or [],
+                    "partial_text": reconciliation.get("partial_text"),
+                    "confirmed": reconciliation.get("confirmed"),
+                    "reconciled_at": reconciliation.get("reconciled_at"),
+                    "no_session": reconciliation.get("no_session", False),
+                },
+            })
+            if checkpoint is not None:
+                claim_record["checkpoint"] = checkpoint
+            # Auditoria antes do claim/POST: se falhar, nada é enviado.
+            _append_approval(state_path, audit_record)
+            fresh["missions"][mission_id] = claim_record
+            _write_state_raw(state_path, fresh)
+            prepared = {
+                "state": fresh, "mission": mission, "info": info,
+                "catalog": catalog, "catalog_reads": reads, "model": model,
+            }
+            claim = {"prepared": prepared, "model": model,
+                     "claim_time": claim_time}
+    if "outcome" in claim:
+        outcome = claim["outcome"]
+        if outcome.get("state") == "BLOCKED_LIMIT":
+            try:
+                _append_approval(state_path, {
+                    "action": "resume_limited_mission",
+                    "authorized_by": authorized_by,
+                    "mission_id": mission_id,
+                    "previous_state": previous_state,
+                    "result": "blocked_limit_zero_tokens",
+                    "state": "BLOCKED_LIMIT",
+                    "attempts_used": 0, "posts": 0,
+                    "reason": outcome.get("block_reason"),
+                    "at": _now(),
+                })
+            except DispatchError:
+                pass
+        return _resume_outcome_metadata(
+            outcome, previous_state=previous_state,
+            authorized_by=authorized_by,
+            attempt_reset_reason=attempt_reset_reason,
+            checkpoint_reused=checkpoint_reused,
+            attempt_reset_at=outcome.get("attempt_reset_at") or _now())
+    prepared = claim["prepared"]
+    model = claim["model"]
+    attempt_reset_at = claim["claim_time"]
+    initial_checkpoint_count = len(
+        ((prepared["state"]["missions"].get(mission_id) or {})
+         .get("checkpoints") or []))
+    for attempt_index in range(1, max_attempts + 1):
+        outcome = _dispatch_attempt(
+            client, prepared, state_path=state_path,
+            model_override=model, continuation_checkpoint=checkpoint,
+            sleep=sleep, poll_seconds=poll_seconds,
+            timeout_seconds=timeout_seconds,
+            empty_grace_seconds=empty_grace_seconds,
+            cooldown_seconds=cooldown_seconds, clock=clock,
+            results_dir=results_dir)
+        if outcome["state"] == "UNKNOWN" and outcome.get("checkpoint"):
+            raise DispatchError(outcome["block_reason"])
+        if outcome["state"] != "MODEL_LIMITED":
+            _resume_outcome_metadata(
+                outcome, previous_state=previous_state,
+                authorized_by=authorized_by,
+                attempt_reset_reason=attempt_reset_reason,
+                checkpoint_reused=checkpoint_reused,
+                attempt_reset_at=attempt_reset_at)
+            outcome["attempts_used"] = attempt_index
+            return outcome
+        checkpoint = outcome["checkpoint"]
+        record = prepared["state"]["missions"][mission_id]
+        new_checkpoints = [
+            cp for cp in (record.get("checkpoints") or [])
+            [initial_checkpoint_count:] if isinstance(cp, dict)]
+        if attempt_index >= max_attempts:
+            if new_checkpoints and \
+                    len(_zero_token_checkpoints(new_checkpoints)) == \
+                    len(new_checkpoints):
+                closure = _mark_blocked_limit_zero_tokens(
+                    state_path, prepared["state"], mission_id,
+                    new_checkpoints, max_attempts=max_attempts)
+                outcome.update({
+                    "state": "BLOCKED_LIMIT",
+                    "previous_state": "MODEL_LIMITED",
+                    "block_reason": record.get("block_reason"),
+                    "closure": closure, "paused": False,
+                    "blocked_limit": True,
+                })
+            else:
+                record["block_reason"] = (
+                    f"teto de {max_attempts} tentativa(s) renovado na "
+                    "retomada após interrupção durante a execução; pausado "
+                    "com checkpoint preservado para decisão do mantenedor "
+                    f"(último modelo {model['ref']}); retomar pelo painel")
+                _save_dispatch_state(state_path, prepared["state"], mission_id)
+                outcome["block_reason"] = record["block_reason"]
+                outcome["paused"] = True
+            _resume_outcome_metadata(
+                outcome, previous_state=previous_state,
+                authorized_by=authorized_by,
+                attempt_reset_reason=attempt_reset_reason,
+                checkpoint_reused=checkpoint_reused,
+                attempt_reset_at=attempt_reset_at)
+            outcome["attempts_used"] = attempt_index
+            return outcome
+        excluded.add(model["ref"])
+        try:
+            model = select_model(
+                mission, prepared["catalog"], prepared["state"],
+                exclude=excluded, ignore_evaluation=True,
+                allow_paid=allow_paid)
+        except DispatchError as exc:
+            record = prepared["state"]["missions"][mission_id]
+            new_checkpoints = [
+                cp for cp in (record.get("checkpoints") or [])
+                [initial_checkpoint_count:] if isinstance(cp, dict)]
+            if new_checkpoints and \
+                    len(_zero_token_checkpoints(new_checkpoints)) == \
+                    len(new_checkpoints):
+                closure = _mark_blocked_limit_zero_tokens(
+                    state_path, prepared["state"], mission_id,
+                    new_checkpoints, max_attempts=max_attempts,
+                    selection_error=str(exc))
+                outcome.update({
+                    "state": "BLOCKED_LIMIT",
+                    "previous_state": "MODEL_LIMITED",
+                    "block_reason": record.get("block_reason"),
+                    "closure": closure, "paused": False,
+                    "blocked_limit": True,
+                })
+            else:
+                record["block_reason"] = (
+                    f"retomada pausada sem enviar: {exc}; checkpoint "
+                    "preservado para decisão do mantenedor")
+                _save_dispatch_state(state_path, prepared["state"], mission_id)
+                outcome["block_reason"] = record["block_reason"]
+                outcome["paused"] = True
+            _resume_outcome_metadata(
+                outcome, previous_state=previous_state,
+                authorized_by=authorized_by,
+                attempt_reset_reason=attempt_reset_reason,
+                checkpoint_reused=checkpoint_reused,
+                attempt_reset_at=attempt_reset_at)
+            outcome["attempts_used"] = attempt_index
+            return outcome
+    raise AssertionError("inalcançável")  # pragma: no cover
+
+
 def _client(endpoint: str, auth_env: Optional[str], *, write: bool) -> Any:
     endpoint = pilot.canonical_endpoint(endpoint)
     auth = None
@@ -2456,6 +3290,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--close-reason",
                         help="motivo registrado no encerramento "
                              "(--close-unknown)")
+    parser.add_argument("--resume-limited", metavar="MISSION_ID",
+                        help="retoma missão MODEL_LIMITED/BLOCKED_LIMIT "
+                             "com reconciliação somente leitura, "
+                             "checkpoint reaproveitado e teto renovado "
+                             "(AUTO-7)")
+    parser.add_argument("--resume-reason",
+                        help="motivo registrado na retomada "
+                             "(--resume-limited)")
+    parser.add_argument("--resume-authorized-by", choices=("CLI", "painel"),
+                        default="CLI",
+                        help="origem da autorização da retomada "
+                             "(default CLI)")
     parser.add_argument("--discard-mission", metavar="MISSION_ID",
                         help="descarta missão MODEL_LIMITED/BLOCKED/FAILED "
                              "sem reexecutar (sem rede)")
@@ -2492,8 +3338,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             if not args.endpoint:
                 raise DispatchError("--endpoint obrigatório fora de --list")
             client = _client(args.endpoint, args.auth_env,
-                             write=args.dispatch_next)
-            if args.close_unknown:
+                             write=bool(args.dispatch_next or
+                                        args.resume_limited))
+            if args.resume_limited:
+                result = resume_limited_mission(
+                    args.resume_limited, state_path=args.state,
+                    client=client, queue_dir=args.queue_dir,
+                    authorized_by=args.resume_authorized_by,
+                    reason=args.resume_reason,
+                    max_attempts=args.max_attempts,
+                    timeout_seconds=args.timeout_seconds,
+                    empty_grace_seconds=args.empty_grace_seconds,
+                    cooldown_seconds=args.cooldown_seconds,
+                    results_dir=args.results_dir)
+            elif args.close_unknown:
                 result = close_unknown(
                     client, state_path=args.state,
                     mission_id=args.close_unknown,
