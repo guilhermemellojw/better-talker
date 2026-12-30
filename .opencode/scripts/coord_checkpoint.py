@@ -34,7 +34,6 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 REPO = "guilhermemellojw/better-talker"
 MAIN_REMOTE = f"https://github.com/{REPO}.git"
 DEFAULT_MAP = os.path.expanduser("~/.local/state/better-talker/coord-sessions.json")
@@ -1497,6 +1496,10 @@ def render_text(cp):
 
 
 def main():
+    # Só no CLI: importar coord_checkpoint como biblioteca (ex.:
+    # coord_dispatcher -> coord_pilot -> coord_checkpoint) não pode
+    # trocar SIGPIPE para SIG_DFL e matar servidores/testes com pipe.
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     ap = argparse.ArgumentParser(description="Checkpoint SHADOW somente leitura.")
     level = ap.add_mutually_exclusive_group()
     level.add_argument("--summary", action="store_true", help="nível resumido (padrão)")
