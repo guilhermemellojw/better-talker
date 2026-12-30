@@ -66,3 +66,7 @@ autorização expressa de Guilherme; silêncio nunca é aprovação.
 UNKNOWN nunca é reenviado nem fechado automaticamente. Revisão sem
 veredito explícito continua escalando. Elevar teto além do default
 continua ato do mantenedor, registrado.
+
+## Nota de homologação B
+
+Homologação B: lições do BL-098 conferidas no escopo documental, sem alteração de produto.
