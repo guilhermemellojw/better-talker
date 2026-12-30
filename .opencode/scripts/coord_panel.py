@@ -371,12 +371,15 @@ window.abrirLive=function(id){{
  const body=document.getElementById('live-body');
  const load=async()=>{{const r=await fetch('/api/session?mission='+
    encodeURIComponent(id)); const j=await r.json();
-  if(j.stats)document.getElementById('live-stats').textContent=
-   [typeof j.stats.modelo==='object'?JSON.stringify(j.stats.modelo):j.stats.modelo,'ferramentas '+j.stats.ferramentas,
-    j.stats.tokens?('tokens '+JSON.stringify(j.stats.tokens)):'',
-    j.stats.sessao].filter(Boolean).join(' · ');
   const esc=t=>String(t||'').replace(/[&<>]/g,c=>(
    {{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c]));
+  if(j.stats){{const m=j.stats.modelo||{};
+   const chip=t=>'<span class=chip>'+esc(t)+'</span>';
+   document.getElementById('live-stats').innerHTML=
+    [m.model_id||m,m.provider_id,m.variant?'variante '+m.variant:'',
+     'ferramentas '+j.stats.ferramentas,
+     (j.stats.sessao||'').slice(0,18)+'…'].filter(Boolean)
+     .map(chip).join(' ');}
   body.innerHTML=j.ok?[...j.parts].reverse().map(p=>{{
    if(p.type==='tool')return '<div class=tool-card>🔧 <b>'+esc(p.name)+
     '</b> <span>'+esc(p.status)+'</span><pre>'+
