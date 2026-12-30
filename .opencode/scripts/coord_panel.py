@@ -568,7 +568,12 @@ padding:.35rem .8rem;font-size:.88rem}}
  color:#fff;font-weight:700;line-height:30px}}
 .avatar .legs{{width:26px;height:14px;margin:0 auto;
  background:linear-gradient(90deg,#33475e 42%,transparent 42% 58%,#33475e 58%)}}
-.working .body{{animation:bob .45s infinite alternate}}
+.working .body{{animation:bob .45s infinite alternate;
+ box-shadow:0 0 18px #8fd3a899}}
+.working .head{{animation:bob .9s infinite alternate}}
+.working::after{{content:'•••';display:block;color:#8fd3a8;
+ animation:float .6s infinite alternate;font-size:.8rem}}
+.sleeping .body{{filter:grayscale(.6)}}
 .sleeping{{opacity:.75}}
 @keyframes bob{{from{{transform:translateY(0)}}to{{transform:translateY(-4px)}}}}
 .bubble{{background:#fff;color:#223;border-radius:10px;padding:.25rem .5rem;
@@ -577,7 +582,7 @@ padding:.35rem .8rem;font-size:.88rem}}
 .zzz{{animation:float 1.6s infinite alternate;display:inline-block}}
 @keyframes float{{from{{transform:translateY(0);opacity:.6}}
  to{{transform:translateY(-6px);opacity:1}}}}
-.tag{{position:absolute;background:#2e4055e6;border-radius:8px;
+.tag{{position:absolute;background:#2e4055e6;border-radius:999px;
  padding:.35rem .6rem;font-size:.8rem;z-index:2}}
 .board-tag{{left:16%;top:16%}}
 .door-tag{{right:8%;top:24%}}
