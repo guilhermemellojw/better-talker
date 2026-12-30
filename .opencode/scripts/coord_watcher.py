@@ -93,6 +93,23 @@ def auto_approve():
             arquivo.mkdir(exist_ok=True)
             proposal.rename(arquivo / proposal.name)
 
+def repetition_guard():
+    """AUTO-8: ciclo correção/revisão longo pausa e escala."""
+    import re
+    counts = {}
+    for result in (STATE / "results").glob("MISS-*-CORRECAO-*.md"):
+        item = re.match(r"MISS-(BL\d+)-CORRECAO-(\d+)", result.stem)
+        if item:
+            counts[item.group(1)] = max(counts.get(item.group(1), 0),
+                                        int(item.group(2)))
+    for item, n in counts.items():
+        if n >= 5:
+            (STATE / "PAUSED").write_text(
+                f"ciclo {item} com {n} correções; revisar com Guilherme\n",
+                encoding="utf-8")
+            print("repetição detectada", item, n, flush=True)
+            return
+
 
 def main():
     seen = set(json.loads(SEEN.read_text()) if SEEN.exists() else [])
@@ -113,6 +130,7 @@ def main():
             out = subprocess.run(cmd, capture_output=True, text=True)
             print(mission_id, out.stdout[-300:], flush=True)
             SEEN.write_text(json.dumps(sorted(seen)))
+        repetition_guard()
         auto_approve()
         cleanup_backlog()
         time.sleep(60)
