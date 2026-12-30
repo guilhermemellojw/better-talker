@@ -2,17 +2,7 @@ name: Build Android APK
 
 on:
   workflow_dispatch:
-  push:
-    # Valida todo push (main e branches de trabalho), não só a main.
-    branches: ['**']
-    paths:
-      - 'android/**'
-      - '.github/workflows/android-build.yml'
-      - 'storage-tests/**'
-      - 'firestore-tests/**'
-      - 'storage.rules'
-      - 'firestore.rules'
-      - 'firebase.json'
+  # P0 (M1): sem push — branch sem PR não builda; PR builda uma vez por SHA.
   pull_request:
     paths:
       - 'android/**'

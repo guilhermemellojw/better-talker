@@ -35,6 +35,7 @@ A hierarquia acima descreve o período de transição e **não constitui depend�
 | **DELEGATED** (futuro) | Agente S, dentro de escopos delegados | organizar e distribuir missões elegíveis sem aprovação individual do ChatGPT, sob contrato de delegação (§10.1) | consultor e auditor **opcional** |
 
 - **Nenhum modo novo entra em vigor por este PR**; o estado atual é SHADOW.
+- **Atualização D-015 (26/12/2026):** o despacho de missões da fila passou ao **despachante** (`coord_dispatcher.py`), coordenador único de despacho dentro do escopo autorizado de cada missão, com gatilho manual. Isso **não** muda o modo do S: ele continua em SHADOW, somente observando e propondo sob demanda, sem proposta paralela obrigatória por missão e sem despachar. ASSISTED/DELEGATED continuam exigindo decisão registrada própria.
 - A transição para ASSISTED exige decisão registrada do mantenedor; a transição para DELEGATED exige, adicionalmente, certificação prévia (critérios de auditoria, §9) e contrato de delegação (§10.1).
 - Em qualquer modo, o mantenedor conserva a autoridade final sobre merges, releases, schema, custo e dispositivo (§5).
 
@@ -245,12 +246,13 @@ A API de despacho **não é segura apenas por estar autenticada ou disponível l
 
 ## 13. Controle de custos e franquia (OpenCode Go)
 
-Estratégia estabelecida pelo mantenedor (registro [DECISIONS.md](DECISIONS.md) D-007, que substitui D-003):
+Estratégia estabelecida pelo mantenedor (registro [DECISIONS.md](DECISIONS.md) D-007, que substitui D-003; pool em D-013; pago com critério e avaliação integrada em D-014):
 
-1. **Agentes A–E:** modelos gratuitos como primeira opção — `opencode/hy4-flash-free` (padrão observado nas sessões A–E em 24/11).
-2. **Fallback:** ao atingir limites ou houver indisponibilidade, **DeepSeek Flash** — inclusive a variante OpenCode Go (`opencode-go/deepseek-v4.1-flash`) **quando disponível e autorizada**; a variante gratuita (`opencode/deepseek-v4.1-flash-free`) tem precedência enquanto disponível.
+1. **Agentes A–E:** modelos gratuitos como primeira opção, em **pool com rotação/distribuição entre os agentes** (D-013) — utilizar todos os modelos gratuitos disponíveis no catálogo vigente que atendam ao critério mínimo (janela de contexto, suporte a ferramentas), sem concentrar todos os agentes num único modelo (o `opencode/hy4-flash-free` foi o padrão observado nas sessões A–E em 24/11, não exclusividade).
+2. **Fallback e pago com critério (D-014):** gratuito do pool primeiro, quando disponível **e eficiente** para a tarefa. Ao atingir limites ou houver indisponibilidade, **DeepSeek Flash** — a variante gratuita (`opencode/deepseek-v4.1-flash-free`) tem precedência enquanto disponível; a variante OpenCode Go (`opencode-go/deepseek-v4.1-flash`) e demais pagos **incluídos na franquia** podem e devem ser usados quando o pool gratuito esgotar, quando a avaliação integrada (item 5) mostrar gratuito falhando ou caro em retrabalho naquele tipo de tarefa, ou quando a tarefa exigir qualidade não entregue pelo gratuito — sem autorização caso a caso, com o critério demonstrado e registrado. Teto: franquia da assinatura, custo registrado por missão.
 3. **Coordenador em avaliação:** `opencode-go/glm-5.3` (custo nominal US$ 1,40/4,40 por 1M tokens entrada/saída) — avaliar qualidade das consolidações frente a alternativas gratuitas (ex.: `opencode/big-pickle`); nenhuma troca sem autorização.
 4. **Modelos premium adicionais:** uso excepcional e controlado, com necessidade demonstrada e autorização explícita registrada.
+5. **Avaliação integrada de modelos (D-014):** cada missão registra modelo, custo, tokens, sucesso/falha e retrabalho; os registros viram a nota de cada modelo por tipo de tarefa, medida no uso real, e alimentam o critério do item 2. Sem registro, não há evidência para escalar para pago por ineficiência.
 
 **Três categorias de custo, distintas:**
 
@@ -258,11 +260,11 @@ Estratégia estabelecida pelo mantenedor (registro [DECISIONS.md](DECISIONS.md) 
 | --- | --- | --- |
 | **Modelo gratuito** | custo nominal 0 no catálogo | provedor `opencode` (`hy4-flash-free`, `deepseek-v4.1-flash-free`) |
 | **Incluído na franquia OpenCode Go** | uso coberto pela assinatura vigente; **não equivale necessariamente a cobrança adicional** | variantes Go dentro da franquia, quando autorizadas |
-| **Consumo extraordinário** | cobrança adicional além da assinatura | **não autorizado**; nenhum serviço pago ativado |
+| **Consumo extraordinário** | cobrança adicional além da assinatura | **não autorizado**; sem cobrança extra automática |
 
 **Métricas observáveis** (coletadas no checkpoint): tokens por sessão (entrada/saída/reasoning/cache) via `GET /api/session`; contagem de sessões fora da hierarquia; preço nominal do catálogo para estimativa. **Não observável localmente:** a cota consumida da franquia (`GET /api/experimental/usage/limits` retornou `data: null` em 24/11). Consequências operacionais: `cost: 0` registrado em sessão **não é prova de ausência de consumo** — é apenas o custo registrado; tokens são o proxy aceito.
 
-**Disponibilidade não é permanente:** variantes gratuitas podem ser limitadas ou retiradas pelo provedor; o fallback é reavaliado a cada ciclo de checkpoint, sem presunção de disponibilidade contínua. **Nenhuma alteração de modelo de sessão é feita pelo coordenador**; nenhuma mudança de custo nesta rodada; nenhum custo adicional autorizado.
+**Disponibilidade não é permanente:** variantes gratuitas podem ser limitadas ou retiradas pelo provedor; o fallback é reavaliado a cada ciclo de checkpoint, sem presunção de disponibilidade contínua. **Nenhuma alteração de modelo de sessão é feita pelo coordenador fora dos critérios da D-014**; nenhum custo além da franquia autorizado.
 
 ## 14. Procedimento de recuperação após falhas
 
@@ -292,3 +294,7 @@ Estratégia estabelecida pelo mantenedor (registro [DECISIONS.md](DECISIONS.md) 
 | [ROADMAP_STATUS.md](ROADMAP_STATUS.md) / [ROADMAP_AUTOMATION.md](ROADMAP_AUTOMATION.md) | observação factual automatizada | fonte de status, não de decisões |
 | [DECISIONS.md](DECISIONS.md) | registro incremental de decisões | mantido pelo coordenador |
 | ROADMAP.md / AGENT_HANDOFF.md | PR [#10](https://github.com/guilhermemellojw/better-talker/pull/10) (draft) | parecer de reconciliação entregue na COORD-02; não duplicar até integração |
+
+## 18. Reaproveitamento seletivo de soluções Open Source (D-012)
+
+Para automação P52–P55, aplicar a [política de reaproveitamento seletivo](operations/AUTOMATION_OPEN_SOURCE_POLICY.md) às missões pertinentes: mecanismos internos primeiro, avaliação preliminar de até duas horas acumuladas por missão, somando todas as soluções externas e agentes participantes; ampliação somente mediante autorização expressa e prévia do mantenedor, decisão documentada e adoção somente com vantagem técnica e economia de tempo demonstráveis. Não abrir pesquisa paralela desnecessária nem interromper certificações. P52 preserva arquitetura e proíbe fallback automático; D-007/D-009 e as autorizações específicas de fase continuam aplicáveis. Nenhuma mudança de autoridade, dependência, custo, merge ou runtime é autorizada por esta seção. Incorporação sujeita à revisão e merge autorizados.

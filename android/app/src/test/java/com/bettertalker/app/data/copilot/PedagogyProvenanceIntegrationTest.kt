@@ -80,15 +80,18 @@ class PedagogyProvenanceIntegrationTest {
         assertTrue(rewritten.binds(revisedText))
         assertFalse(rewritten.binds(sourceText))
         assertFalse(rewritten.corpus.contains(revisedText))
-        assertTrue(rewritten.authorizesCard("n1", "SECTION:sec-1", revisedText))
+        // Escopo definido exige o escopo explícito no call site: omitir não
+        // pode virar curinga (BL-096).
+        assertFalse(rewritten.authorizesCard("n1", "SECTION:sec-1", revisedText))
+        assertTrue(rewritten.authorizesCard("n1", "SECTION:sec-1", revisedText, "sec-1"))
 
         // Restart/reabertura: o payload da revisão é a autoridade.
         val reopened = DeliveryProvenance.fromPayload(rewritten.toPayload())
         assertNotNull(reopened)
-        assertTrue(reopened!!.authorizesCard("n1", "SECTION:sec-1", revisedText))
-        assertFalse(reopened.authorizesCard("n2", "SECTION:sec-1", revisedText))
-        assertFalse(reopened.authorizesCard("n1", "SECTION:sec-2", revisedText))
-        assertFalse(reopened.authorizesCard("n1", "SECTION:sec-1", revisedText + " editado"))
+        assertTrue(reopened!!.authorizesCard("n1", "SECTION:sec-1", revisedText, "sec-1"))
+        assertFalse(reopened.authorizesCard("n2", "SECTION:sec-1", revisedText, "sec-1"))
+        assertFalse(reopened.authorizesCard("n1", "SECTION:sec-2", revisedText, "sec-1"))
+        assertFalse(reopened.authorizesCard("n1", "SECTION:sec-1", revisedText + " editado", "sec-1"))
 
         val gate = ContentEligibilityGate.forCardInsert(
             revisedText, reopened.corpus, reopened.questionRefs,
@@ -115,7 +118,7 @@ class PedagogyProvenanceIntegrationTest {
 
         val source = source()
         assertNull(provenanceForMessage(mapOf("outra" to source), "outra", "n1"))
-        assertFalse(source.authorizesCard("n2", "SECTION:sec-1", sourceText))
+        assertFalse(source.authorizesCard("n2", "SECTION:sec-1", sourceText, "sec-1"))
         assertFalse(
             ContentEligibilityGate.forCardInsert(revisedText, emptyList(), emptyList()).allowed
         )

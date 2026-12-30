@@ -1,0 +1,324 @@
+#!/usr/bin/env python3
+"""Testes host-only da Fase 3: resultado em arquivo + coordenador."""
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import coord_coordinator as coord  # noqa: E402
+import coord_dispatcher as disp  # noqa: E402
+
+BACKLOG = """# BACKLOG
+
+| # | Item | Tipo | Prio | Estado |
+|---|---|---|---|---|
+| 1 | BL-098 leitura (#98) | correção | P1 | pronto |
+| 2 | BL-115 feedback (#115) | UX | P2 | bloqueado (#109) |
+
+### BL-098 — Leitura bíblica no assistente global (PR #98)
+
+- **Tipo/prioridade:** correção · P1
+- **Valor:** leitura caía no chat genérico.
+- **Dependências:** nenhuma.
+- **Paths prováveis:** `src/Leitura.kt`, `ui/parcial.kt` e testes.
+- **Critério de aceite:** leitura determinística sem provider.
+- **Estado/próxima ação:** `pronto` — diagnóstico.
+- **Decisão de Guilherme:** só o merge.
+
+### BL-115 — Feedback do ensaio (PR #115)
+
+- **Tipo/prioridade:** UX · P2
+- **Dependências:** baseline do BL-109.
+- **Paths prováveis:** `src/Leitura.kt`.
+- **Critério de aceite:** blocos acionáveis.
+- **Estado/próxima ação:** `bloqueado` — aguardando BL-109.
+- **Decisão de Guilherme:** só o merge.
+"""
+
+
+class CoordinatorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.worktree = os.path.join(self.tmp.name, "wt")
+        os.makedirs(os.path.join(self.worktree, "docs", "operations"))
+        os.makedirs(os.path.join(self.worktree, "src"))
+        with open(os.path.join(self.worktree, disp.KERNEL_REL), "w") as fh:
+            fh.write("# Kernel\n")
+        with open(os.path.join(self.worktree, "src", "Leitura.kt"),
+                  "w") as fh:
+            fh.write("class Leitura\n")
+        self.backlog = os.path.join(
+            self.worktree, "docs", "operations", "BACKLOG.md")
+        with open(self.backlog, "w", encoding="utf-8") as fh:
+            fh.write(BACKLOG)
+        self.queue = os.path.join(self.tmp.name, "queue")
+        os.makedirs(self.queue)
+        self.state_dir = os.path.join(self.tmp.name, "dispatcher")
+        os.makedirs(self.state_dir)
+        self.state = os.path.join(self.state_dir, "state.json")
+        self.results = os.path.join(self.tmp.name, "results")
+
+    def record(self, mission_id, *, stage, agent="A", state="COMPLETED",
+               text=None, step=1, author=None):
+        coordinator = {"cycle_id": "BL-098-ciclo-1", "item_id": "BL-098",
+                       "stage": stage, "step": step}
+        if author:
+            coordinator["author_agent"] = author
+        record = {
+            "mission_id": mission_id, "agent": agent,
+            "worktree": self.worktree, "task_type": f"{stage}-produto",
+            "state": state, "attempt": 1, "paths": ["src/Leitura.kt"],
+            "coordinator": coordinator,
+            "result": {"message_id": "msg_1",
+                       "text": text or f"RESULTADO {mission_id}\nok"},
+            "model": {"ref": "opencode/hy4-flash-free"},
+            "session_id": "ses_1",
+        }
+        current = disp.load_state(self.state) \
+            if os.path.exists(self.state) else {
+                "missions": {}, "evaluations": [], "model_limits": {}}
+        current["missions"][mission_id] = record
+        disp._write_state(self.state, current)
+        return record
+
+    def propose(self, **kw):
+        return coord.propose_next(
+            backlog_path=self.backlog, state_path=self.state,
+            queue_dir=self.queue, **kw)
+
+    # --- peça 1: arquivo de resultado ---
+
+    def test_result_file_written_atomically_0600(self):
+        record = self.record("MISS-BL098-DIAGNOSTICO-001",
+                             stage="diagnostico")
+        path = disp.write_result_file(
+            self.state, record, record["result"])
+        self.assertEqual(
+            path, os.path.join(self.results,
+                               "MISS-BL098-DIAGNOSTICO-001.md"))
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+        with open(path, encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("RESULTADO MISS-BL098-DIAGNOSTICO-001", content)
+        self.assertIn("agente: A", content)
+        self.assertTrue(record["result_sha256"])
+
+    def test_export_results_backfill_skips_unknown(self):
+        self.record("MISS-BL098-DIAGNOSTICO-001", stage="diagnostico")
+        unknown = self.record("MISS-BL098-REVISAO-001", stage="revisao",
+                              state="UNKNOWN")
+        unknown["result"] = None
+        state = disp.load_state(self.state)
+        state["missions"][unknown["mission_id"]] = unknown
+        disp._write_state(self.state, state)
+        outcome = disp.export_results(self.state)
+        self.assertEqual(len(outcome["written"]), 1)
+        self.assertIn("MISS-BL098-REVISAO-001", outcome["skipped"])
+        self.assertFalse(os.path.exists(os.path.join(
+            self.results, "MISS-BL098-REVISAO-001.md")))
+
+    def test_no_result_no_file(self):
+        record = self.record("MISS-X-001", stage="diagnostico")
+        self.assertIsNone(
+            disp.write_result_file(self.state, record, None))
+
+    # --- receita ---
+
+    def test_first_mission_is_diagnosis_read_only(self):
+        proposal = self.propose()
+        self.assertEqual(proposal["action"], "propose")
+        self.assertEqual(proposal["stage"], "diagnostico")
+        mission = proposal["mission"]
+        self.assertEqual(mission["permission_profile"], "read_only")
+        self.assertEqual(mission["paths"], ["src/Leitura.kt"])
+        self.assertFalse(proposal["enqueued"])
+        self.assertEqual(os.listdir(self.queue), [])
+
+    def test_diagnosis_confirmed_proposes_implementation_other_agent(self):
+        record = self.record(
+            "MISS-BL098-DIAGNOSTICO-001", stage="diagnostico", agent="A",
+            text="RESULTADO MISS-BL098-DIAGNOSTICO-001\n"
+                 "Defeito confirmado. Leitura.kt linhas 10-12.")
+        disp.write_result_file(self.state, record, record["result"])
+        state = disp.load_state(self.state)
+        state["missions"][record["mission_id"]] = record
+        disp._write_state(self.state, state)
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-DIAGNOSTICO-001")
+        self.assertEqual(proposal["stage"], "implementacao")
+        self.assertNotEqual(proposal["agent"], "A")
+        mission = proposal["mission"]
+        self.assertEqual(mission["permission_profile"], "declared")
+        self.assertEqual(mission["permissions"][0],
+                         {"action": "*", "resource": "*",
+                          "effect": "deny"})
+        self.assertIn("Defeito confirmado", mission["instructions"])
+        self.assertIn("sem commit", mission["instructions"])
+
+    def test_diagnosis_verdict_before_result_marker_counts(self):
+        # Regressão BL-101 (28/12/2026): o agente pôs o veredito antes
+        # do marcador RESULTADO e o coordenador o cortava, escalando
+        # um diagnóstico válido como "ambíguo".
+        record = self.record(
+            "MISS-BL098-DIAGNOSTICO-001", stage="diagnostico", agent="A",
+            text="Defeito confirmado com base no item.\n\n"
+                 "Detalhe: o defeito não se reproduz nesta branch.\n\n"
+                 "RESULTADO MISS-BL098-DIAGNOSTICO-001\n"
+                 "Resumo sem repetir o veredito.")
+        disp.write_result_file(self.state, record, record["result"])
+        state = disp.load_state(self.state)
+        state["missions"][record["mission_id"]] = record
+        disp._write_state(self.state, state)
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-DIAGNOSTICO-001")
+        self.assertEqual(proposal["stage"], "implementacao")
+
+    def test_diagnosis_instruction_demands_verdict_first_line(self):
+        proposal = self.propose()
+        instructions = proposal["mission"]["instructions"]
+        self.assertIn(
+            "RESULTADO MISS-BL098-DIAGNOSTICO-001 — Defeito confirmado",
+            instructions)
+        self.assertIn("já na primeira linha da resposta", instructions)
+
+    def test_diagnosis_not_confirmed_escalates(self):
+        self.record("MISS-BL098-DIAGNOSTICO-001", stage="diagnostico",
+                    text="RESULTADO x\nDefeito não confirmado.")
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-DIAGNOSTICO-001")
+        self.assertEqual(proposal["action"], "escalate")
+        self.assertIsNone(proposal["mission"])
+
+    def test_implementation_proposes_review_author_ne_reviewer(self):
+        self.record("MISS-BL098-IMPLEMENTACAO-001",
+                    stage="implementacao", agent="B", step=2, author="B")
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-IMPLEMENTACAO-001")
+        self.assertEqual(proposal["stage"], "revisao")
+        self.assertNotEqual(proposal["agent"], "B")
+        self.assertEqual(
+            proposal["mission"]["coordinator"]["author_agent"], "B")
+        instructions = proposal["mission"]["instructions"]
+        self.assertIn("já na primeira linha da resposta", instructions)
+        self.assertIn(
+            "RESULTADO MISS-BL098-REVISAO-001 — Veredito: REPROVADO",
+            instructions)
+        self.assertIn("nunca só no fim", instructions)
+
+    def test_review_approved_escalates_ready_for_pr_no_merge(self):
+        self.record("MISS-BL098-REVISAO-001", stage="revisao",
+                    agent="C", step=3, author="B",
+                    text="RESULTADO x\nVeredito: APROVADO")
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-REVISAO-001")
+        self.assertEqual(proposal["action"], "pronto_para_pr")
+        self.assertIsNone(proposal["mission"])
+
+    def test_review_rejected_proposes_correction_by_author(self):
+        self.record("MISS-BL098-REVISAO-001", stage="revisao",
+                    agent="C", step=3, author="B",
+                    text="RESULTADO x\nVeredito: REPROVADO\nlinha 10")
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-REVISAO-001")
+        self.assertEqual(proposal["stage"], "correcao")
+        self.assertEqual(proposal["agent"], "B")
+
+    def test_verdict_on_first_line_survives_truncated_review(self):
+        # Lição BL-098 (27/12/2026): revisão cortada no meio perdeu o
+        # veredito que só viria no fim; na primeira linha, ele fica.
+        text = ("RESULTADO MISS-BL098-REVISAO-002 — "
+                "Veredito: REPROVADO\n| Critério | Evidência |\n"
+                "| Negação | cortado no meio")
+        self.assertEqual(coord.verdict_of(text), "reprovado")
+
+    def test_review_without_verdict_escalates(self):
+        self.record("MISS-BL098-REVISAO-001", stage="revisao",
+                    agent="C", step=3, author="B",
+                    text="RESULTADO x\nparece bom")
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-REVISAO-001")
+        self.assertEqual(proposal["action"], "escalate")
+
+    def test_unknown_source_escalates_never_resends(self):
+        self.record("MISS-BL098-DIAGNOSTICO-001", stage="diagnostico",
+                    state="UNKNOWN")
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-DIAGNOSTICO-001")
+        self.assertEqual(proposal["action"], "escalate")
+        self.assertIn("UNKNOWN", proposal["reason"])
+
+    def test_blocked_item_escalates(self):
+        proposal = self.propose(item_id="BL-115",
+                                worktree=self.worktree)
+        self.assertEqual(proposal["action"], "escalate")
+        self.assertIn("bloqueado", proposal["reason"])
+
+    def test_cycle_cap_escalates(self):
+        # Default calibrado no ciclo BL-098: 10 missões/ciclo.
+        self.assertEqual(coord.DEFAULT_MAX_MISSIONS_PER_CYCLE, 10)
+        for number in range(1, 11):
+            self.record(f"MISS-BL098-DIAGNOSTICO-{number:03d}",
+                        stage="diagnostico", step=number,
+                        text="RESULTADO x\nDefeito confirmado.")
+        proposal = self.propose(
+            source_mission_id="MISS-BL098-DIAGNOSTICO-010")
+        self.assertEqual(proposal["action"], "escalate")
+        self.assertIn("teto do ciclo", proposal["reason"])
+        self.assertIn("10/10", proposal["reason"])
+
+    # --- aprovação / kill switch / orçamento ---
+
+    def enable_phase2(self):
+        with open(os.path.join(self.state_dir, "auto.json"), "w") as fh:
+            json.dump({"enabled": True, "max_missions_per_day": 6,
+                       "max_tokens_per_day": 500000,
+                       "max_paid_cost_per_day": 0}, fh)
+
+    def test_approve_enqueues_once(self):
+        self.enable_phase2()
+        proposal = self.propose()
+        path = coord.write_proposal(self.state, proposal)
+        outcome = coord.approve_proposal(
+            path, queue_dir=self.queue, state_path=self.state)
+        self.assertTrue(outcome["enqueued"])
+        self.assertEqual(len(os.listdir(self.queue)), 1)
+        with self.assertRaises(disp.DispatchError):
+            coord.approve_proposal(
+                path, queue_dir=self.queue, state_path=self.state)
+
+    def test_enqueue_blocked_by_paused_kill_switch(self):
+        self.enable_phase2()
+        with open(os.path.join(self.state_dir, "PAUSED"), "w") as fh:
+            fh.write("")
+        proposal = self.propose()
+        with self.assertRaises(disp.DispatchError) as ctx:
+            coord.enqueue_mission(proposal["mission"],
+                                  queue_dir=self.queue,
+                                  state_path=self.state)
+        self.assertIn("PAUSED", str(ctx.exception))
+        self.assertEqual(os.listdir(self.queue), [])
+
+    def test_enqueue_blocked_when_phase2_disabled(self):
+        proposal = self.propose()
+        with self.assertRaises(disp.DispatchError) as ctx:
+            coord.enqueue_mission(proposal["mission"],
+                                  queue_dir=self.queue,
+                                  state_path=self.state)
+        self.assertIn("desligada", str(ctx.exception))
+
+    def test_auto_enqueue_off_by_default(self):
+        config = coord.load_config(self.state)
+        self.assertFalse(config["auto_enqueue"])
+        self.assertFalse(config["config_present"])
+
+
+if __name__ == "__main__":
+    unittest.main()

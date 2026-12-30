@@ -1,0 +1,833 @@
+#!/usr/bin/env python3
+"""Testes host-only do despachante P1.3/P1.4, cliente falso (sem rede)."""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import coord_dispatcher as disp  # noqa: E402
+
+CATALOG = {"data": [
+    {"providerID": "opencode", "modelID": "hy4-flash-free",
+     "cost": [{"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}],
+     "capabilities": {"toolcall": True}, "enabled": True,
+     "status": "active", "limit": {"context": 1048576},
+     "variants": [{"id": "none"}]},
+    {"providerID": "opencode", "modelID": "outro-free",
+     "cost": [{"input": 0, "output": 0}],
+     "capabilities": {"toolcall": True}, "enabled": True,
+     "status": "active", "limit": {"context": 1048576},
+     "variants": [{"id": "none"}]},
+    {"providerID": "opencode-go", "modelID": "deepseek-v4.1-flash",
+     "cost": [{"input": 0.15, "output": 0.60}],
+     "capabilities": {"toolcall": True}, "enabled": True,
+     "status": "active", "limit": {"context": 1048576},
+     "variants": [{"id": "none"}]},
+]}
+
+
+class FakeClient:
+    endpoint = "http://127.0.0.1:42623"
+
+    def __init__(self, *, model_id=None, provider=None,
+                 prompt_status=202, fail_prompt=False, catalog=None,
+                 limit_models=(), catalog_sequence=None,
+                 execution_limit=False, execution_limit_models=None,
+                 ambiguous_write=False, delay_result=0,
+                 stale_evidence_reads=0, empty_models=(),
+                 silent_models=(), silent_tokens=None):
+        self.calls = []
+        self.model_id = model_id
+        self.provider = provider
+        self.prompt_status = prompt_status
+        self.fail_prompt = fail_prompt
+        self.catalog = catalog if catalog is not None else CATALOG
+        self.limit_models = set(limit_models)
+        self.catalog_sequence = list(catalog_sequence or [])
+        self.execution_limit = execution_limit
+        self.execution_limit_models = execution_limit_models
+        self.ambiguous_write = ambiguous_write
+        self.empty_models = set(empty_models)
+        self.silent_models = set(silent_models)
+        self.silent_tokens = silent_tokens
+        self.delay_result = delay_result
+        self.stale_evidence_reads = stale_evidence_reads
+        self.requested_model = None
+        self.location = None
+        self.prompted = False
+        self.mission_id = None
+        self.prompts = []
+
+    def posts(self):
+        return [c for c in self.calls if c[0] == "POST"]
+
+    def request(self, method, path, body=None):
+        self.calls.append((method, path, body))
+        if method == "GET" and path == "/api/info":
+            return 200, {"version": "2.6.7", "pid": 7,
+                         "urls": [self.endpoint], "hostname": "fedora"}
+        if method == "GET" and path == "/api/model":
+            if self.catalog_sequence:
+                return 200, self.catalog_sequence.pop(0)
+            return 200, self.catalog
+        if method == "POST" and path == "/api/session":
+            self.location = body["location"]["directory"]
+            self.requested_model = body["model"]
+            if body["model"]["id"] in self.limit_models:
+                return 429, {"error": "rate limit exceeded"}
+            return 201, {"data": self._session()}
+        if method == "GET" and path == "/api/session/ses_p13":
+            return 200, {"data": self._session()}
+        if method == "GET" and path.endswith("/permission"):
+            return 200, {"data": []}
+        if method == "POST" and path.endswith("/prompt"):
+            if self.fail_prompt:
+                raise TimeoutError("simulado")
+            if (self.requested_model or {}).get("id") in self.limit_models:
+                return 429, {"error": "quota exceeded for this model"}
+            self.prompted = True
+            self.prompts.append(body["text"])
+            self.mission_id = body["metadata"]["mission_id"]
+            assert "AGENT_KERNEL" in body["text"]
+            return self.prompt_status, {"data": {"id": body["id"]}}
+        if method == "GET" and "/message" in path:
+            limited = self.execution_limit_models or (
+                {"hy4-flash-free"} if self.execution_limit else set())
+            if self.prompted and \
+                    (self.requested_model or {}).get("id") in limited:
+                content = ([{"type": "tool", "tool": "edit",
+                             "state": "running"}]
+                           if self.ambiguous_write else
+                           [{"type": "text",
+                             "text": "parcial: li o kernel"}])
+                return 200, {"data": [{
+                    "id": "msg_err", "type": "assistant",
+                    "error": {"message": "rate limit reached"},
+                    "content": content}]}
+            if not self.prompted:
+                return 200, {"data": []}
+            if (self.requested_model or {}).get("id") in \
+                    self.empty_models | self.silent_models:
+                return 200, {"data": []}
+            if self.delay_result:
+                self.delay_result -= 1
+                return 200, {"data": []}
+            return 200, {"data": [{
+                "id": "msg_resp", "type": "assistant",
+                "content": [{"type": "text",
+                             "text": f"RESULTADO {self.mission_id}\nok"}]}]}
+        return 404, {"error": "not_found"}
+
+    def _session(self):
+        stale = bool(self.prompted and self.stale_evidence_reads)
+        if stale:
+            self.stale_evidence_reads -= 1
+        return {
+            "id": "ses_p13", "agent": "build",
+            "model": {"providerID": self.provider or
+                      (self.requested_model or {}).get("providerID",
+                                                       "opencode"),
+                      "id": self.model_id or
+                      (self.requested_model or {}).get("id",
+                                                       "hy4-flash-free"),
+                      "variant": (self.requested_model or {}).get(
+                          "variant", "none")},
+            "location": {"directory": self.location},
+            "permissions": [],
+            "cost": 0,
+            "tokens": self._tokens(stale),
+            "time": self._time(stale),
+        }
+
+    def _tokens(self, stale=False):
+        model = (self.requested_model or {}).get("id")
+        if stale or model in self.empty_models:
+            return {"input": 0, "output": 0, "reasoning": 0,
+                    "cache": {"read": 0, "write": 0}}
+        if model in self.silent_models and self.silent_tokens is not None:
+            return self.silent_tokens
+        return {"input": 10, "output": 5}
+
+    def _time(self, stale=False):
+        model = (self.requested_model or {}).get("id")
+        if model in self.empty_models:
+            # Assinatura do caso iceman: busy e idle quase simultâneos.
+            return {"created": 1000, "busy": 1000, "idle": 1025,
+                    "updated": 1025}
+        if stale:
+            return {"created": 1, "updated": 1}
+        return {"created": 1, "updated": 2, "idle": 2}
+
+
+class DispatcherTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.worktree = os.path.join(self.tmp.name, "wt")
+        os.makedirs(os.path.join(self.worktree, "docs", "operations"))
+        with open(os.path.join(self.worktree, disp.KERNEL_REL), "w") as fh:
+            fh.write("# Kernel\n## 2. Gates duros\n")
+        self.queue = os.path.join(self.tmp.name, "queue")
+        os.makedirs(self.queue)
+        self.state = os.path.join(self.tmp.name, "state.json")
+
+    def enqueue(self, name="001.json", **overrides):
+        mission = {
+            "mission_id": "MISS-TESTE-001", "agent": "A",
+            "worktree": self.worktree, "scope": "somente leitura",
+            "instructions": "Resuma o kernel.",
+            "task_type": "docs", "authorization_reference": "teste-1",
+        }
+        mission.update(overrides)
+        with open(os.path.join(self.queue, name), "w") as fh:
+            json.dump(mission, fh)
+        return mission
+
+    def dispatch(self, client, **kw):
+        return disp.dispatch_next(
+            client, queue_dir=self.queue, state_path=self.state,
+            sleep=lambda s: None, poll_seconds=0, timeout_seconds=5, **kw)
+
+    def test_dispatch_happy_path_and_evaluation(self):
+        self.enqueue()
+        client = FakeClient()
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(len(client.posts()), 2)
+        state = disp.load_state(self.state)
+        self.assertEqual(
+            state["missions"]["MISS-TESTE-001"]["state"], "COMPLETED")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "success")
+        self.assertEqual(evaluation["model_ref"], "opencode/hy4-flash-free")
+        self.assertEqual(evaluation["cost"], 0)
+        self.assertEqual(evaluation["tokens"], {"input": 10, "output": 5})
+        self.assertEqual(evaluation["rework_count"], 0)
+        # Fase 3, peça 1: resultado gravado em arquivo próprio.
+        result_file = result["result_file"]
+        self.assertTrue(result_file.endswith(
+            os.path.join("results", "MISS-TESTE-001.md")))
+        with open(result_file, encoding="utf-8") as fh:
+            self.assertIn("RESULTADO MISS-TESTE-001", fh.read())
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["result_file"], result_file)
+        self.assertTrue(record["result_sha256"])
+
+    def test_dry_run_posts_nothing(self):
+        self.enqueue()
+        client = FakeClient()
+        result = disp.dry_run(client, queue_dir=self.queue,
+                              state_path=self.state)
+        self.assertEqual(result["posts"], 0)
+        self.assertEqual(client.posts(), [])
+        self.assertFalse(os.path.exists(self.state))
+
+    def test_divergence_blocks_without_post(self):
+        self.enqueue(agent="Z")
+        client = FakeClient()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        self.assertEqual(client.posts(), [])
+
+    def test_paid_without_criterion_blocks_without_post(self):
+        self.enqueue(model_ref="opencode-go/deepseek-v4.1-flash")
+        client = FakeClient()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        self.assertEqual(client.posts(), [])
+
+    def test_paid_with_criterion_dispatches(self):
+        self.enqueue(model_ref="opencode-go/deepseek-v4.1-flash",
+                     paid_criterion="qualidade",
+                     paid_justification="tarefa exige qualidade")
+        client = FakeClient(model_id="deepseek-v4.1-flash",
+                            provider="opencode-go")
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["cost_category"], "included")
+        [evaluation] = disp.load_state(self.state)["evaluations"]
+        self.assertEqual(evaluation["selection"], "paid_included:qualidade")
+
+    def test_unknown_prompt_no_resend(self):
+        self.enqueue()
+        client = FakeClient(fail_prompt=True)
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        state = disp.load_state(self.state)
+        self.assertEqual(
+            state["missions"]["MISS-TESTE-001"]["state"], "UNKNOWN")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "unknown")
+        # Segunda tentativa: missão já registrada, nada é reenviado.
+        client2 = FakeClient()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client2)
+        self.assertEqual(client2.posts(), [])
+
+    def test_session_divergence_blocks_prompt(self):
+        self.enqueue()
+        client = FakeClient(model_id="outro-modelo")
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        self.assertEqual(len(client.posts()), 1)  # só a criação
+        state = disp.load_state(self.state)
+        self.assertEqual(
+            state["missions"]["MISS-TESTE-001"]["state"], "BLOCKED")
+
+    def test_wip_one_per_agent(self):
+        self.enqueue()
+        state = {"missions": {"MISS-ANTIGA": {
+            "mission_id": "MISS-ANTIGA", "agent": "A", "state": "RUNNING"}},
+            "evaluations": []}
+        disp._write_state(self.state, state)
+        client = FakeClient()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        self.assertEqual(client.posts(), [])
+
+    def test_empty_and_invalid_queue_fail_closed(self):
+        client = FakeClient()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        with open(os.path.join(self.queue, "bad.json"), "w") as fh:
+            fh.write("{não é json")
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        self.assertEqual(client.posts(), [])
+
+    def test_declared_permissions_must_start_with_deny(self):
+        self.enqueue(permission_profile="declared",
+                     permissions=[{"action": "*", "resource": "*",
+                                   "effect": "allow"}])
+        client = FakeClient()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        self.assertEqual(client.posts(), [])
+
+
+class LimitSwapTest(DispatcherTest):
+    """P1.4: troca em limite entre missões."""
+
+    def test_limit_marked_and_next_mission_other_model(self):
+        self.enqueue()
+        client = FakeClient(limit_models={"hy4-flash-free"})
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(client)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["state"], "BLOCKED_LIMIT")
+        limit = state["model_limits"]["opencode/hy4-flash-free"]
+        self.assertIn("429", limit["evidence"])
+        self.assertTrue(limit["cooldown_until"] > limit["limited_at"])
+        # Próximo despacho, sem intervenção: outro gratuito, conclui.
+        client2 = FakeClient()
+        result = self.dispatch(client2)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertEqual(result["model"]["skipped_limited"],
+                         ["opencode/hy4-flash-free"])
+        state = disp.load_state(self.state)
+        self.assertEqual(
+            state["missions"]["MISS-TESTE-001"]["attempt"], 2)
+        outcomes = [e["outcome"] for e in state["evaluations"]]
+        self.assertEqual(outcomes, ["failure", "success"])
+
+    def test_execution_limit_marks_cooldown_and_resumes(self):
+        # P1.5: limite na execução marca cooldown e retoma a MESMA
+        # missão em outro modelo, sem reenvio cego.
+        self.enqueue()
+        client = FakeClient(execution_limit=True)
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertEqual(result["attempts_used"], 2)
+        state = disp.load_state(self.state)
+        self.assertIn("opencode/hy4-flash-free", state["model_limits"])
+        outcomes = [e["outcome"] for e in state["evaluations"]]
+        self.assertEqual(outcomes, ["failure", "success"])
+
+    def test_pool_exhausted_falls_to_paid_with_criterion(self):
+        now = datetime.now(timezone.utc)
+        state = {"missions": {}, "evaluations": [], "model_limits": {
+            ref: {"limited_at": now.isoformat(),
+                  "cooldown_until": (now + timedelta(hours=1)).isoformat(),
+                  "evidence": "HTTP 429", "source_mission_id": "X"}
+            for ref in ("opencode/hy4-flash-free", "opencode/outro-free")}}
+        disp._write_state(self.state, state)
+        self.enqueue()
+        result = self.dispatch(FakeClient())
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"],
+                         "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(result["model"]["selection"],
+                         "paid_included:pool_esgotado")
+        [evaluation] = disp.load_state(self.state)["evaluations"]
+        self.assertEqual(evaluation["cost_category"], "included")
+
+    def test_pool_exhausted_without_paid_pauses(self):
+        catalog = {"data": [CATALOG["data"][0]]}  # só um gratuito
+        now = datetime.now(timezone.utc)
+        state = {"missions": {}, "evaluations": [], "model_limits": {
+            "opencode/hy4-flash-free": {
+                "limited_at": now.isoformat(),
+                "cooldown_until": (now + timedelta(hours=1)).isoformat(),
+                "evidence": "HTTP 429", "source_mission_id": "X"}}}
+        disp._write_state(self.state, state)
+        self.enqueue()
+        client = FakeClient(catalog=catalog)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.dispatch(client)
+        self.assertIn("pausado", str(ctx.exception))
+        self.assertEqual(client.posts(), [])
+
+    def test_cooldown_expired_releases_model(self):
+        past = datetime.now(timezone.utc) - timedelta(hours=2)
+        state = {"missions": {}, "evaluations": [], "model_limits": {
+            "opencode/hy4-flash-free": {
+                "limited_at": past.isoformat(),
+                "cooldown_until": (past + timedelta(hours=1)).isoformat(),
+                "evidence": "HTTP 429", "source_mission_id": "X"}}}
+        disp._write_state(self.state, state)
+        self.enqueue()
+        result = disp.dry_run(FakeClient(), queue_dir=self.queue,
+                              state_path=self.state, sleep=lambda s: None)
+        self.assertEqual(result["model"]["ref"], "opencode/hy4-flash-free")
+        self.assertEqual(result["model"]["skipped_limited"], [])
+
+    def test_dry_run_and_dispatch_select_same_after_warmup(self):
+        # Catálogo aquecendo: primeira leitura vazia, segunda completa.
+        self.enqueue()
+        empty = {"data": []}
+        dry_client = FakeClient(catalog_sequence=[empty, CATALOG])
+        dry = disp.dry_run(dry_client, queue_dir=self.queue,
+                           state_path=self.state, sleep=lambda s: None)
+        self.assertEqual(dry["catalog_reads"], 2)
+        self.assertEqual(dry_client.posts(), [])
+        dispatch_client = FakeClient(catalog_sequence=[empty, CATALOG])
+        result = self.dispatch(dispatch_client)
+        self.assertEqual(result["model"]["ref"], dry["model"]["ref"])
+        self.assertEqual(result["state"], "COMPLETED")
+
+    def test_rotation_distributes_between_missions(self):
+        self.enqueue()
+        first = self.dispatch(FakeClient())
+        self.enqueue("002.json", mission_id="MISS-TESTE-002", agent="B")
+        second = self.dispatch(FakeClient())
+        self.assertNotEqual(first["model"]["ref"], second["model"]["ref"])
+
+    def test_evaluation_failures_escalate_to_paid(self):
+        state = {"missions": {}, "model_limits": {}, "evaluations": [
+            {"mission_id": f"MISS-ANTIGA-{i}", "task_type": "docs",
+             "cost_category": "free", "outcome": "failure",
+             "model_ref": "opencode/hy4-flash-free"}
+            for i in (1, 2)]}
+        disp._write_state(self.state, state)
+        self.enqueue()
+        result = disp.dry_run(FakeClient(), queue_dir=self.queue,
+                              state_path=self.state, sleep=lambda s: None)
+        self.assertEqual(result["model"]["selection"],
+                         "paid_included:avaliacao")
+        self.assertIn("MISS-ANTIGA-1",
+                      result["model"]["paid_justification"])
+
+    def test_evaluation_escalation_with_zero_paid_cap_uses_free_pool(self):
+        # Campo 29/12/2026 (BL-093): teto pago zero + falhas históricas
+        # do gratuito pausava a fila com "pool esgotado" mesmo com 61
+        # gratuitos disponíveis. Teto zero = só gratuito, não para tudo.
+        state = {"missions": {}, "model_limits": {}, "evaluations": [
+            {"mission_id": f"MISS-ANTIGA-{i}", "task_type": "docs",
+             "cost_category": "free", "outcome": "failure",
+             "model_ref": "opencode/hy4-flash-free"}
+            for i in (1, 2, 3)]}
+        entry = disp.select_model({"task_type": "docs"}, CATALOG,
+                                  state=state, allow_paid=False)
+        self.assertEqual(entry["selection"], "pool_free_first")
+        self.assertEqual(entry["cost_category"], "free")
+
+    def test_cooldown_and_rotation_use_base_model_not_variant(self):
+        # Campo 29/12/2026: variantes do mesmo modelo vazio queimaram
+        # as 3 tentativas; cooldown de uma variante exclui a família.
+        now = datetime.now(timezone.utc)
+        catalog = {"data": [
+            {"providerID": "openrouter", "modelID": "vazio:free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1000000},
+             "variants": [{"id": "medium"}, {"id": "high"}]},
+            {"providerID": "opencode", "modelID": "outro-free",
+             "cost": [{"input": 0, "output": 0}],
+             "capabilities": {"toolcall": True}, "enabled": True,
+             "status": "active", "limit": {"context": 1048576},
+             "variants": [{"id": "none"}]}]}
+        state = {"missions": {}, "evaluations": [], "model_limits": {
+            "openrouter/vazio:free#medium": {
+                "limited_at": now.isoformat(),
+                "cooldown_until": (now + timedelta(hours=1)).isoformat(),
+                "evidence": "resposta vazia",
+                "source_mission_id": "MISS-X"}}}
+        entry = disp.select_model({"task_type": "docs"}, catalog,
+                                  state=state, allow_paid=False)
+        self.assertEqual(entry["ref"], "opencode/outro-free")
+
+    def test_classify_limit(self):
+        self.assertIsNotNone(disp.classify_limit(429, {}))
+        self.assertIsNotNone(disp.classify_limit(
+            503, {"error": "model overloaded"}))
+        self.assertIsNone(disp.classify_limit(
+            400, {"error": "invalid prompt id"}))
+        self.assertIsNone(disp.classify_limit(500, {"error": "boom"}))
+
+
+class MidTaskResumeTest(DispatcherTest):
+    """P1.5: troca no meio da tarefa, com checkpoint e reconciliação."""
+
+    def test_resume_other_model_completes_without_duplicating(self):
+        self.enqueue()
+        client = FakeClient(execution_limit=True)
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertEqual(result["attempts_used"], 2)
+        # Prompt de continuação carrega checkpoint e manda não repetir.
+        self.assertEqual(len(client.prompts), 2)
+        continuation = client.prompts[1]
+        self.assertIn("RETOMADA", continuation)
+        self.assertIn("CHECKPOINT", continuation)
+        self.assertIn("NÃO repita escrita já feita", continuation)
+        self.assertIn("parcial: li o kernel", continuation)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["attempt"], 2)
+        self.assertTrue(record["resumed_from_checkpoint"])
+        [checkpoint] = record["checkpoints"]
+        self.assertEqual(checkpoint["model_ref"], "opencode/hy4-flash-free")
+        self.assertTrue(
+            checkpoint["reconciliation"]["safe_to_resume"])
+        self.assertTrue(checkpoint["confirmed"]["prompt_accepted"])
+        self.assertFalse(checkpoint["confirmed"]["result_observed"])
+        outcomes = [(e["attempt"], e["outcome"])
+                    for e in state["evaluations"]]
+        self.assertEqual(outcomes, [(1, "failure"), (2, "success")])
+
+    def test_ambiguous_write_blocks_unknown(self):
+        self.enqueue(
+            permission_profile="declared",
+            permissions=[
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "edit", "resource": "*", "effect": "allow"}])
+        client = FakeClient(execution_limit=True, ambiguous_write=True)
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.dispatch(client)
+        self.assertIn("UNKNOWN", str(ctx.exception))
+        self.assertIn("escrita ambígua", str(ctx.exception))
+        # Nenhuma retomada: só criação + prompt da tentativa interrompida.
+        self.assertEqual(len(client.posts()), 2)
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["state"], "UNKNOWN")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "unknown")
+
+    def test_pool_exhausted_resumes_on_paid_with_criterion(self):
+        self.enqueue()
+        client = FakeClient(
+            execution_limit_models={"hy4-flash-free", "outro-free"})
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"],
+                         "opencode-go/deepseek-v4.1-flash")
+        self.assertEqual(result["model"]["selection"],
+                         "paid_included:pool_esgotado")
+        self.assertEqual(result["attempts_used"], 3)
+        state = disp.load_state(self.state)
+        self.assertEqual(len(state["evaluations"]), 3)
+        self.assertEqual(state["evaluations"][-1]["cost_category"],
+                         "included")
+
+    def test_attempt_cap_pauses_with_checkpoint(self):
+        self.enqueue()
+        client = FakeClient(
+            execution_limit_models={"hy4-flash-free", "outro-free"})
+        result = self.dispatch(client, max_attempts=2)
+        self.assertEqual(result["state"], "MODEL_LIMITED")
+        self.assertTrue(result["paused"])
+        self.assertEqual(result["attempts_used"], 2)
+        self.assertIn("teto de 2", result["block_reason"])
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(len(record["checkpoints"]), 2)
+        self.assertEqual(len(state["evaluations"]), 2)
+
+    def test_max_attempts_outside_safe_cap_rejected(self):
+        self.enqueue()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(FakeClient(), max_attempts=99)
+
+    def test_classify_risk_closed_list(self):
+        low = disp.classify_risk(
+            ["docs/operations/DISPATCHER.md",
+             ".opencode/scripts/test_coord_dispatcher.py"])
+        # teste dentro de .opencode/ é governança/automação: alto
+        self.assertEqual(low["risk"], "high")
+        low = disp.classify_risk(
+            ["docs/operations/DISPATCHER.md", "app/src/test/FooTest.kt"])
+        self.assertEqual(low, {"risk": "low",
+                               "qa_required": "one_reviewer",
+                               "risk_reason":
+                               "só docs não-governança e/ou testes"})
+        for paths in (None, [], ["docs/DECISIONS.md"],
+                      ["docs/operations/AGENT_KERNEL.md"],
+                      [".github/workflows/ci.yml"],
+                      ["app/src/main/java/Foo.kt"],
+                      ["docs/operations/DISPATCHER.md",
+                       "app/src/main/java/Foo.kt"]):
+            result = disp.classify_risk(paths)
+            self.assertEqual(result["risk"], "high", paths)
+            self.assertEqual(result["qa_required"],
+                             "author_ne_reviewer_full", paths)
+
+    def test_risk_recorded_in_mission_and_evaluation(self):
+        self.enqueue(paths=["docs/operations/DISPATCHER.md"])
+        result = self.dispatch(FakeClient())
+        self.assertEqual(result["state"], "COMPLETED")
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["risk"], "low")
+        self.assertEqual(record["qa_required"], "one_reviewer")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["risk"], "low")
+        self.assertEqual(evaluation["qa_required"], "one_reviewer")
+
+    def test_no_paths_defaults_high_and_list_shows_risk(self):
+        self.enqueue()
+        listing = disp.list_queue(self.queue, self.state)
+        [pending] = listing["pending"]
+        self.assertEqual(pending["risk"], "high")
+        self.assertEqual(pending["qa_required"],
+                         "author_ne_reviewer_full")
+
+    def test_invalid_paths_rejected(self):
+        self.enqueue(paths="docs/x.md")
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(FakeClient())
+
+
+class MeasurementFixesTest(DispatcherTest):
+    """Correções da medição real P1.7 (26/12/2026)."""
+
+    @staticmethod
+    def _effect(policy, action, resource):
+        # Última regra que casa vence; `*` casa inclusive `/`.
+        effect = "ask"
+        for rule in policy:
+            if fnmatch.fnmatchcase(action, rule["action"]) and \
+                    fnmatch.fnmatchcase(resource, rule["resource"]):
+                effect = rule["effect"]
+        return effect
+
+    def test_read_only_allows_relative_internal_read(self):
+        # MISS-P17-MEDICAO-001: recurso interno é relativo à location.
+        mission = disp.validate_mission({
+            "mission_id": "MISS-TESTE-001", "agent": "A",
+            "worktree": self.worktree, "scope": "somente leitura",
+            "instructions": "Leia.", "task_type": "docs",
+            "authorization_reference": "teste-1",
+            "paths": ["docs/operations/DISPATCHER.md"]})
+        policy = disp.permission_policy(mission)
+        self.assertEqual(self._effect(
+            policy, "read", "docs/operations/DISPATCHER.md"), "allow")
+        self.assertEqual(self._effect(
+            policy, "read", "docs/operations/AGENT_KERNEL.md"), "allow")
+        self.assertEqual(self._effect(
+            policy, "read", "/etc/passwd"), "deny")
+        self.assertEqual(self._effect(
+            policy, "read", "../segredo.txt"), "deny")
+        self.assertEqual(self._effect(policy, "read", ".env"), "deny")
+        self.assertEqual(self._effect(
+            policy, "read", "config/.env.local"), "deny")
+        self.assertEqual(self._effect(
+            policy, "edit", "docs/operations/DISPATCHER.md"), "deny")
+        self.assertEqual(self._effect(
+            policy, "shell", "cat docs/operations/DISPATCHER.md"),
+            "deny")
+        self.assertFalse(disp._write_capable(policy))
+
+    def test_keyboard_interrupt_polling_records_unknown(self):
+        # MISS-P17-MEDICAO-002: Ctrl+C no polling, sem traceback.
+        self.enqueue()
+        client = FakeClient(delay_result=5)
+
+        def interrupt(_seconds):
+            raise KeyboardInterrupt
+
+        with self.assertRaises(disp.DispatchError) as ctx:
+            disp.dispatch_next(
+                client, queue_dir=self.queue, state_path=self.state,
+                sleep=interrupt, poll_seconds=0, timeout_seconds=5)
+        self.assertIn("--status MISS-TESTE-001", str(ctx.exception))
+        self.assertIn("UNKNOWN", str(ctx.exception))
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["state"], "UNKNOWN")
+        self.assertTrue(record["interrupted_by_operator"])
+        self.assertEqual(record["session_id"], "ses_p13")
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "unknown")
+        # Nada reenviado: só criação + prompt já aceito.
+        self.assertEqual(len(client.posts()), 2)
+
+    def test_final_evidence_rereads_until_tokens_settle(self):
+        # MISS-P17-MEDICAO-003: resultado antes de idle/tokens.
+        self.enqueue()
+        client = FakeClient(stale_evidence_reads=2)
+        result = self.dispatch(client)
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["evidence_final"]["tokens"],
+                         {"input": 10, "output": 5})
+        self.assertEqual(result["evidence_final"]["time"]["idle"], 2)
+        [evaluation] = disp.load_state(self.state)["evaluations"]
+        self.assertEqual(evaluation["tokens"],
+                         {"input": 10, "output": 5})
+
+class FieldFailureTest(DispatcherTest):
+    """Falhas de campo de 26/12/2026: vazio, UNKNOWN preso, timeout."""
+
+    def test_empty_response_quarantined_and_resumed(self):
+        self.enqueue()
+        client = FakeClient(empty_models={"hy4-flash-free"})
+        result = self.dispatch(client, empty_grace_seconds=0)
+        # Sem Ctrl+C: quarentena do modelo vazio e retomada em outro.
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(result["model"]["ref"], "opencode/outro-free")
+        self.assertEqual(result["attempts_used"], 2)
+        state = disp.load_state(self.state)
+        limit = state["model_limits"]["opencode/hy4-flash-free"]
+        self.assertIn("resposta vazia", limit["evidence"])
+        self.assertTrue(limit["cooldown_until"] > limit["limited_at"])
+        record = state["missions"]["MISS-TESTE-001"]
+        [checkpoint] = record["checkpoints"]
+        self.assertEqual(checkpoint["interruption_kind"],
+                         "empty_response")
+        outcomes = [e["outcome"] for e in state["evaluations"]]
+        self.assertEqual(outcomes, ["failure", "success"])
+
+    def test_empty_evidence_requires_idle_and_zero_tokens(self):
+        base = {"time": {"busy": 1000, "idle": 1025},
+                "tokens": {"input": 0, "output": 0}}
+        self.assertIsNotNone(disp._empty_response_evidence(base))
+        working = {"time": {"busy": 1000}, "tokens": {"input": 0}}
+        self.assertIsNone(disp._empty_response_evidence(working))
+        answered = {"time": {"busy": 1000, "idle": 2000},
+                    "tokens": {"input": 10, "output": 5}}
+        self.assertIsNone(disp._empty_response_evidence(answered))
+
+    def test_close_unknown_frees_wip_without_resend(self):
+        self.enqueue()
+        with self.assertRaises(disp.DispatchError):
+            self.dispatch(FakeClient(fail_prompt=True))
+        self.assertEqual(disp.load_state(self.state)
+                         ["missions"]["MISS-TESTE-001"]["state"],
+                         "UNKNOWN")
+        close_client = FakeClient()
+        result = disp.close_unknown(
+            close_client, state_path=self.state,
+            mission_id="MISS-TESTE-001",
+            reason="reconciliado: sessão vazia, nada executado")
+        self.assertEqual(result["state"], "CLOSED_UNKNOWN")
+        self.assertEqual(result["previous_state"], "UNKNOWN")
+        self.assertEqual(close_client.posts(), [])
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertTrue(record["closure"]["read_only_reconciliation"])
+        [evaluation] = state["evaluations"]  # anotada, não duplicada
+        self.assertEqual(evaluation["outcome"], "unknown")
+        self.assertEqual(evaluation["closed_from_state"], "UNKNOWN")
+        # WIP liberado: nova missão do mesmo agente despacha.
+        self.enqueue("002.json", mission_id="MISS-TESTE-002")
+        result = self.dispatch(FakeClient())
+        self.assertEqual(result["state"], "COMPLETED")
+
+    def test_close_unknown_with_result_completes(self):
+        state = {"missions": {"MISS-TESTE-001": {
+            "mission_id": "MISS-TESTE-001", "agent": "A",
+            "state": "RUNNING", "session_id": "ses_p13",
+            "task_type": "docs", "attempt": 1,
+            "model": {"ref": "opencode/hy4-flash-free"}}},
+            "evaluations": [], "model_limits": {}}
+        disp._write_state(self.state, state)
+        client = FakeClient()
+        client.prompted = True
+        client.mission_id = "MISS-TESTE-001"
+        result = disp.close_unknown(client, state_path=self.state,
+                                    mission_id="MISS-TESTE-001")
+        self.assertEqual(result["state"], "COMPLETED")
+        self.assertEqual(client.posts(), [])
+        [evaluation] = disp.load_state(self.state)["evaluations"]
+        self.assertEqual(evaluation["outcome"], "success")
+
+    def test_close_terminal_rejected(self):
+        self.enqueue()
+        self.dispatch(FakeClient())
+        with self.assertRaises(disp.DispatchError):
+            disp.close_unknown(FakeClient(), state_path=self.state,
+                               mission_id="MISS-TESTE-001")
+
+    def _fake_clock(self, step=1.0):
+        ticks = {"now": 0.0}
+
+        def clock():
+            return ticks["now"]
+
+        def sleep(seconds):
+            ticks["now"] += step
+        return clock, sleep
+
+    def test_polling_timeout_unknown_with_progress(self):
+        self.enqueue()
+        clock, sleep = self._fake_clock()
+        result = disp.dispatch_next(
+            FakeClient(silent_models={"hy4-flash-free"}),
+            queue_dir=self.queue, state_path=self.state, sleep=sleep,
+            poll_seconds=0, timeout_seconds=3, clock=clock)
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertIn("timeout de polling", result["block_reason"])
+        self.assertIn("progresso observado", result["block_reason"])
+        self.assertIn("--close-unknown", result["block_reason"])
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertTrue(record["polling"]["progress_observed"])
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "unknown")
+
+    def test_polling_timeout_unknown_without_progress(self):
+        self.enqueue()
+        clock, sleep = self._fake_clock()
+        result = disp.dispatch_next(
+            FakeClient(silent_models={"hy4-flash-free"},
+                       silent_tokens={"input": 0, "output": 0}),
+            queue_dir=self.queue, state_path=self.state, sleep=sleep,
+            poll_seconds=0, timeout_seconds=3, clock=clock)
+        self.assertEqual(result["state"], "UNKNOWN")
+        self.assertIn("nenhum progresso", result["block_reason"])
+        record = disp.load_state(self.state)["missions"]["MISS-TESTE-001"]
+        self.assertFalse(record["polling"]["progress_observed"])
+
+    def test_timeout_must_be_positive(self):
+        self.enqueue()
+        with self.assertRaises(disp.DispatchError):
+            disp.dispatch_next(
+                FakeClient(), queue_dir=self.queue,
+                state_path=self.state, timeout_seconds=0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,186 @@
+# Despachante mínimo (P1.3–P1.6 + falhas de campo) — fila local, gatilho manual
+
+Coordenador único de despacho (D-015): o despachante despacha dentro
+do escopo autorizado de cada missão; o supervisor S só observa
+(SHADOW), sem proposta paralela obrigatória por missão.
+
+Script: `.opencode/scripts/coord_dispatcher.py`. Sem daemon de
+despacho: cada execução com `--dispatch-next` despacha **uma** missão.
+Sem a flag, é dry-run somente leitura (valida fila, WIP e modelo;
+nenhum POST). A Fase 1 da visão do aprovador (D-016) adiciona o
+**serviço sombra** (`coord_dispatcher_shadow.py`): dry-run contínuo via
+systemd de usuário, credencial cifrada e kill switch `PAUSED`, ainda
+sem nenhum POST — ver [SHADOW_SERVICE.md](SHADOW_SERVICE.md). A
+Fase 2 (fila que anda sozinha) está preparada e **desligada**:
+`coord_dispatcher_auto.py` só despacha com `auto.json`
+`"enabled": true` ao lado do estado, orçamento diário com teto de
+custo pago default 0 e kill switch `PAUSED`/parar o serviço — ver
+[AUTO_SERVICE.md](AUTO_SERVICE.md). Sem ativação do mantenedor,
+o gatilho continua manual. A Fase 3 (coordenador gerando a próxima
+missão) está preparada em modo proposta aprovada: ao concluir, o
+despachante grava `results/<mission_id>.md` e
+`coord_coordinator.py` propõe a próxima missão da receita
+diagnóstico→implementação→revisão→correção sem enfileirar sozinho
+— ver [PHASE3_COORDINATOR.md](PHASE3_COORDINATOR.md).
+
+## Fila
+
+Diretório local no Fedora (default
+`~/.local/state/better-talker/queue/`), um arquivo `*.json` por missão,
+despachadas em ordem de nome de arquivo. Formato:
+
+```json
+{
+  "mission_id": "MISS-EXEMPLO-001",
+  "agent": "A",
+  "worktree": "/home/guilherme/Documentos/better-talker/repo",
+  "scope": "somente leitura; nenhum arquivo editado",
+  "instructions": "Leia o kernel e resuma os gates duros.",
+  "task_type": "docs",
+  "authorization_reference": "P1.3-primeira-missao-2026-12-26"
+}
+```
+
+Campos opcionais:
+
+- `model_ref`: modelo exato (ex.: `opencode/hy4-flash-free`). Ausente =
+  gratuito do pool vivo por rotação de menor uso no melhor tier de
+  contexto (Free First / 1M Preferred). Pago da
+  franquia Go (ex.: `opencode-go/deepseek-v4.1-flash`) exige também
+  `paid_criterion` (`pool_esgotado` | `avaliacao` | `qualidade`) e
+  `paid_justification` — critério da D-014, registrado na avaliação.
+  Modelo fora do pool e fora da franquia Go é bloqueado sem enviar.
+- `permission_profile`: `read_only` (default: negar tudo, permitir
+  `question`, `read`/`glob`/`grep` internos — o recurso de `read` é o
+  caminho relativo à worktree; caminho absoluto externo, fuga com
+  `..` e `.env` negados; escrita negada) ou `declared`, com
+  `permissions` explícitas começando obrigatoriamente com `deny *`.
+- `coordinator`: metadados simples da Fase 3 (`cycle_id`, `item_id`,
+  `stage`, `step`, `author_agent`), preservados no registro para o
+  coordenador gerar a próxima missão e aplicar o teto por ciclo.
+- `paths`: caminhos que a missão pretende tocar. Alimenta o
+  classificador de risco da D-015 (lista fechada): baixo risco (docs
+  não-governança, testes fora de `.opencode/`) = `qa_required:
+  one_reviewer`; alto risco (produto, schema, TRUST, `.github/`,
+  `.opencode/`, governança, caminho fora da lista) =
+  `author_ne_reviewer_full`. Ausente = alto risco (falha fechado).
+  `risk`/`qa_required` ficam no registro da missão, na avaliação, no
+  `--list` e no dry-run.
+
+`agent` é o papel (`A`–`E`, `S`, `coordenador`); a sessão OpenCode usa o
+agente `build` com as permissões do perfil. WIP 1 por papel.
+
+## Estado e avaliação
+
+Fonte única local (default
+`~/.local/state/better-talker/dispatcher/state.json`, 0600): missões com
+estado (`PLANNED` → `DISPATCHING` → `RUNNING` → `COMPLETED` /
+`BLOCKED` / `UNKNOWN` / `RESULT_NOT_OBSERVED`) e `evaluations`, o
+registro da avaliação integrada da D-014 por missão terminal (modelo,
+categoria de custo, seleção/critério, custo e tokens observados,
+sucesso/falha/bloqueio/unknown, retrabalho a preencher na revisão).
+
+Missão já registrada no estado nunca é reenviada; `UNKNOWN` reconcilia
+com `--status MISSION_ID` (somente leitura). Ctrl+C durante o polling
+registra `UNKNOWN` interrompido pelo operador, sem traceback e sem
+reenvio — a sessão pode seguir rodando no servidor; reconciliar com
+`--status` antes de qualquer decisão. A evidência final é relida de
+forma limitada até idle e tokens/custo assentarem. O kernel da worktree vai
+embutido no prompt, com hash registrado; o resultado esperado começa
+com a linha `RESULTADO <mission_id>`.
+
+## Uso
+
+```bash
+python3 .opencode/scripts/coord_dispatcher.py --list
+python3 .opencode/scripts/coord_dispatcher.py \
+  --endpoint http://127.0.0.1:<porta> --auth-env COORD_PILOT_AUTH
+python3 .opencode/scripts/coord_dispatcher.py \
+  --endpoint http://127.0.0.1:<porta> --auth-env COORD_PILOT_AUTH \
+  --dispatch-next
+```
+
+Merge, schema, TRUST e release continuam só com autorização explícita
+do mantenedor; o despachante não mergeia nada.
+
+## Troca em limite entre missões (P1.4)
+
+Erro de rate limit/quota (HTTP 429, ou 402/503 com texto de
+limite/quota/capacidade, ou erro estruturado de limite durante a
+execução) marca o modelo como limitado no estado, com evidência,
+horário e cooldown (default 1h, `--cooldown-seconds`). A missão
+seguinte seleciona outro gratuito do pool automaticamente; pool
+gratuito esgotado (vazio ou todo em cooldown) cai em pago da franquia
+Go com critério `pool_esgotado` e justificativa registrados (D-014),
+ou pausa avisando, sem enviar nada, se nenhum pago elegível existir.
+Falhas repetidas do gratuito no mesmo `task_type` na avaliação
+integrada escalam direto ao pago com critério `avaliacao` e as
+missões citadas. Cooldown expirado libera o modelo.
+
+Rejeição definitiva antes da aceitação do prompt deixa a missão em
+`BLOCKED_LIMIT`, elegível para novo despacho em outro modelo (tentativa
+registrada, sem reenvio cego). Dry-run e despacho usam o mesmo caminho
+de seleção, com releitura limitada do catálogo quando o pool vem vazio
+(instância aquecendo após restart).
+
+## Troca no meio da tarefa (P1.5)
+
+Limite durante a execução não mata a missão: o despachante marca o
+cooldown, grava **checkpoint** no estado (missão, tentativa, sessão,
+modelo, evidência do limite, evidências finais, texto parcial e o que
+está confirmado — prompt aceito, resultado não observado, arquivos
+alterados no `git status` da worktree) e **reconcilia por leitura**
+antes de qualquer novo envio: modelo/location observados, permissões
+pendentes, mensagens legíveis e nenhuma escrita ambígua (ferramenta de
+escrita em andamento ou sem estado observado em perfil com escrita).
+
+- Reconciliação segura: retoma automaticamente em outro modelo do
+  pool — ou pago da franquia com critério D-014 se o pool esgotar —
+  com prompt de continuação (kernel + checkpoint) que manda verificar
+  o estado real da worktree e **não repetir o já feito**. A troca
+  automática dentro do pool/franquia pelo critério está aprovada pelo
+  plano/D-014; cada tentativa, incluindo a interrompida, entra na
+  avaliação integrada.
+- Escrita ambígua ou divergência na reconciliação: missão vira
+  `UNKNOWN`, bloqueia com motivo e nada é reenviado — decisão do
+  mantenedor, sem duplicar escrita.
+- Resultado que aparece na reconciliação conclui a missão sem retomar.
+- Teto de tentativas por missão: `--max-attempts` (default 3, máximo
+  seguro 5). Atingido o teto, pausa avisando com checkpoint
+  preservado; pool esgotado sem pago elegível também pausa sem enviar.
+
+## Falhas de campo de 26/12/2026 — correções
+
+Três falhas observadas na operação real do Fedora, corrigidas:
+
+1. **Modelo que devolve vazio** (`iceman-contributor-free`: prompt
+   aceito, sessão `idle` 25 ms após `busy`, zero tokens, nenhum
+   resultado — a missão só fechou com Ctrl+C). O polling agora lê a
+   evidência da sessão a cada volta; `idle` após `busy` com zero
+   tokens, passada a graça `--empty-grace-seconds` (default 15s),
+   declara resposta vazia: o modelo entra em quarentena/cooldown como
+   limitado, grava checkpoint, reconcilia por leitura e retoma em
+   outro modelo do pool (mesmo caminho da troca no meio da tarefa).
+   Sessão sem `idle` ou com qualquer token nunca é declarada vazia.
+2. **UNKNOWN segurando o WIP** (missões interrompidas consumiram os
+   agentes B e C). `--close-unknown MISSION_ID [--close-reason "..."]`
+   encerra oficialmente após reconciliação somente leitura: se o
+   resultado aparecer, fecha `COMPLETED`; senão fecha
+   `CLOSED_UNKNOWN` com evidência e motivo registrados no estado e na
+   avaliação (anotada, sem duplicar contagem), liberando o WIP do
+   agente. Nenhum POST, nenhum reenvio; missão encerrada nunca volta a
+   ser despachável. Também aceita `RESULT_NOT_OBSERVED`/`RUNNING`/
+   `DISPATCHING` reconciliados; estado terminal é recusado.
+3. **Timeout de polling** (`--timeout-seconds`, default 1800s por
+   tentativa): ao estourar sem resultado, a missão fecha `UNKNOWN`
+   honesto — não falha presumida — com a evidência de progresso
+   registrada (`polling` no estado: voltas, tokens, último progresso),
+   distinguindo sessão trabalhando (progresso observado) de sessão
+   travada/vazia sem progresso. O motivo indica `--status` para
+   reconciliar e `--close-unknown` para encerrar se confirmado.
+
+Correção de campo de 29/12/2026 (diagnóstico do BL-093): com teto de
+custo pago zero, a escalação por avaliação não pausa a fila — teto
+zero significa "só gratuito", e a seleção volta ao pool gratuito.
+Cooldown e rotação por menor uso valem pelo modelo base, sem variante:
+variante do mesmo modelo não é modelo diferente para trocar.

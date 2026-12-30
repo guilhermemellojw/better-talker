@@ -4,13 +4,8 @@ name: Roadmap status — gate host-only
 # Somente leitura: sem segredos, sem GITHUB_TOKEN, sem `gh`, sem push e sem
 # chamada ao workflow que cria PR. Não substitui a validação privilegiada
 # posterior na main — apenas barra deltas que já falham em host.
+# P0 (M1): gate sai dos PRs junto com o gerador (dispatch-only nos dois).
 on:
-  pull_request:
-    paths:
-      - '.github/workflows/roadmap-status.yml'
-      - '.github/workflows/roadmap-status-host-tests.yml'
-      - 'scripts/roadmap_status.py'
-      - 'tests/**'
   workflow_dispatch:
 
 permissions:

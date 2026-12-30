@@ -87,7 +87,7 @@ em arquivo gerenciado. A documentação oficial confirma que saídas grandes sã
 usa páginas de até 2.000 linhas/50 KiB e a configuração `tool_output` controla linhas/bytes.
 Nenhum limite global foi alterado.
 
-As páginas de contexto usam no máximo **10.000 bytes UTF-8 e 16 linhas**, incluindo metadados
+As páginas de contexto usam no máximo **10.000 bytes UTF-8 e 200 linhas**, incluindo metadados
 JSON abaixo do truncamento observado. O tamanho é verificado nos testes; a validação operacional
 deve confirmar que todas as páginas chegam ao modelo sem truncamento.
 

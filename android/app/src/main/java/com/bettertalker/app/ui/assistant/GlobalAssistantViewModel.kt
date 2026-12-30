@@ -130,7 +130,7 @@ class GlobalAssistantViewModel(
 
     private var generationJob: Job? = null
     private var readerJob: Job? = null
-
+    private var lastSpokenAssistantText: String? = null
     fun send(text: String, fromVoice: Boolean = false) {
         val clean = text.trim()
         if (clean.isBlank() || _busy.value) return
@@ -171,7 +171,9 @@ class GlobalAssistantViewModel(
     }
 
     fun speak(text: String) {
-        voiceRouter.speak(prepareForSpeech(text))
+        val prepared = prepareForSpeech(text)
+        if (prepared.isNotBlank()) lastSpokenAssistantText = prepared
+        voiceRouter.speak(prepared)
     }
 
     fun stopSpeaking() = voiceRouter.stop()
@@ -243,6 +245,27 @@ class GlobalAssistantViewModel(
                 action = GlobalTurnAction.CONFIGURE_AI,
             )
             GlobalRoute.Help -> reply(HELP_REPLY)
+            GlobalRoute.ReadLast -> {
+                val last = lastSpokenAssistantText?.takeIf { it.isNotBlank() }
+                    ?: _turns.value.lastOrNull { !it.fromMe && it.text.isNotBlank() }?.text?.let { prepareForSpeech(it) }
+                if (last.isNullOrBlank()) {
+                    reply("Não há resposta do assistente para ler agora.")
+                } else {
+                    speak(last)
+                }
+            }
+            GlobalRoute.RepeatLast -> {
+                val text = lastSpokenAssistantText?.takeIf { it.isNotBlank() }
+                    ?: _turns.value.lastOrNull { !it.fromMe && it.text.isNotBlank() }?.text?.let { prepareForSpeech(it) }
+                if (text.isNullOrBlank()) {
+                    reply("Ainda não há nada para repetir.")
+                } else {
+                    voiceRouter.speak(text)
+                }
+            }
+            GlobalRoute.ReadSpeech -> readSpeech()
+            GlobalRoute.ReadTopic -> reply("Informe qual tópico você quer ouvir (abra o Preparo e escolha o tópico) ou diga o nome do tópico.")
+            is GlobalRoute.ReadLibrary -> readLibrary(route.query)
             is GlobalRoute.Chat -> chat(route.text)
             is GlobalRoute.Confirm -> execute(route.pending)
             GlobalRoute.Cancel -> reply("Tudo bem.")
@@ -286,6 +309,25 @@ class GlobalAssistantViewModel(
         }
     }
 
+    private fun readSpeech() {
+        val noteId = boundNoteId.value
+        if (noteId.isNullOrBlank()) {
+            reply("Escolha um discurso primeiro (abra um esboço no Preparo ou diga “abrir meus esboços”).")
+            return
+        }
+        viewModelScope.launch {
+            val note = withContext(Dispatchers.IO) { db.noteDao().get(noteId) }
+            val text = note?.mdText?.trim().orEmpty()
+            if (text.isBlank()) {
+                reply("O discurso selecionado está vazio.")
+            } else {
+                // Limita para não falar demais de uma vez; P3 é incremento mínimo
+                val toSpeak = if (text.length > 2000) text.take(2000) + "… (trecho inicial)" else text
+                speak(toSpeak)
+            }
+        }
+    }
+
     private fun chat(text: String) {
         _busy.value = true
         generationJob = viewModelScope.launch {
@@ -295,13 +337,7 @@ class GlobalAssistantViewModel(
                 // snippet de retrieval. O reader continua mostrando o texto
                 // integral do índice.
                 val sourcesWithText = withContext(Dispatchers.IO) {
-                    library.sources.map { source ->
-                        val full = runCatching { libraryTool.read(source).body }
-                            .getOrNull()
-                            ?.takeIf { it.isNotBlank() }
-                            ?: source.snippet
-                        source.copy(promptText = full)
-                    }
+                    sourcesWithFullText(library)
                 }
                 val local = localLibraryReply(library)
                 if (local != null) {
@@ -313,8 +349,32 @@ class GlobalAssistantViewModel(
                     return@launch
                 }
 
+                // BL-098: leitura explícita sem texto legível é dita como
+                // indisponível, sem cair para provider nem citar snippet.
+                if (!GlobalIntentRouter.isNegatedText(text) &&
+                    GlobalIntentRouter.isExplicitReadLibraryIntent(text) &&
+                    library.libraryIntent && sourcesWithText.isEmpty()
+                ) {
+                    reply(library.message ?: "Não encontrei esse texto legível no acervo local.")
+                    return@launch
+                }
+
+                // BL-098: só leitura explícita e não negada responde do
+                // texto local em chat(); pergunta comum segue para provider.
+                if (!GlobalIntentRouter.isNegatedText(text) &&
+                    GlobalIntentRouter.isExplicitReadLibraryIntent(text) &&
+                    library.libraryIntent && sourcesWithText.isNotEmpty()
+                ) {
+                    reply(
+                        message = deterministicLibraryReply(sourcesWithText),
+                        sources = sourcesWithText,
+                    )
+                    return@launch
+                }
+
                 val remote = providerSource.resolveRemote(settings, app)
                 if (!providerSource.useRemoteRoute(remote)) {
+
                     reply(
                         message = localNoKeyReply(library),
                         action = GlobalTurnAction.CONFIGURE_AI,
@@ -413,6 +473,89 @@ class GlobalAssistantViewModel(
                 _busy.value = false
             }
         }
+    }
+
+    /**
+     * BL-098: leitura determinística do acervo local — busca e devolve o
+     * texto da fonte, sem provider e sem esboço/nota vinculada.
+     */
+    private fun readLibrary(query: String) {
+        _busy.value = true
+        generationJob = viewModelScope.launch {
+            try {
+                val library = withContext(Dispatchers.IO) { libraryTool.search(query) }
+                val local = localLibraryReply(library)
+                if (local != null) {
+                    reply(
+                        message = local,
+                        action = localLibraryAction(library),
+                        sources = emptyList(),
+                    )
+                    return@launch
+                }
+                if (library.sources.isEmpty()) {
+                    reply(library.message ?: "Não encontrei esse texto no acervo local.")
+                    return@launch
+                }
+                val sourcesWithText = withContext(Dispatchers.IO) {
+                    sourcesWithFullText(library)
+                }
+                if (sourcesWithText.isEmpty()) {
+                    reply(library.message ?: "Não encontrei esse texto legível no acervo local.")
+                    return@launch
+                }
+                reply(
+                    message = deterministicLibraryReply(sourcesWithText),
+                    sources = sourcesWithText,
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                reply("Não consegui ler o acervo local agora.")
+            } finally {
+                _busy.value = false
+            }
+        }
+    }
+
+    // BL-098: corpo vazio = fonte indisponível; não citar o snippet de
+    // retrieval como se fosse o texto legível da fonte.
+    private suspend fun sourcesWithFullText(library: GlobalLibraryResult): List<GlobalLibrarySource> {
+        val sources = ArrayList<GlobalLibrarySource>()
+        for (source in library.sources) {
+            val full = try {
+                libraryTool.read(source).body
+            } catch (_: Exception) {
+                null
+            }
+            val text = full?.takeIf { it.isNotBlank() } ?: continue
+            sources.add(source.copy(promptText = text))
+        }
+        return sources
+    }
+
+    private fun deterministicLibraryReply(sources: List<GlobalLibrarySource>): String {
+        val first = sources.first()
+        val unit = first.unitLabel?.let { " · $it" }.orEmpty()
+        val location = first.locationLabel.takeIf { it.isNotBlank() }
+            ?.let { " · $it" }.orEmpty()
+        val more = if (sources.size > 1) {
+            " Há mais ${sources.size - 1} fonte(s) em “Fontes”."
+        } else {
+            ""
+        }
+        val fullText = first.promptText?.takeIf { it.isNotBlank() }.orEmpty().trim()
+        if (fullText.isBlank()) {
+            return "Não encontrei esse texto legível no acervo local."
+        }
+        val text = fullText.take(600)
+        val truncatedSuffix = if (fullText.length > 600) {
+            "… (trecho inicial; texto completo em Fontes)"
+        } else {
+            ""
+        }
+        return "Segundo [Fonte 1] (${first.publicationTitle}$unit$location): " +
+            "“$text”$truncatedSuffix.$more"
     }
 
     private fun localLibraryReply(result: GlobalLibraryResult): String? = when (result.status) {
@@ -533,8 +676,12 @@ class GlobalAssistantViewModel(
             "Não consegui falar com a IA agora. Verifique a conexão e tente novamente."
         const val HELP_REPLY =
             "Posso listar e abrir esboços, criar um esboço novo, iniciar Treino/Palco " +
-                "e tirar dúvidas de oratória. Fale ou digite, por exemplo: " +
-                "“quais esboços tenho?”, “abrir o esboço Esperança” ou “iniciar treino”."
+                "e tirar dúvidas de oratória. Comandos de leitura (voz): " +
+                "“ler a última resposta” (última fala do assistente), " +
+                "“ler o discurso” (discurso/nota selecionado) e " +
+                "“ler o tópico selecionado”. " +
+                "Se não houver discurso/tópico, eu peço para você escolher. " +
+                "Exemplos: “quais esboços tenho?”, “abrir o esboço Esperança”, “iniciar treino”."
     }
 
     class Factory(

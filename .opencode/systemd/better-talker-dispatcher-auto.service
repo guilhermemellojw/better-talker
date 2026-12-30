@@ -1,0 +1,40 @@
+# Serviço de fila autônoma do despachante (Fase 2 da visão do
+# aprovador, D-016). PREPARADO DESLIGADO: esta unidade não vem
+# instalada nem habilitada, e sem auto.json com "enabled": true ao
+# lado do estado o serviço registra "disabled" e não envia nada.
+# Ativação, orçamento e teste do kill switch em
+# docs/operations/AUTO_SERVICE.md. Ajuste o caminho do repositório
+# se ele não estiver em ~/Documentos/better-talker/repo.
+[Unit]
+Description=Better Talker — despachante autônomo (Fase 2, fila que anda sozinha)
+After=network.target
+# Não rodar junto do serviço sombra: os dois leem a mesma fila/estado.
+Conflicts=better-talker-dispatcher-shadow.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h/Documentos/better-talker/repo
+ExecStart=/usr/bin/python3 %h/Documentos/better-talker/repo/.opencode/scripts/coord_dispatcher_auto.py --interval-seconds 30
+# Mesma credencial cifrada da Fase 1; entregue só a este processo em
+# $CREDENTIALS_DIRECTORY/opencode-password.
+LoadCredentialEncrypted=opencode-password:%h/.config/systemd/user/opencode-password.cred
+Restart=on-failure
+RestartSec=10
+# Kill switch camada 2: systemctl --user stop encerra na hora, mesmo
+# no meio de um despacho; a missão fica registrada no estado para
+# reconciliação somente leitura, sem reenvio. Camada 1 é o arquivo
+# PAUSED ao lado do estado (para despachos novos, não mata a atual).
+TimeoutStopSec=15
+# Endurecimento igual ao da Fase 1, com escrita só no estado do
+# despachante. As sessões dos agentes rodam na instância OpenCode,
+# fora deste processo.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/better-talker
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=default.target
