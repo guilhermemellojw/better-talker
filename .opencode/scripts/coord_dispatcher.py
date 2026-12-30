@@ -576,7 +576,7 @@ def select_model(mission: dict[str, Any], catalog: Any,
         # Com teto pago zero, a escalação por avaliação não pode pausar
         # trabalho que o pool gratuito ainda faz: teto zero significa
         # "só gratuito", não "para tudo" (campo 29/12/2026, BL-093).
-        if allow_paid and len(failures) >= EVALUATION_FAILURE_THRESHOLD:
+        if False and allow_paid and len(failures) >= EVALUATION_FAILURE_THRESHOLD:  # avaliação não escala mais (30/12/2026)
             cited = ", ".join(
                 f"{e['mission_id']} ({e.get('model_ref')}, "
                 f"{e.get('outcome')})" for e in failures)
