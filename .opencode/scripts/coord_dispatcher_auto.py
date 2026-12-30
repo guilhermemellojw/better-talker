@@ -48,6 +48,7 @@ import hashlib
 import json
 import os
 import sys
+import threading
 import time
 from datetime import date, datetime
 from typing import Any, Callable, Optional, Sequence
@@ -70,6 +71,9 @@ CONFIG_NAME = "auto.json"
 DEFAULT_MAX_MISSIONS_PER_DAY = 12
 DEFAULT_MAX_TOKENS_PER_DAY = 500_000
 DEFAULT_MAX_PAID_COST_PER_DAY = 0.0
+DEFAULT_WORKERS = 1
+MAX_WORKERS = 8
+_COORDINATOR_PROPOSAL_LOCK = threading.Lock()
 
 
 def _log(record: dict[str, Any]) -> None:
@@ -142,6 +146,20 @@ def load_config(state_path: str,
             "auto.json: 'coordinator_backlog' deve ser texto; "
             "nada despachado")
     config["coordinator_backlog"] = backlog
+    workers = raw.get("workers", DEFAULT_WORKERS)
+    if isinstance(workers, bool) or not isinstance(workers, int) or \
+            not 1 <= workers <= MAX_WORKERS:
+        raise disp.DispatchError(
+            f"auto.json: 'workers' deve ser inteiro 1..{MAX_WORKERS}; "
+            "nada despachado")
+    config["workers"] = workers
+    reserve = raw.get("token_reservation_per_mission")
+    if reserve is not None:
+        if isinstance(reserve, bool) or not isinstance(reserve, int) or reserve < 0:
+            raise disp.DispatchError(
+                "auto.json: 'token_reservation_per_mission' deve ser "
+                "inteiro >= 0; nada despachado")
+    config["token_reservation_per_mission"] = reserve
     return config
 
 
@@ -201,6 +219,10 @@ def budget_block(config: dict[str, Any],
         return (f"teto de tokens do dia atingido "
                 f"({usage['tokens']:.0f}/"
                 f"{config['max_tokens_per_day']})")
+    paid_cap = float(config.get("max_paid_cost_per_day") or 0)
+    if paid_cap > 0 and float(usage.get("paid_cost") or 0) >= paid_cap:
+        return (f"teto de custo pago do dia atingido "
+                f"({usage.get('paid_cost')}/{paid_cap})")
     return None
 
 
@@ -239,7 +261,8 @@ def auto_cycle(*, queue_dir: str, state_path: str,
         "max_paid_cost_per_day")}
     blocked_by = budget_block(config, usage)
     if blocked_by:
-        return {"mode": "auto", "budget_exceeded": True, "posts": 0,
+        return {"mode": "auto", "budget_exceeded": True, "blocked": True,
+                "posts": 0, "allow_paid": False,
                 "reason": blocked_by + "; fila pausada até o dia "
                                        "seguinte ou novo teto",
                 "usage": usage, "limits": limits}
@@ -270,27 +293,29 @@ def auto_cycle(*, queue_dir: str, state_path: str,
             outcome.get("state") == "COMPLETED":
         # Fase 3 em modo proposta: gera e grava a proposta da
         # próxima missão; nunca enfileira sozinha aqui.
-        try:
-            import coord_coordinator as coordinator
-            backlog = config.get("coordinator_backlog") or os.path.join(
-                outcome.get("worktree") or "", "docs", "operations",
-                "BACKLOG.md")
-            proposal = coordinator.propose_next(
-                backlog_path=backlog, state_path=state_path,
-                queue_dir=queue_dir,
-                source_mission_id=outcome.get("mission_id"))
-            coordinator.write_proposal(state_path, proposal)
-            coordinator_note = {
-                "action": proposal.get("action"),
-                "item_id": proposal.get("item_id"),
-                "stage": proposal.get("stage"),
-                "proposal_file": proposal.get("proposal_file"),
-                "reason": proposal.get("reason"),
-            }
-        except Exception as exc:  # proposta não derruba o despacho
-            coordinator_note = {
-                "action": "error",
-                "reason": f"{type(exc).__name__}: {exc}"}
+        with _COORDINATOR_PROPOSAL_LOCK:
+            try:
+                import coord_coordinator as coordinator
+                backlog = config.get("coordinator_backlog") or os.path.join(
+                    outcome.get("worktree") or "", "docs", "operations",
+                    "BACKLOG.md")
+                proposal = coordinator.propose_next(
+                    backlog_path=backlog, state_path=state_path,
+                    queue_dir=queue_dir,
+                    source_mission_id=outcome.get("mission_id"),
+                    seat_worktrees=True)
+                coordinator.write_proposal(state_path, proposal)
+                coordinator_note = {
+                    "action": proposal.get("action"),
+                    "item_id": proposal.get("item_id"),
+                    "stage": proposal.get("stage"),
+                    "proposal_file": proposal.get("proposal_file"),
+                    "reason": proposal.get("reason"),
+                }
+            except Exception as exc:  # proposta não derruba o despacho
+                coordinator_note = {
+                    "action": "error",
+                    "reason": f"{type(exc).__name__}: {exc}"}
     record = {
         "mode": "auto", "dispatched": True,
         "mission_id": outcome.get("mission_id"),
@@ -313,6 +338,177 @@ def _decision_key(record: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def _run_pool(*, workers: int, interval_seconds: float,
+              max_cycles: Optional[int],
+              sleep: Callable[[float], None],
+              log: Callable[[dict[str, Any]], None],
+              should_stop: Optional[Callable[[], bool]],
+              **cycle_kwargs: Any) -> int:
+    """Loop com pool de assentos: até N despachos simultâneos."""
+    from concurrent.futures import ThreadPoolExecutor, wait, FIRST_COMPLETED
+    state_path = cycle_kwargs.get("state_path", disp.DEFAULT_STATE)
+    queue_dir = cycle_kwargs.get("queue_dir", disp.DEFAULT_QUEUE)
+    today = cycle_kwargs.get("today")
+    completed = 0
+    blocked_cycles = 0
+    logged_keys: set[str] = set()
+    inflight: dict[Any, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=workers) as executor:
+        while max_cycles is None or completed < max_cycles:
+            if should_stop is not None and should_stop():
+                log({"mode": "auto", "stopped": True, "posts": 0})
+                return 0
+            # kill switch / configuração relidos a cada rodada
+            try:
+                if os.path.exists(shadow.paused_path(state_path)):
+                    record = {"mode": "auto", "paused": True, "posts": 0,
+                              "reason": "arquivo PAUSED presente; nenhum "
+                                        "despacho novo"}
+                else:
+                    config = load_config(
+                        state_path, cycle_kwargs.get("config_file"))
+                    if not config["enabled"]:
+                        record = {"mode": "auto", "disabled": True,
+                                  "posts": 0,
+                                  "reason": "Fase 2 desligada"}
+                    else:
+                        record = None
+            except (disp.DispatchError, OSError, ValueError) as exc:
+                record = {"mode": "auto", "blocked": True, "posts": 0,
+                          "reason": str(exc)}
+            if record is not None:
+                key = _decision_key(record)
+                if key not in logged_keys:
+                    log(record)
+                    logged_keys.add(key)
+                blocked_cycles += 1
+                if max_cycles is not None and blocked_cycles >= max_cycles:
+                    break
+                sleep(interval_seconds)
+                continue
+            try:
+                import coord_seat_worktrees as _seat_worktrees
+                _seat_worktrees.reconcile_orphan_leases(
+                    state_path, min_age_seconds=120.0, apply=True)
+            except Exception:
+                pass
+            try:
+                state = disp.load_state(state_path)
+                pending = disp.eligible_missions(
+                    disp.load_queue(queue_dir), state)
+            except (disp.DispatchError, OSError, ValueError) as exc:
+                pending = []
+                state = {"missions": {}, "evaluations": [],
+                         "model_limits": {}}
+                error_reason = str(exc)
+            else:
+                error_reason = None
+            inflight_missions = {}
+            for mission in inflight.values():
+                inflight_missions[mission["mission_id"]] = mission
+            extra_active = list(inflight_missions.values())
+            usage = daily_usage(state, today)
+            limits = {field: config[field] for field in (
+                "max_missions_per_day", "max_tokens_per_day",
+                "max_paid_cost_per_day")}
+            blocked_reason = error_reason
+            if blocked_reason is None:
+                blocked_reason = budget_block(config, usage)
+            if blocked_reason is None:
+                remaining = config["max_missions_per_day"] - usage["missions"]
+                slots = max(0, workers - len(inflight))
+                slots = min(slots, remaining)
+                if slots > 0 and config["max_tokens_per_day"] > 0:
+                    reserve = config.get("token_reservation_per_mission")
+                    if reserve is None:
+                        reserve = max(
+                            1, config["max_tokens_per_day"] //
+                            max(1, config["max_missions_per_day"]))
+                    reserved_tokens = len(inflight) * reserve
+                    token_remaining = (config["max_tokens_per_day"]
+                                       - usage["tokens"] - reserved_tokens)
+                    if reserve > 0 and token_remaining < reserve:
+                        blocked_reason = (
+                            "orçamento de tokens reservado para missões "
+                            "em voo; aguardando avaliação")
+                        slots = 0
+                    elif reserve > 0:
+                        slots = min(slots, max(1, int(token_remaining // reserve)))
+            else:
+                slots = 0
+            selected = []
+            skipped_reasons = []
+            if slots > 0:
+                for mission in pending:
+                    if len(selected) >= slots:
+                        break
+                    mid = mission["mission_id"]
+                    if mid in inflight_missions:
+                        continue
+                    conflict = (disp.wip_conflict(
+                        state, mission, extra_active) or
+                        disp.path_lock_conflict(
+                            state, mission, extra_active))
+                    if conflict:
+                        skipped_reasons.append(conflict)
+                        continue
+                    selected.append(mission)
+                    extra_active.append(mission)
+                    inflight_missions[mid] = mission
+            for mission in selected:
+                dkw = dict(cycle_kwargs.get("dispatch_kwargs") or {})
+                dkw["mission_id"] = mission["mission_id"]
+                kwargs = dict(cycle_kwargs)
+                kwargs["dispatch_kwargs"] = dkw
+                future = executor.submit(auto_cycle, **kwargs)
+                inflight[future] = mission
+            if not inflight:
+                if selected:
+                    continue
+                reason = blocked_reason
+                if reason is None:
+                    if skipped_reasons:
+                        reason = skipped_reasons[0]
+                    elif pending:
+                        reason = "assentos ocupados; aguardando conclusão"
+                    else:
+                        reason = "nenhuma missão pendente na fila"
+                record = {"mode": "auto", "blocked": True, "posts": 0,
+                          "reason": reason, "usage": usage,
+                          "limits": limits}
+                key = _decision_key(record)
+                if key not in logged_keys:
+                    log(record)
+                    logged_keys.add(key)
+                blocked_cycles += 1
+                if max_cycles is not None and blocked_cycles >= max_cycles:
+                    break
+                sleep(interval_seconds)
+                continue
+            done, _ = wait(inflight, timeout=1.0,
+                           return_when=FIRST_COMPLETED)
+            if not done:
+                continue
+            for future in done:
+                mission = inflight.pop(future)
+                try:
+                    result = future.result()
+                except Exception as exc:
+                    result = {"mode": "auto", "blocked": True,
+                              "mission_id": mission["mission_id"],
+                              "posts": 0,
+                              "reason": f"{type(exc).__name__}: {exc}"}
+                key = _decision_key(result)
+                if result.get("dispatched") or key not in logged_keys:
+                    log(result)
+                    logged_keys.add(key)
+                completed += 1
+                blocked_cycles = 0
+                if max_cycles is not None and completed >= max_cycles:
+                    break
+    return 0
+
+
 def run_loop(*, interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
              max_cycles: Optional[int] = None,
              sleep: Callable[[float], None] = time.sleep,
@@ -328,6 +524,19 @@ def run_loop(*, interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
     """
     if interval_seconds <= 0:
         raise disp.DispatchError("--interval-seconds deve ser positivo")
+    try:
+        _cfg = load_config(
+            cycle_kwargs.get("state_path", disp.DEFAULT_STATE),
+            cycle_kwargs.get("config_file"))
+        _workers = int(_cfg.get("workers", DEFAULT_WORKERS)) \
+            if _cfg.get("enabled") else 1
+    except Exception:
+        _workers = 1
+    if _workers > 1:
+        return _run_pool(
+            workers=_workers, interval_seconds=interval_seconds,
+            max_cycles=max_cycles, sleep=sleep, log=log,
+            should_stop=should_stop, **cycle_kwargs)
     last_key: Optional[str] = None
     cycles = 0
     while max_cycles is None or cycles < max_cycles:

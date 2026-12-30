@@ -111,12 +111,759 @@ class VisualPanelTest(unittest.TestCase):
         self.assertIn("desk working", page)
         self.assertIn("desk sleeping", page)
         self.assertIn("manifest.webmanifest", page)
-        self.assertIn("/api/session?mission=", page)
+        self.assertIn("/api/session?mission=", coord_panel.PAGE_JS)
+        self.assertIn('href="/static/panel.css?v=', page)
+        self.assertIn('src="/static/panel.js?v=', page)
 
     def test_session_without_session_id_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             result = coord_panel.session_messages("X", pathlib.Path(tmp))
         self.assertFalse(result["ok"])
+
+class PanelUxTest(unittest.TestCase):
+    def _snap(self):
+        return {
+            "paused": False,
+            "usage": {"missions": 22, "tokens": 1487395, "paid_cost": 0.0},
+            "pending_queue": [],
+            "pending_proposals": [{
+                "file": "proposta.json",
+                "data": {
+                    "action": "propose",
+                    "mission": {
+                        "mission_id": "MISS-X-002", "agent": "A",
+                        "instructions": "fazer algo", "paths": ["a.py"],
+                        "scope": "somente leitura",
+                    },
+                    "coordinator": {"item_id": "BL-1", "stage": "revisao"},
+                },
+            }],
+            "auto_config": {"max_missions_per_day": 80,
+                            "max_tokens_per_day": 5000000,
+                            "max_paid_cost_per_day": 0.5},
+            "coordinator_config": {"max_missions_per_cycle": 30},
+            "escalations": [],
+            "open_prs": [{
+                "number": 115, "title": "titulo", "url": "https://x/115",
+                "ci": "🟢 verde",
+            }],
+            "results": [{"file": "r.md", "verdict_line": "RESULTADO APROVADO"}],
+            "missions": [
+                {"mission_id": f"M{i}", "state": "MODEL_LIMITED",
+                 "agent": "A" if i % 2 else "B", "attempt": 1,
+                 "model": "m", "block_reason": "limite do modelo",
+                 "when": "2026-12-30T12:00:00+00:00", "session_id": "s"}
+                for i in range(7)
+            ],
+        }
+
+    def test_render_uses_new_layout_and_accessibility(self):
+        page = coord_panel.render(self._snap())
+        for needle in (
+            'data-region="attention"', 'data-region="budget"',
+            'data-region="prs"', 'aria-live="polite"',
+            'role="dialog"', 'href="/static/panel.css?v=',
+            'src="/static/panel.js?v=',
+            '<label for="start-item">', '<label for="start-paths">',
+            'Fechar PR', 'Fazer merge', 'Confirmar ação',
+            'Ver outras 5 missões limitadas', 'Descartar',
+            'action="/discard-mission"',
+        ):
+            self.assertIn(needle, page)
+        self.assertIn("prefers-reduced-motion", coord_panel.PAGE_CSS)
+        self.assertNotIn("location.reload", page)
+        self.assertNotIn("location.reload", coord_panel.PAGE_JS)
+        self.assertNotIn(">Excluir<", page)
+
+    def test_render_escapes_untrusted_values(self):
+        snap = self._snap()
+        snap["missions"][0]["mission_id"] = "<script>alert(1)</script>"
+        snap["missions"][0]["block_reason"] = "<img src=x onerror=1>"
+        page = coord_panel.render(snap)
+        self.assertNotIn("<script>alert(1)</script>", page)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", page)
+        self.assertNotIn("<img src=x onerror=1>", page)
+
+    def test_pt_br_formatting_helpers(self):
+        self.assertEqual(coord_panel._compact_tokens(1_487_395), "1,49 mi")
+        self.assertEqual(coord_panel._fmt_brl(0.5), "US$ 0,50")
+        self.assertEqual(coord_panel._state_label("MODEL_LIMITED"),
+                         "Limite do modelo")
+
+    def test_result_content_reads_and_rejects_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "results").mkdir()
+            (root / "results" / "M1.md").write_text(
+                "RESULTADO M1 — Veredito: APROVADO\n", encoding="utf-8")
+            ok = coord_panel.result_content("M1.md", root)
+            self.assertTrue(ok["ok"])
+            self.assertIn("APROVADO", ok["text"])
+            self.assertFalse(coord_panel.result_content("../state.json", root)["ok"])
+            self.assertFalse(coord_panel.result_content("/etc/passwd", root)["ok"])
+            self.assertFalse(coord_panel.result_content("nao-existe.md", root)["ok"])
+
+    def test_render_result_viewer_actions(self):
+        snap = self._snap()
+        snap["missions"][0]["result_file"] = "/tmp/resultados/M1.md"
+        snap["escalations"] = [{
+            "file": "esc.json",
+            "data": {"reason": "pronto_para_merge",
+                     "pr_url": "https://example.invalid/pr/9"},
+        }]
+        page = coord_panel.render(snap)
+        self.assertIn('data-result-file="r.md"', page)
+        self.assertIn('data-result-file="M1.md"', page)
+        self.assertIn('id="result-panel"', page)
+        self.assertIn('/api/result?file=', coord_panel.PAGE_JS)
+        self.assertIn("Escalações pendentes", page)
+        self.assertIn("Fazer merge", page)
+
+    def test_agent_animation_state_matches_latest_activity(self):
+        old_limited = {"mission_id": "MISS-OLD-LIM", "state": "MODEL_LIMITED",
+                       "agent": "A", "attempt": 3, "model": "m"}
+        completed = {"mission_id": "MISS-NEW-OK", "state": "COMPLETED",
+                     "agent": "A", "attempt": 1, "model": "m"}
+        # Ordenação do snapshot: mais recente primeiro. Um limit antigo não
+        # pode deixar o agente "dormindo" depois de uma missão concluída.
+        self.assertEqual(
+            coord_panel._agent_status([completed, old_limited], "A")["state"],
+            "idle")
+        # Se o limit é o registro mais recente do agente, ele aparece limitado.
+        self.assertEqual(
+            coord_panel._agent_status([old_limited, completed], "A")["state"],
+            "limited")
+        # Uma missão ativa sempre vence registro histórico.
+        running = {"mission_id": "MISS-RUN", "state": "RUNNING",
+                   "agent": "A", "attempt": 1, "model": "m"}
+        status = coord_panel._agent_status(
+            [old_limited, completed, running], "A")
+        self.assertEqual(status["state"], "working")
+        self.assertIn("Executando MISS-RUN", status["text"])
+        page = coord_panel.render({
+            "paused": False, "usage": {}, "pending_queue": [],
+            "pending_proposals": [], "auto_config": {},
+            "coordinator_config": {}, "escalations": [],
+            "open_prs": [], "results": [],
+            "missions": [completed, old_limited],
+        })
+        self.assertIn('data-agent="A"', page)
+        self.assertIn("avatar idle", page)
+        self.assertIn("Ocioso", page)
+
+    def test_scene_state_endpoint_uses_current_activity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "dispatcher").mkdir()
+            (root / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {
+                    "MISS-OLD-LIM": {
+                        "state": "MODEL_LIMITED", "agent": "A",
+                        "dispatched_at": "2026-12-29T10:00:00+00:00",
+                    },
+                    "MISS-NEW-OK": {
+                        "state": "COMPLETED", "agent": "A",
+                        "finished_at": "2026-12-30T10:00:00+00:00",
+                    },
+                    "MISS-RUN-B": {
+                        "state": "RUNNING", "agent": "B",
+                        "dispatched_at": "2026-12-30T10:05:00+00:00",
+                    },
+                },
+            }))
+            scene = coord_panel._scene_state(root)
+            self.assertEqual(scene["agents"]["A"]["state"], "idle")
+            self.assertEqual(scene["agents"]["B"]["state"], "working")
+            self.assertIn("/api/agents", coord_panel.PAGE_JS)
+
+    def test_seat_key_requires_worktrees_root(self):
+        self.assertEqual(coord_panel._seat_key(
+            "/tmp/state/worktrees/worker-1"), "worker-1")
+        self.assertIsNone(coord_panel._seat_key(
+            "/tmp/fake/worker-1"))
+        self.assertIsNone(coord_panel._seat_key(
+            "/tmp/state/worktrees/other"))
+
+    def test_action_messages_are_specific(self):
+        self.assertEqual(coord_panel.action_message(
+            "/pause", {"ok": True}, {}), "Fila pausada.")
+        self.assertEqual(coord_panel.action_message(
+            "/merge", {"ok": True, "merged": 115}, {}),
+            "PR #115 mergeado.")
+        msg = coord_panel.action_message(
+            "/merge", {"ok": False, "error": "checks não estão verdes"}, {})
+        self.assertIn("checks não estão verdes", msg)
+        self.assertIn("merge", msg)
+
+
+class MultiProjectTest(unittest.TestCase):
+    def _make_config(self, root):
+        state = root / "state-bt"
+        (state / "dispatcher").mkdir(parents=True)
+        (state / "dispatcher" / "auto.json").write_text(
+            json.dumps({"enabled": True, "workers": 2}))
+        (state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-RUN": {"state": "RUNNING", "agent": "A", "attempt": 1,
+                             "model": {"ref": "m#high"},
+                             "worktree": str(root / "state" / "worktrees" / "worker-1"),
+                             "dispatched_at": "2026-12-30T12:00:00+00:00",
+                             "session_id": "ses_x"},
+                "MISS-LIM": {"state": "MODEL_LIMITED", "agent": "B",
+                             "attempt": 2, "block_reason": "limite",
+                             "worktree": str(root / "state" / "worktrees" / "worker-2"),
+                             "finished_at": "2026-12-29T12:00:00+00:00"},
+            },
+            "evaluations": [],
+        }))
+        (state / "results").mkdir()
+        (state / "results" / "R1.md").write_text("RESULTADO R1 — APROVADO\n")
+        repo_bt = root / "repo-bt"
+        repo_bt.mkdir()
+        repo_ha = root / "repo-ha"
+        repo_ha.mkdir()
+        config = {
+            "version": 1,
+            "default_project": "bt",
+            "projects": [
+                {"id": "bt", "name": "Better Talker", "monogram": "BT",
+                 "color": "#3b82f6", "repo_path": str(repo_bt),
+                 "github": "", "state_dir": str(state),
+                 "backlog_path": "docs/operations/BACKLOG.md",
+                 "capabilities": {"automation": True, "actions": True,
+                                  "budget": True}},
+                {"id": "ha", "name": "HealthAgentForms", "monogram": "HA",
+                 "color": "#10b981", "repo_path": str(repo_ha),
+                 "github": "", "state_dir": None, "backlog_path": None,
+                 "capabilities": {"automation": False, "actions": False,
+                                  "budget": False},
+                 "unavailable_reason": "automação ainda não configurada"},
+            ],
+        }
+        path = root / "projects.json"
+        path.write_text(json.dumps(config), encoding="utf-8")
+        return path
+
+    def test_registry_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            path = self._make_config(root)
+            registry = coord_panel.load_projects(path)
+            self.assertEqual(registry["default_project"], "bt")
+            self.assertEqual(len(registry["projects"]), 2)
+            bad = json.loads(path.read_text())
+            bad["projects"].append(dict(bad["projects"][0]))
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                coord_panel.load_projects(path)
+            bad = json.loads(path.read_text())
+            bad["default_project"] = "nao-existe"
+            path.write_text(json.dumps(bad))
+            with self.assertRaises(ValueError):
+                coord_panel.load_projects(path)
+
+    def test_overview_aggregates_and_read_only_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            registry = coord_panel.load_projects(self._make_config(root))
+            overview = coord_panel.collect_overview(registry, include_github=False)
+            self.assertEqual(len(overview["projects"]), 2)
+            by_id = {p["id"]: p for p in overview["projects"]}
+            self.assertTrue(by_id["bt"]["automation"]["configured"])
+            self.assertEqual(by_id["bt"]["automation"]["active_seats"], 1)
+            self.assertFalse(by_id["ha"]["automation"]["configured"])
+            self.assertIn("automação", by_id["ha"]["availability"]["reason"])
+            self.assertEqual(len(overview["seats"]), 2)
+            self.assertEqual(len(overview["attention"]), 1)
+            item = overview["attention"][0]
+            self.assertEqual(item["project_id"], "bt")
+            self.assertIn("resume", item["actions"])
+            self.assertIn("discard", item["actions"])
+            # projeto sem automação não gera atenção nem assento
+            self.assertFalse(any(s["project_id"] == "ha"
+                                 for s in overview["seats"]))
+
+    def test_pages_render_and_project_read_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            registry = coord_panel.load_projects(self._make_config(root))
+            overview = coord_panel.collect_overview(registry, include_github=False)
+            pages = [
+                coord_panel._render_overview_page(registry, overview),
+                coord_panel._render_projects_page(registry, overview),
+                coord_panel._render_agents_page(registry, overview),
+                coord_panel._render_attention_page(registry, overview),
+                coord_panel._render_history_page(registry, overview),
+            ]
+            for page in pages:
+                self.assertIn("Central de operações", page)
+                self.assertIn('class="bottom-nav"', page)
+            self.assertIn("HealthAgentForms", pages[0])
+            self.assertIn('data-seat-id="worker-1"', pages[2])
+            self.assertIn("MISS-LIM", pages[3])
+            self.assertIn('data-result-project="bt"', pages[4])
+            bt = coord_panel.get_project(registry, "bt")
+            ha = coord_panel.get_project(registry, "ha")
+            bt_entry = next(e for e in overview["entries"]
+                            if e["project"]["id"] == "bt")
+            bt_page = coord_panel._render_project_page(
+                registry, bt, bt_entry["snapshot"], bt_entry["summary"])
+            self.assertIn("Better Talker — painel de aprovação", bt_page)
+            self.assertNotIn("&lt;span class=", bt_page)
+            ha_entry = next(e for e in overview["entries"]
+                            if e["project"]["id"] == "ha")
+            ha_page = coord_panel._render_project_page(
+                registry, ha, None, ha_entry["summary"])
+            self.assertIn("Automação não configurada", ha_page)
+            self.assertIn("somente leitura", ha_page)
+
+    def test_agents_api_includes_all_projects(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            registry = coord_panel.load_projects(self._make_config(root))
+            data = coord_panel.agents_api("bt", registry)
+            self.assertEqual(data["project_id"], "bt")
+            self.assertEqual(len(data["seats"]), 2)
+            self.assertEqual(len(data["all_seats"]), 2)
+            states = {s["id"]: s["state"] for s in data["seats"]}
+            self.assertEqual(states["worker-1"], "working")
+            self.assertEqual(states["worker-2"], "limited")
+            ha = coord_panel.agents_api("ha", registry)
+            self.assertEqual(ha["seats"], [])
+            self.assertEqual(len(ha["all_seats"]), 2)
+
+
+class HandlerHttpTest(unittest.TestCase):
+    def setUp(self):
+        import os, threading
+        from http.server import HTTPServer
+        from unittest import mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.tmp.name)
+        self.state = self.root / "state-bt"
+        (self.state / "dispatcher").mkdir(parents=True)
+        (self.state / "dispatcher" / "auto.json").write_text(
+            json.dumps({"enabled": True, "workers": 2}))
+        (self.state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-RUN": {"state": "RUNNING", "agent": "A", "attempt": 1,
+                             "model": {"ref": "m#high"},
+                             "worktree": str(self.state / "worktrees" / "worker-1"),
+                             "dispatched_at": "2026-12-30T12:00:00+00:00"},
+                "MISS-LIM": {"state": "MODEL_LIMITED", "agent": "B",
+                             "attempt": 2, "block_reason": "limite",
+                             "worktree": str(self.state / "worktrees" / "worker-2"),
+                             "finished_at": "2026-12-29T12:00:00+00:00"},
+            },
+            "evaluations": [],
+        }))
+        (self.state / "results").mkdir()
+        (self.state / "results" / "R1.md").write_text("RESULTADO R1 — APROVADO\n")
+        (self.state / "proposals").mkdir()
+        repo_bt = self.root / "repo-bt"
+        repo_bt.mkdir()
+        repo_ha = self.root / "repo-ha"
+        repo_ha.mkdir()
+        self.config = self.root / "projects.json"
+        self.config.write_text(json.dumps({
+            "version": 1, "default_project": "bt",
+            "projects": [
+                {"id": "bt", "name": "Better Talker", "monogram": "BT",
+                 "color": "#3b82f6", "repo_path": str(repo_bt),
+                 "github": "o/bt", "state_dir": str(self.state),
+                 "backlog_path": "docs/operations/BACKLOG.md",
+                 "capabilities": {"automation": True, "actions": True,
+                                  "budget": True}},
+                {"id": "ha", "name": "HealthAgentForms", "monogram": "HA",
+                 "color": "#10b981", "repo_path": str(repo_ha),
+                 "github": "", "state_dir": None, "backlog_path": None,
+                 "capabilities": {"automation": False, "actions": False,
+                                  "budget": False},
+                 "unavailable_reason": "automação ainda não configurada"},
+            ],
+        }))
+        self.old_env = os.environ.get("BETTER_TALKER_PANEL_CONFIG")
+        os.environ["BETTER_TALKER_PANEL_CONFIG"] = str(self.config)
+        self.patchers = [
+            mock.patch.object(coord_panel, "_open_prs", return_value=[]),
+            mock.patch.object(coord_panel, "_pr_state", return_value=None),
+        ]
+        for patcher in self.patchers:
+            patcher.start()
+        self.server = HTTPServer(("127.0.0.1", 0), coord_panel.Handler)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(
+            target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        import os
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
+        for patcher in reversed(self.patchers):
+            patcher.stop()
+        if self.old_env is None:
+            os.environ.pop("BETTER_TALKER_PANEL_CONFIG", None)
+        else:
+            os.environ["BETTER_TALKER_PANEL_CONFIG"] = self.old_env
+        self.tmp.cleanup()
+
+    def get(self, path):
+        import urllib.error, urllib.request
+        url = f"http://127.0.0.1:{self.port}{path}"
+        try:
+            with urllib.request.urlopen(url, timeout=5) as resp:
+                return resp.status, resp.read().decode()
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode()
+            exc.close()
+            return exc.code, body
+
+    def post_json(self, path, data):
+        import urllib.error, urllib.parse, urllib.request
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{self.port}{path}",
+            data=urllib.parse.urlencode(data).encode(),
+            headers={"Accept": "application/json"}, method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                return resp.status, json.loads(resp.read().decode())
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode()
+            exc.close()
+            return exc.code, body
+
+    def test_get_routes_and_apis(self):
+        for path in ("/", "/projetos", "/projetos/bt", "/projetos/ha",
+                     "/agentes", "/atencao", "/historico"):
+            status, body = self.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertIn("Central de operações", body, path)
+        status, body = self.get("/projetos/bt")
+        self.assertIn("Better Talker — painel de aprovação", body)
+        self.assertIn('name="project" value="bt"', body)
+        status, body = self.get("/projetos/ha")
+        self.assertIn("Automação não configurada", body)
+        status, body = self.get("/api/projects")
+        data = json.loads(body)
+        self.assertEqual(data["default_project"], "bt")
+        self.assertEqual([p["id"] for p in data["projects"]], ["bt", "ha"])
+        status, body = self.get("/api/projects/bt/snapshot")
+        data = json.loads(body)
+        self.assertTrue(data["configured"])
+        self.assertEqual(len(data["snapshot"]["missions"]), 2)
+        status, body = self.get("/api/projects/ha/snapshot")
+        data = json.loads(body)
+        self.assertFalse(data["configured"])
+        self.assertIsNone(data["snapshot"])
+        self.assertEqual(self.get("/api/projects/nope/snapshot")[0], 404)
+        status, body = self.get("/api/agents?all=1&project=bt")
+        data = json.loads(body)
+        self.assertEqual(data["project_id"], "bt")
+        self.assertEqual({s["id"]: s["state"] for s in data["seats"]},
+                         {"worker-1": "working", "worker-2": "limited"})
+        self.assertEqual(len(data["all_seats"]), 2)
+        self.assertEqual(self.get("/api/agents?project=nope")[0], 404)
+        status, body = self.get("/api/attention")
+        data = json.loads(body)
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["items"][0]["kind"], "model_limited")
+        self.assertEqual(data["items"][0]["actions"], ["resume", "discard"])
+        status, body = self.get("/api/result?project=bt&file=R1.md")
+        self.assertTrue(json.loads(body)["ok"])
+        status, body = self.get("/api/result?project=ha&file=R1.md")
+        self.assertFalse(json.loads(body)["ok"])
+        status, body = self.get(
+            "/api/result?project=bt&file=../dispatcher/state.json")
+        self.assertFalse(json.loads(body)["ok"])
+        status, body = self.get("/api/snapshot?project=bt")
+        self.assertIn("missions", json.loads(body))
+        self.assertFalse(json.loads(self.get("/api/snapshot?project=ha")[1])["ok"])
+        self.assertEqual(self.get("/api/snapshot?project=nope")[0], 404)
+        status, body = self.get("/api/session?project=bt&mission=MISS-RUN")
+        self.assertFalse(json.loads(body)["ok"])
+        status, body = self.get("/api/session?project=ha&mission=X")
+        self.assertFalse(json.loads(body)["ok"])
+        # PWA: casca offline, assets estáticos, service worker e manifest
+        status, body = self.get("/offline")
+        self.assertEqual(status, 200)
+        self.assertIn("Sem conexão", body)
+        self.assertIn("bt-panel-last-sync", body)
+        status, body = self.get("/static/panel.css")
+        self.assertEqual(status, 200)
+        self.assertIn("prefers-reduced-motion", body)
+        status, body = self.get("/static/panel.js")
+        self.assertEqual(status, 200)
+        self.assertIn("/api/session?mission=", body)
+        self.assertIn("serviceWorker.register('/sw.js')", body)
+        status, body = self.get("/sw.js")
+        self.assertEqual(status, 200)
+        self.assertIn("bt-panel-shell-", body)
+        self.assertIn("/offline", body)
+        self.assertIn("url.pathname.startsWith('/api/')", body)
+        status, body = self.get("/manifest.webmanifest")
+        manifest = json.loads(body)
+        self.assertEqual(len(manifest["shortcuts"]), 4)
+        self.assertIn("maskable", manifest["icons"][0]["purpose"])
+        status, body = self.get("/")
+        self.assertIn('href="/static/panel.css?v=', body)
+        self.assertIn('src="/static/panel.js?v=', body)
+        self.assertEqual(self.get("/rota-inexistente")[0], 404)
+
+    def test_post_read_only_default_actions_and_mocked_merge(self):
+        from unittest import mock
+        status, data = self.post_json("/pause", {"project": "ha"})
+        self.assertEqual(status, 200)
+        self.assertFalse(data["ok"])
+        self.assertIn("somente leitura", data["message"])
+        self.assertFalse((self.state / "PAUSED").exists())
+        status, data = self.post_json("/pause", {"project": "bt"})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["message"], "Fila pausada.")
+        self.assertTrue((self.state / "PAUSED").exists())
+        status, data = self.post_json("/resume", {"project": "bt"})
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["message"], "Fila retomada.")
+        self.assertFalse((self.state / "PAUSED").exists())
+        status, data = self.post_json("/approve", {
+            "project": "bt", "file": "nao-existe.json"})
+        self.assertFalse(data["ok"])
+        self.assertIn("proposta não encontrada", data["message"])
+        with mock.patch.object(
+                coord_panel, "merge_pr",
+                return_value={"ok": True, "merged": 9}) as mocked:
+            status, data = self.post_json("/merge", {
+                "project": "bt", "pr_url": "https://x/pull/9"})
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["message"], "PR #9 mergeado.")
+            mocked.assert_called_once()
+            kwargs = mocked.call_args.kwargs
+            self.assertEqual(kwargs["repo_slug"], "o/bt")
+            self.assertEqual(kwargs["state_dir"], self.state)
+        with mock.patch.object(coord_panel, "merge_pr") as mocked:
+            status, data = self.post_json("/merge", {
+                "project": "ha", "pr_url": "https://x/pull/9"})
+            self.assertFalse(data["ok"])
+            mocked.assert_not_called()
+        with mock.patch.object(
+                coord_panel, "discard_mission",
+                return_value={"ok": True, "mission_id": "MISS-LIM",
+                              "state": "DISCARDED"}) as mocked:
+            status, data = self.post_json("/discard-mission", {
+                "project": "bt", "mission_id": "MISS-LIM"})
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["message"], "Missão MISS-LIM descartada.")
+            mocked.assert_called_once()
+        with mock.patch.object(coord_panel, "discard_mission") as mocked:
+            status, data = self.post_json("/discard-mission", {
+                "project": "ha", "mission_id": "MISS-LIM"})
+            self.assertFalse(data["ok"])
+            mocked.assert_not_called()
+        self.assertEqual(self.post_json("/nao-existe", {})[0], 404)
+
+
+class BackgroundAndActionsTest(unittest.TestCase):
+    def test_bg_cached_is_non_blocking_and_refreshes(self):
+        import threading, time
+        cache = {}
+        started = threading.Event()
+        release = threading.Event()
+        def loader():
+            started.set()
+            release.wait(2)
+            return "v1"
+        t0 = time.time()
+        self.assertIsNone(coord_panel._bg_cached(cache, "k", 60, loader))
+        self.assertLess(time.time() - t0, 0.2)
+        self.assertTrue(started.wait(1))
+        release.set()
+        deadline = time.time() + 2
+        while cache["k"][2] and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(coord_panel._bg_cached(cache, "k", 60, loader), "v1")
+        # valor antigo é devolvido imediatamente enquanto atualiza em fundo
+        cache["k"] = (time.time() - 1000, "v1", False)
+        started2 = threading.Event()
+        release2 = threading.Event()
+        def loader2():
+            started2.set()
+            release2.wait(2)
+            return "v2"
+        t0 = time.time()
+        self.assertEqual(coord_panel._bg_cached(cache, "k", 60, loader2), "v1")
+        self.assertLess(time.time() - t0, 0.2)
+        self.assertTrue(started2.wait(1))
+        release2.set()
+        deadline = time.time() + 2
+        while cache["k"][2] and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(coord_panel._bg_cached(cache, "k", 60, loader2), "v2")
+
+    def test_github_counts_uses_background_cache(self):
+        import subprocess, time
+        from unittest import mock
+        coord_panel._GITHUB_COUNT_CACHE.clear()
+        calls = []
+        def fake_run(cmd, **kwargs):
+            calls.append(cmd)
+            if "pr" in cmd:
+                out = '[{"number": 1}, {"number": 2}]'
+            else:
+                out = '[{"number": 1}]'
+            return subprocess.CompletedProcess(cmd, 0, out, "")
+        with mock.patch.object(coord_panel.subprocess, "run", side_effect=fake_run):
+            self.assertEqual(coord_panel._github_counts(
+                {"github": "fake/repo"}), (None, None))
+            deadline = time.time() + 2
+            while True:
+                cached = coord_panel._GITHUB_COUNT_CACHE.get("fake/repo")
+                if cached and not cached[2]:
+                    break
+                if time.time() > deadline:
+                    self.fail("cache não atualizou")
+                time.sleep(0.01)
+            self.assertEqual(coord_panel._github_counts(
+                {"github": "fake/repo"}), (2, 1))
+        self.assertEqual(coord_panel._github_counts({"github": ""}), (None, None))
+        coord_panel._GITHUB_COUNT_CACHE.clear()
+
+    def test_merge_and_close_pr_with_fake_runner(self):
+        import subprocess
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            calls = []
+            def runner(cmd, **kwargs):
+                calls.append(cmd)
+                if "view" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({
+                            "state": "OPEN", "mergeable": "MERGEABLE",
+                            "statusCheckRollup": [], "title": "T"}), "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            result = coord_panel.merge_pr(
+                "https://github.com/o/r/pull/7", runner=runner,
+                repo_slug="o/r", state_dir=root)
+            self.assertTrue(result["ok"])
+            self.assertEqual(result["merged"], 7)
+            self.assertTrue((root / "approvals.jsonl").is_file())
+            self.assertTrue(all("o/r" in cmd for cmd in calls))
+            def bad_runner(cmd, **kwargs):
+                calls.append(cmd)
+                if "view" in cmd:
+                    return subprocess.CompletedProcess(
+                        cmd, 0, json.dumps({
+                            "state": "OPEN", "mergeable": "MERGEABLE",
+                            "statusCheckRollup": [{
+                                "status": "COMPLETED",
+                                "conclusion": "FAILURE"}],
+                            "title": "T"}), "")
+                return subprocess.CompletedProcess(cmd, 0, "", "")
+            before = len(calls)
+            bad = coord_panel.merge_pr(
+                "https://github.com/o/r/pull/8", runner=bad_runner,
+                repo_slug="o/r", state_dir=root)
+            self.assertFalse(bad["ok"])
+            self.assertIn("checks", bad["error"])
+            self.assertEqual(len(calls) - before, 1)
+            closed = coord_panel.close_pr(
+                "https://github.com/o/r/pull/7", runner=runner,
+                repo_slug="o/r")
+            self.assertTrue(closed["ok"])
+            self.assertEqual(closed["closed"], 7)
+            self.assertIn("o/r", calls[-1])
+
+    def test_start_item_and_approve_use_project_paths(self):
+        import subprocess
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            state = root / "state"
+            (state / "proposals").mkdir(parents=True)
+            (state / "proposals" / "p.json").write_text("{}")
+            ok = subprocess.CompletedProcess([], 0, "proposta gerada\n", "")
+            with mock.patch.object(coord_panel.subprocess, "run",
+                                   return_value=ok) as mocked:
+                result = coord_panel.start_item(
+                    "BL-090", "a.py b.py", repo=root)
+                self.assertTrue(result["ok"])
+                cmd = mocked.call_args.args[0]
+                self.assertIn(str(root / ".opencode/scripts/coord_coordinator.py"), cmd)
+                self.assertIn("--seat-worktrees", cmd)
+                self.assertIn("--paths", cmd)
+                self.assertIn("a.py", cmd)
+                result = coord_panel.approve_proposal(
+                    "p.json", state_dir=state, repo=root)
+                self.assertTrue(result["ok"])
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--approve-proposal", cmd)
+                self.assertIn(str(state / "proposals" / "p.json"), cmd)
+            self.assertFalse(coord_panel.start_item("invalido", "", repo=root)["ok"])
+
+    def test_panel_discard_mission_and_resume_guard(self):
+        import subprocess
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "dispatcher").mkdir()
+            (root / "queue").mkdir()
+            (root / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {
+                    "M-DISC": {"mission_id": "M-DISC", "state": "DISCARDED"},
+                    "M-LIM": {"mission_id": "M-LIM", "state": "MODEL_LIMITED"},
+                },
+                "evaluations": [], "model_limits": {},
+            }))
+            guard = coord_panel.resume_mission("M-DISC", root)
+            self.assertFalse(guard["ok"])
+            self.assertIn("DISCARDED", guard["error"])
+            payload = json.dumps({
+                "mode": "discard_mission", "state": "DISCARDED",
+                "previous_state": "MODEL_LIMITED",
+                "closure": {"action": "discard"}})
+            ok = subprocess.CompletedProcess([], 0, payload, "")
+            with mock.patch.object(coord_panel.subprocess, "run",
+                                   return_value=ok) as mocked:
+                result = coord_panel.discard_mission(
+                    "M-LIM", "motivo teste", state_dir=root, repo=root)
+                self.assertTrue(result["ok"])
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--discard-mission", cmd)
+                self.assertIn("M-LIM", cmd)
+                self.assertIn("--discard-reason", cmd)
+                self.assertIn("motivo teste", cmd)
+            bad = subprocess.CompletedProcess(
+                [], 2, json.dumps({"blocked": True, "reason": "estado ativo"}), "")
+            with mock.patch.object(coord_panel.subprocess, "run",
+                                   return_value=bad):
+                result = coord_panel.discard_mission(
+                    "M-LIM", state_dir=root, repo=root)
+                self.assertFalse(result["ok"])
+                self.assertIn("estado ativo", result["error"])
+
+    def test_config_fallback_and_invalid_json(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            fallback = coord_panel.load_projects(root / "nao-existe.json")
+            self.assertEqual(fallback["source"], "fallback")
+            self.assertEqual(fallback["default_project"], "better-talker")
+            bad = root / "bad.json"
+            bad.write_text("{invalido")
+            safe = coord_panel.safe_load_projects(bad)
+            self.assertEqual(safe["source"], "fallback")
+            self.assertIn("config_error", safe)
+            cfg = root / "traversal.json"
+            cfg.write_text(json.dumps({
+                "version": 1, "default_project": "x",
+                "projects": [{
+                    "id": "x", "name": "X", "repo_path": str(root),
+                    "state_dir": None, "backlog_path": "../fora.md",
+                    "capabilities": {"automation": False},
+                }],
+            }))
+            with self.assertRaises(ValueError):
+                coord_panel.load_projects(cfg)
+
 
 if __name__ == "__main__":
     unittest.main()

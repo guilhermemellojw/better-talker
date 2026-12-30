@@ -28,6 +28,8 @@ somente leitura; item bloqueado/aguardando-decisão não vira missão.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -40,6 +42,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import coord_dispatcher as disp  # noqa: E402
+import coord_seat_worktrees as seat_worktrees_mod  # noqa: E402
+import coord_build_gate as build_gate  # noqa: E402
 
 CONFIG_NAME = "coordinator.json"
 # Calibração de 27/12/2026 a partir do ciclo BL-098: 6 missões não
@@ -273,12 +277,21 @@ def _other_agent(exclude: Sequence[str]) -> str:
     raise disp.DispatchError("sem agente disponível fora da exclusão")
 
 
+def _build_permission_rules(worktree: str) -> list[dict[str, str]]:
+    command = build_gate.build_command(worktree)
+    return [
+        {"action": "bash", "resource": command, "effect": "allow"},
+        {"action": "shell", "resource": command, "effect": "allow"},
+    ]
+
+
 def _declared_permissions(worktree: str,
                           paths: Sequence[str]) -> list[dict[str, str]]:
     """Escrita só nos paths declarados; deny total primeiro."""
     policy = [
         {"action": "*", "resource": "*", "effect": "deny"},
         {"action": "question", "resource": "*", "effect": "allow"},
+        *_build_permission_rules(worktree),
     ]
     for path in paths:
         for action in ("read", "grep", "edit"):
@@ -286,6 +299,44 @@ def _declared_permissions(worktree: str,
                            "effect": "allow"})
             policy.append({"action": action,
                            "resource": os.path.join(worktree, path),
+                           "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": path.rstrip("/") + "/**",
+                           "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": os.path.join(
+                               worktree, path.rstrip("/")) + "/**",
+                           "effect": "allow"})
+    policy += [
+        {"action": "read", "resource": "*.env", "effect": "deny"},
+        {"action": "read", "resource": "*.env.*", "effect": "deny"},
+        {"action": "external_directory", "resource": "*",
+         "effect": "deny"},
+    ]
+    return policy
+
+
+def _diagnosis_permissions(worktree: str,
+                           paths: Sequence[str]) -> list[dict[str, str]]:
+    """Diagnóstico: leitura + compilação, sem edit/write nos paths."""
+    policy = [
+        {"action": "*", "resource": "*", "effect": "deny"},
+        {"action": "question", "resource": "*", "effect": "allow"},
+        *_build_permission_rules(worktree),
+    ]
+    for path in paths:
+        for action in ("read", "grep"):
+            policy.append({"action": action, "resource": path,
+                           "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": os.path.join(worktree, path),
+                           "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": path.rstrip("/") + "/**",
+                           "effect": "allow"})
+            policy.append({"action": action,
+                           "resource": os.path.join(
+                               worktree, path.rstrip("/")) + "/**",
                            "effect": "allow"})
     policy += [
         {"action": "read", "resource": "*.env", "effect": "deny"},
@@ -342,8 +393,10 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         "nem toque nenhum outro arquivo, sem commit, sem push, sem "
         "PR, sem merge, sem schema/TRUST/release. ")
     if stage == "diagnostico":
+        build_cmd = build_gate.build_command(worktree)
         instructions = common + (
-            "Diagnóstico somente leitura: confirme ou negue o defeito "
+            f"Diagnóstico com compilação: rode exatamente o comando "
+            f"`{build_cmd}` e confirme ou negue o defeito "
             "na main atual com arquivo e linhas, onde ele nasce, o "
             "delta mínimo sugerido sem aplicar e sobreposição com "
             "itens da mesma família se visível nos paths. Veredito "
@@ -354,8 +407,9 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             "— nunca só no fim, para um corte da resposta não "
             "perder o essencial. Depois detalhe arquivo, linhas e "
             "delta mínimo sugerido.")
-        scope = f"somente leitura; diagnóstico do {item['id']}"
-        profile, permissions = "read_only", None
+        scope = f"compilação; diagnóstico do {item['id']}"
+        profile = "declared"
+        permissions = _diagnosis_permissions(worktree, paths)
     elif stage == "implementacao":
         instructions = common + (
             "Implementação a partir do diagnóstico anterior (abaixo): "
@@ -378,18 +432,18 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             f"RESSALVAS' ou 'RESULTADO {mission_id} — Veredito: "
             "REPROVADO' — nunca só no fim, para um corte da "
             "resposta não perder o essencial. Depois detalhe "
-            "critério a critério, com correção pontual sugerida "
-            "para cada defeito, sem aplicar. Não aprove por "
+            "critério a critério, listando TODOS os defeitos como grafo: "
+            "cada defeito é um nó com arquivo/linhas e dependências de outros nós, sem aplicar. Não aprove por "
             f"cortesia.\n\nResultado anterior:\n{excerpt}")
         scope = f"somente leitura; revisão independente do {item['id']}"
         profile, permissions = "read_only", None
     else:  # correcao
         instructions = common + (
-            "Correção pontual a partir da revisão anterior (abaixo): "
-            "corrija somente os defeitos apontados, nos paths "
+            "Correção agrupada do grafo de defeitos da revisão anterior (abaixo): "
+            "corrija TODOS os defeitos do grafo numa única missão, nos paths "
             "declarados, sem ampliar o delta. Nova revisão será de "
             f"outro agente.\n\nRevisão anterior:\n{excerpt}")
-        scope = f"escrita somente em {paths_text}; correção pontual"
+        scope = f"escrita somente em {paths_text}; correção agrupada"
         profile = "declared"
         permissions = _declared_permissions(worktree, paths)
     if stage == "revisao":
@@ -461,6 +515,18 @@ def _full_paths(item: dict[str, Any], worktree: str) -> list[str]:
     return paths
 
 
+def _next_cycle_id(item_id: str, state: dict[str, Any]) -> str:
+    prefix = f"{item_id}-ciclo-"
+    highest = 0
+    for record in (state.get("missions") or {}).values():
+        cid = str(((record or {}).get("coordinator") or {}).get("cycle_id") or "")
+        if cid.startswith(prefix):
+            suffix = cid[len(prefix):]
+            if suffix.isdigit():
+                highest = max(highest, int(suffix))
+    return f"{prefix}{highest + 1}"
+
+
 def propose_next(*, backlog_path: str, state_path: str,
                  queue_dir: Optional[str] = None,
                  results_dir: Optional[str] = None,
@@ -468,30 +534,43 @@ def propose_next(*, backlog_path: str, state_path: str,
                  item_id: Optional[str] = None,
                  worktree: Optional[str] = None,
                  paths: Optional[list[str]] = None,
-                 config_file: Optional[str] = None) -> dict[str, Any]:
+                 config_file: Optional[str] = None,
+                 seat_worktrees: bool = False,
+                 workers: Optional[int] = None) -> dict[str, Any]:
     """Propõe a próxima missão da receita; não enfileira nada."""
     config = load_config(state_path, config_file)
     items = load_backlog(backlog_path)
     state = disp.load_state(state_path)
     source = None
+
+    def escalate(reason: str, *, item: Optional[dict] = None,
+                 source: Optional[dict] = None) -> dict[str, Any]:
+        if seat_worktrees:
+            cid = ((source or {}).get("coordinator") or {}).get("cycle_id")
+            if cid:
+                try:
+                    seat_worktrees_mod.release_cycle_seat(state_path, cid)
+                except Exception:
+                    pass
+        return _escalation(reason, item=item, source=source)
     result_text = None
     if source_mission_id:
         source = state.get("missions", {}).get(source_mission_id)
         if source is None:
-            return _escalation(
+            return escalate(
                 f"missão {source_mission_id} sem registro no estado; "
                 "nada a coordenar sem evidência")
         if source.get("state") in ("UNKNOWN", "CLOSED_UNKNOWN",
                                    "RESULT_NOT_OBSERVED", "RUNNING",
                                    "DISPATCHING"):
-            return _escalation(
+            return escalate(
                 f"missão {source_mission_id} está "
                 f"{source.get('state')}; UNKNOWN nunca é reenviado "
                 "nem fechado automaticamente — reconcilie somente "
                 "leitura com --status e decida o encerramento",
                 source=source)
         if source.get("state") != "COMPLETED":
-            return _escalation(
+            return escalate(
                 f"missão {source_mission_id} terminou "
                 f"{source.get('state')} "
                 f"({source.get('block_reason')}); coordenador não "
@@ -499,7 +578,7 @@ def propose_next(*, backlog_path: str, state_path: str,
                 source=source)
         result_text, _ = read_result_text(state_path, source, results_dir)
         if not result_text:
-            return _escalation(
+            return escalate(
                 f"resultado de {source_mission_id} não encontrado em "
                 "arquivo nem no estado; rode --export-results ou "
                 "reconcilie antes de coordenar", source=source)
@@ -512,16 +591,16 @@ def propose_next(*, backlog_path: str, state_path: str,
                                         "scope")))
             item_id = found.group(1) if found else None
         if not item_id:
-            return _escalation(
+            return escalate(
                 "item do backlog não identificável na missão de "
                 "origem; informe --item explicitamente", source=source)
     item = find_item(items, item_id) if item_id else next_ready_item(items)
     if item is None:
-        return _escalation(
+        return escalate(
             f"item {item_id!r} fora do backlog ou nenhum item pronto; "
             "reconciliar backlog antes de coordenar", source=source)
     if item["state"] in ("bloqueado", "aguardando-decisão"):
-        return _escalation(
+        return escalate(
             f"item {item['id']} está {item['state']} "
             f"({item['dependencies'] or item['decision']}); não vira "
             "missão sem destravar", item=item, source=source)
@@ -529,11 +608,15 @@ def propose_next(*, backlog_path: str, state_path: str,
     if decision_blob and "so o merge" not in decision_blob and \
             "só o merge" not in item.get("decision", "") and \
             any(word in decision_blob for word in ESCALATION_KEYWORDS):
-        return _escalation(
+        return escalate(
             f"item {item['id']} pede decisão do mantenedor "
             f"({item['decision']}); coordenador não decide",
             item=item, source=source)
     worktree = worktree or (source or {}).get("worktree")
+    if seat_worktrees:
+        source_worktree = (source or {}).get("worktree")
+        if source_worktree and os.path.isdir(source_worktree):
+            worktree = os.path.abspath(source_worktree)
     if not worktree:
         # docs/operations/BACKLOG.md -> raiz da worktree.
         candidate = os.path.abspath(os.path.join(
@@ -542,25 +625,25 @@ def propose_next(*, backlog_path: str, state_path: str,
         if os.path.isfile(os.path.join(candidate, disp.KERNEL_REL)):
             worktree = candidate
     if not worktree or not os.path.isdir(worktree):
-        return _escalation(
+        return escalate(
             "worktree ausente/inexistente; informe --worktree",
             item=item, source=source)
     paths = paths or (source or {}).get("paths") or \
         _full_paths(item, worktree)
     if not paths:
-        return _escalation(
+        return escalate(
             f"paths do item {item['id']} são parciais/ambíguos no "
             "backlog; informe --paths fechados para não adivinhar "
             "escopo", item=item, source=source)
     if source is None:
         stage = "diagnostico"
         agent = "A"
-        cycle_id = f"{item['id']}-ciclo-1"
+        cycle_id = _next_cycle_id(item["id"], state)
         step = 1
     else:
         previous_stage = stage_of(source)
         if previous_stage is None:
-            return _escalation(
+            return escalate(
                 f"etapa da missão {source_mission_id} não "
                 "identificável; receita não anda por adivinhação",
                 item=item, source=source)
@@ -569,14 +652,14 @@ def propose_next(*, backlog_path: str, state_path: str,
         step = int(coordinator.get("step") or 1) + 1
         usage = cycle_usage(state, cycle_id)
         if usage["missions"] >= config["max_missions_per_cycle"]:
-            return _escalation(
+            return escalate(
                 f"teto do ciclo {cycle_id} atingido "
                 f"({usage['missions']}/"
                 f"{config['max_missions_per_cycle']} missões); "
                 "decisão do mantenedor para continuar",
                 item=item, source=source)
         if usage["tokens"] >= config["max_tokens_per_cycle"]:
-            return _escalation(
+            return escalate(
                 f"teto de tokens do ciclo {cycle_id} atingido "
                 f"({usage['tokens']:.0f}/"
                 f"{config['max_tokens_per_cycle']}); decisão do "
@@ -584,13 +667,13 @@ def propose_next(*, backlog_path: str, state_path: str,
         if previous_stage == "diagnostico":
             confirmed = diagnosis_confirmed(result_text or "")
             if confirmed is False:
-                return _escalation(
+                return escalate(
                     "diagnóstico não confirmou o defeito; fechar/"
                     "repriorizar o item é decisão do mantenedor, "
                     "não implementação automática",
                     item=item, source=source)
             if confirmed is None:
-                return _escalation(
+                return escalate(
                     "diagnóstico ambíguo (sem 'defeito confirmado/"
                     "não confirmado'); escalando em vez de adivinhar",
                     item=item, source=source)
@@ -599,7 +682,7 @@ def propose_next(*, backlog_path: str, state_path: str,
         elif previous_stage == "revisao":
             verdict = verdict_of(result_text or "")
             if verdict is None:
-                return _escalation(
+                return escalate(
                     "revisão sem veredito explícito; escalando em "
                     "vez de interpretar", item=item, source=source)
             if verdict == "aprovado":
@@ -625,20 +708,36 @@ def propose_next(*, backlog_path: str, state_path: str,
             stage = NEXT_STAGE[previous_stage]
             # Revisão: autor diferente do revisor, sempre.
             agent = _other_agent([source.get("agent")])
-    mission = build_mission(
-        item=item, stage=stage, agent=agent, worktree=worktree,
-        paths=list(paths), source=source, result_text=result_text,
-        cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir)
-    if stage in ("implementacao", "correcao"):
-        mission["coordinator"]["author_agent"] = agent
-    elif source is not None:
-        author = (source.get("coordinator") or {}).get("author_agent") \
-            or source.get("agent")
-        if author:
-            mission["coordinator"]["author_agent"] = author
-    # Valida com o mesmo validador do despachante: proposta inválida
-    # não nasce.
-    disp.validate_mission(dict(mission))
+    cycle_worktree = worktree
+    if seat_worktrees and source is None:
+        try:
+            cycle_worktree = seat_worktrees_mod.allocate_cycle_worktree(
+                repo=worktree, state_path=state_path, cycle_id=cycle_id,
+                workers=workers)
+        except seat_worktrees_mod.SeatWorktreeError as exc:
+            return escalate(str(exc), item=item, source=source)
+    try:
+        mission = build_mission(
+            item=item, stage=stage, agent=agent, worktree=cycle_worktree,
+            paths=list(paths), source=source, result_text=result_text,
+            cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir)
+        if stage in ("implementacao", "correcao"):
+            mission["coordinator"]["author_agent"] = agent
+        elif source is not None:
+            author = (source.get("coordinator") or {}).get("author_agent") \
+                or source.get("agent")
+            if author:
+                mission["coordinator"]["author_agent"] = author
+        # Valida com o mesmo validador do despachante: proposta inválida
+        # não nasce.
+        disp.validate_mission(dict(mission))
+    except (disp.DispatchError, OSError, ValueError) as exc:
+        if seat_worktrees:
+            try:
+                seat_worktrees_mod.release_cycle_seat(state_path, cycle_id)
+            except Exception:
+                pass
+        return escalate(str(exc), item=item, source=source)
     proposal_id = hashlib.sha256(json.dumps(
         {"source": source_mission_id, "item": item["id"],
          "stage": stage,
@@ -689,9 +788,24 @@ def write_proposal(state_path: str,
     return path
 
 
+@contextlib.contextmanager
+def _queue_lock(queue_dir: str):
+    os.makedirs(queue_dir, mode=0o700, exist_ok=True)
+    parent = os.path.dirname(os.path.abspath(queue_dir))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    lock_path = os.path.join(parent, ".queue-enqueue.lock")
+    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def enqueue_mission(mission: dict[str, Any], *, queue_dir: str,
                     state_path: str) -> str:
-    """Enfileira respeitando kill switch e orçamento da Fase 2."""
+    """Enfileira respeitando kill switch, orçamento e lock de fila."""
     import coord_dispatcher_auto as auto  # tardio: evita ciclo
     import coord_dispatcher_shadow as shadow
 
@@ -709,39 +823,39 @@ def enqueue_mission(mission: dict[str, Any], *, queue_dir: str,
         raise disp.DispatchError(
             f"orçamento diário da Fase 2: {blocked}; nada enfileirado")
     disp.validate_mission(dict(mission))
-    state = disp.load_state(state_path)
-    if mission["mission_id"] in state.get("missions", {}):
-        raise disp.DispatchError(
-            f"missão {mission['mission_id']} já registrada no estado; "
-            "sem duplicar")
-    os.makedirs(queue_dir, mode=0o700, exist_ok=True)
-    existing = [name for name in os.listdir(queue_dir)
-                if name.endswith(".json")]
-    for name in existing:
-        try:
-            with open(os.path.join(queue_dir, name),
-                      encoding="utf-8") as handle:
-                queued = json.load(handle)
-        except (OSError, ValueError):
-            continue
-        if queued.get("mission_id") == mission["mission_id"]:
+    with _queue_lock(queue_dir):
+        state = disp.load_state(state_path)
+        if mission["mission_id"] in state.get("missions", {}):
             raise disp.DispatchError(
-                f"missão {mission['mission_id']} já está na fila "
-                f"({name}); sem duplicar")
-    numbers = [int(m.group(1)) for name in existing
-               if (m := re.match(r"(\d+)", name))]
-    filename = f"{(max(numbers) + 1) if numbers else 1:03d}.json"
-    path = os.path.join(queue_dir, filename)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        json.dump(mission, handle, ensure_ascii=False, indent=2,
-                  sort_keys=True)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
-    return path
+                f"missão {mission['mission_id']} já registrada no estado; "
+                "sem duplicar")
+        existing = [name for name in os.listdir(queue_dir)
+                    if name.endswith(".json")]
+        for name in existing:
+            try:
+                with open(os.path.join(queue_dir, name),
+                          encoding="utf-8") as handle:
+                    queued = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            if queued.get("mission_id") == mission["mission_id"]:
+                raise disp.DispatchError(
+                    f"missão {mission['mission_id']} já está na fila "
+                    f"({name}); sem duplicar")
+        numbers = [int(m.group(1)) for name in existing
+                   if (m := re.match(r"(\d+)", name))]
+        filename = f"{(max(numbers) + 1) if numbers else 1:03d}.json"
+        path = os.path.join(queue_dir, filename)
+        tmp = path + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(mission, handle, ensure_ascii=False, indent=2,
+                      sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        return path
 
 
 def approve_proposal(proposal_file: str, *, queue_dir: str,
@@ -779,6 +893,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--item", help="item do backlog (BL-xxx)")
     parser.add_argument("--worktree",
                         help="worktree da missão proposta")
+    parser.add_argument("--seat-worktrees", action="store_true",
+                        help="AUTO-11: novo ciclo nasce na worktree "
+                             "do assento (pool worker-1..N)")
+    parser.add_argument("--workers", type=int, default=None,
+                        help="número de assentos do pool (default: "
+                             "workers do auto.json ou 1)")
     parser.add_argument("--paths", nargs="+",
                         help="paths fechados da missão proposta")
     parser.add_argument("--approve-proposal", metavar="ARQUIVO",
@@ -798,7 +918,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 queue_dir=args.queue_dir, results_dir=args.results_dir,
                 source_mission_id=args.source_mission_id,
                 item_id=args.item, worktree=args.worktree,
-                paths=args.paths, config_file=args.config)
+                paths=args.paths, config_file=args.config,
+                seat_worktrees=args.seat_worktrees,
+                workers=args.workers)
             write_proposal(args.state, result)
             if args.auto_enqueue:
                 config = load_config(args.state, args.config)

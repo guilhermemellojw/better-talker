@@ -43,7 +43,11 @@ def _list_json(directory: Path, limit: int = 30) -> list[dict]:
     for path in sorted(directory.glob("*.json"),
                        key=lambda p: p.stat().st_mtime, reverse=True)[:limit]:
         data = _read_json(path)
-        items.append({"file": path.name, "data": data})
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            mtime = 0.0
+        items.append({"file": path.name, "data": data, "mtime": mtime})
     return items
 
 
@@ -62,31 +66,62 @@ def _token_count(evaluation: dict) -> float:
 
 
 
+def _bg_cached(cache: dict, key, ttl: float, loader):
+    """Cache com atualização em segundo plano: nunca bloqueia o painel."""
+    import threading, time
+    now = time.time()
+    entry = cache.get(key)
+    if entry is not None:
+        ts, value, refreshing = entry
+        if now - ts < ttl:
+            return value
+        if not refreshing:
+            cache[key] = (ts, value, True)
+            def refresh():
+                try:
+                    new_value = loader()
+                except Exception:
+                    new_value = value
+                cache[key] = (time.time(), new_value, False)
+            threading.Thread(target=refresh, daemon=True).start()
+        return value
+    cache[key] = (now, None, True)
+    def first():
+        try:
+            new_value = loader()
+        except Exception:
+            new_value = None
+        cache[key] = (time.time(), new_value, False)
+    threading.Thread(target=first, daemon=True).start()
+    return None
+
+
+DEFAULT_GITHUB_REPO = "guilhermemellojw/better-talker"
 _PR_STATE_CACHE = {}
 
 
-def _pr_state(pr_url):
-    import re, time
+def _pr_state(pr_url, repo_slug=DEFAULT_GITHUB_REPO):
+    import re
+    if not repo_slug:
+        return None
     m = re.search(r"/pull/(\d+)", pr_url or "")
     if not m:
         return None
     number = m.group(1)
-    cached = _PR_STATE_CACHE.get(number)
-    if cached and time.time() - cached[0] < 60:
-        return cached[1]
-    try:
-        out = subprocess.run(
-            ["gh", "pr", "view", number, "--repo",
-             "guilhermemellojw/better-talker", "--json", "state"],
-            capture_output=True, text=True, timeout=15)
-        state = json.loads(out.stdout or "{}").get("state")
-    except Exception:
-        state = None
-    _PR_STATE_CACHE[number] = (time.time(), state)
-    return state
+    key = (repo_slug, number)
+    def load():
+        try:
+            out = subprocess.run(
+                ["gh", "pr", "view", number, "--repo", repo_slug,
+                 "--json", "state"],
+                capture_output=True, text=True, timeout=15)
+            return json.loads(out.stdout or "{}").get("state")
+        except Exception:
+            return None
+    return _bg_cached(_PR_STATE_CACHE, key, 60.0, load)
 
 
-def _pending_escalations(escalations):
+def _pending_escalations(escalations, repo_slug=DEFAULT_GITHUB_REPO):
     """Só o que precisa de você: última escalação por PR, PR aberto."""
     seen_pr = set()
     pending = []
@@ -99,7 +134,7 @@ def _pending_escalations(escalations):
             seen_pr.add(pr_url)
             if "CI vermelho" in str(data.get("reason") or ""):
                 continue
-            if _pr_state(pr_url) not in (None, "OPEN"):
+            if _pr_state(pr_url, repo_slug) not in (None, "OPEN"):
                 continue
         pending.append(e)
     return pending
@@ -121,46 +156,43 @@ def _local_time(value):
 
 
 
-_PR_LIST_CACHE = [0, []]
+_PR_LIST_CACHE = {}
 
 
-def _open_prs():
-    """PRs abertos com CI, cache de 60s."""
-    import time
-    if time.time() - _PR_LIST_CACHE[0] < 60:
-        return _PR_LIST_CACHE[1]
-    prs = []
-    try:
-        out = subprocess.run(
-            ["gh", "pr", "list", "--repo",
-             "guilhermemellojw/better-talker", "--state", "open",
-             "--json", "number,title,url,statusCheckRollup",
-             "--limit", "20"],
-            capture_output=True, text=True, timeout=20)
-        for pr in json.loads(out.stdout or "[]"):
-            checks = pr.get("statusCheckRollup") or []
-            if not checks:
-                ci = "sem CI"
-            elif any(c.get("status") not in ("COMPLETED", None)
-                     for c in checks):
-                ci = "⏳ rodando"
-            elif any(c.get("conclusion") not in
-                     ("SUCCESS", "SKIPPED", None) for c in checks):
-                ci = "🔴 vermelho"
-            else:
-                ci = "🟢 verde"
-            prs.append({"number": pr["number"], "title": pr["title"],
-                        "url": pr["url"], "ci": ci})
-    except Exception:
-        pass
-    _PR_LIST_CACHE[0] = time.time()
-    _PR_LIST_CACHE[1] = prs
-    return prs
+def _open_prs(repo_slug=DEFAULT_GITHUB_REPO):
+    """PRs abertos com CI; cache de 60s atualizado em segundo plano."""
+    if not repo_slug:
+        return []
+    def load():
+        prs = []
+        try:
+            out = subprocess.run(
+                ["gh", "pr", "list", "--repo", repo_slug, "--state", "open",
+                 "--json", "number,title,url,statusCheckRollup",
+                 "--limit", "20"],
+                capture_output=True, text=True, timeout=20)
+            for pr in json.loads(out.stdout or "[]"):
+                checks = pr.get("statusCheckRollup") or []
+                if not checks:
+                    ci = "sem CI"
+                elif any(c.get("status") not in ("COMPLETED", None)
+                         for c in checks):
+                    ci = "⏳ rodando"
+                elif any(c.get("conclusion") not in
+                         ("SUCCESS", "SKIPPED", None) for c in checks):
+                    ci = "🔴 vermelho"
+                else:
+                    ci = "🟢 verde"
+                prs.append({"number": pr["number"], "title": pr["title"],
+                            "url": pr["url"], "ci": ci})
+        except Exception:
+            pass
+        return prs
+    value = _bg_cached(_PR_LIST_CACHE, repo_slug, 60.0, load)
+    return value if value is not None else []
 
 
-def snapshot(state_dir: Path = STATE_DIR) -> dict:
-    dispatcher = state_dir / "dispatcher"
-    state = _read_json(dispatcher / "state.json") or {}
+def _collect_missions(state: dict) -> list[dict]:
     missions = []
     for mission_id, mission in (state.get("missions") or {}).items():
         if not isinstance(mission, dict):
@@ -176,13 +208,25 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
             "when": (mission.get("finished_at")
                      or mission.get("dispatched_at")
                      or mission.get("updated_at") or ""),
+            "worktree": mission.get("worktree"),
+            "dispatched_at": mission.get("dispatched_at"),
+            "updated_at": mission.get("updated_at"),
+            "finished_at": mission.get("finished_at"),
             "session_id": mission.get("session_id"),
         })
     missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
+    return missions
+
+
+def snapshot(state_dir: Path = STATE_DIR,
+             repo_slug: str = DEFAULT_GITHUB_REPO) -> dict:
+    dispatcher = state_dir / "dispatcher"
+    state = _read_json(dispatcher / "state.json") or {}
+    missions = _collect_missions(state)
     queue = _list_json(state_dir / "queue")
     proposals = _list_json(state_dir / "proposals")
     escalations = _pending_escalations(
-        _list_json(state_dir / "escalations"))
+        _list_json(state_dir / "escalations"), repo_slug=repo_slug)
     results = []
     results_dir = state_dir / "results"
     if results_dir.is_dir():
@@ -216,12 +260,16 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
     pending_queue = [q for q in queue
                      if (q["data"] or {}).get("mission_id") not in known]
     pending_proposals = []
-    for proposal in proposals:
+    seen_missions = set()
+    for proposal in sorted(proposals, key=lambda p: p.get("mtime", 0),
+                           reverse=True):
         data = proposal["data"] or {}
         mission = data.get("mission") or {}
         mission_id = mission.get("mission_id")
         if data.get("action") == "propose" and mission_id \
-                and mission_id not in known and mission_id not in queued_ids:
+                and mission_id not in known and mission_id not in queued_ids \
+                and mission_id not in seen_missions:
+            seen_missions.add(mission_id)
             pending_proposals.append(proposal)
     return {
         "paused": (state_dir / "PAUSED").exists()
@@ -236,356 +284,3286 @@ def snapshot(state_dir: Path = STATE_DIR) -> dict:
         "missions": missions,
         "proposals": proposals,
         "escalations": escalations,
-        "open_prs": _open_prs(),
+        "open_prs": _open_prs(repo_slug),
         "results": results,
     }
 
 
 def _esc(value) -> str:
-    return html.escape("" if value is None else str(value))
+    return html.escape(str(value if value is not None else ""), quote=True)
+
+
+OFFICE_URL = os.environ.get("BETTER_TALKER_OFFICE_URL", "")
+
+_STATE_LABELS = {
+    "DISPATCHING": "Iniciando",
+    "RUNNING": "Executando",
+    "COMPLETED": "Concluída",
+    "MODEL_LIMITED": "Limite do modelo",
+    "CLOSED_UNKNOWN": "Fechada sem resultado",
+    "DISCARDED": "Descartada",
+    "FAILED": "Falhou",
+    "QUEUED": "Na fila",
+    "UNKNOWN": "Indeterminada",
+    "RESULT_NOT_OBSERVED": "Resultado não observado",
+}
+
+_ACTIVE_STATES = ("DISPATCHING", "RUNNING", "UNKNOWN", "RESULT_NOT_OBSERVED")
+_DISCARDABLE_STATES = ("MODEL_LIMITED", "BLOCKED_LIMIT", "BLOCKED", "FAILED")
+
+
+def _state_label(state) -> str:
+    raw = str(state or "")
+    return _STATE_LABELS.get(raw, raw.replace("_", " ").title() if raw else "—")
+
+
+def _fmt_int_br(value) -> str:
+    try:
+        number = int(round(float(value or 0)))
+    except (TypeError, ValueError):
+        number = 0
+    return f"{number:,}".replace(",", ".")
+
+
+def _compact_tokens(value) -> str:
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        number = 0.0
+    if number >= 1_000_000:
+        text = f"{number / 1_000_000:.2f}".replace(".", ",").rstrip("0").rstrip(",")
+        return f"{text} mi"
+    if number >= 1_000:
+        text = f"{number / 1_000:.1f}".replace(".", ",").rstrip("0").rstrip(",")
+        return f"{text} mil"
+    return _fmt_int_br(number)
+
+
+def _fmt_brl(value) -> str:
+    try:
+        number = float(value or 0)
+    except (TypeError, ValueError):
+        number = 0.0
+    return ("US$ " + f"{number:,.2f}").replace(",", "X").replace(
+        ".", ",").replace("X", ".")
+
+
+def _meter(label, value, limit, display, full_title=None):
+    try:
+        current = float(value or 0)
+    except (TypeError, ValueError):
+        current = 0.0
+    try:
+        maximum = float(limit or 0)
+    except (TypeError, ValueError):
+        maximum = 0.0
+    percent = (current / maximum * 100.0) if maximum > 0 else 0.0
+    percent_clamped = max(0.0, min(100.0, percent))
+    state_class = "" if percent < 80 else ("warn" if percent < 100 else "over")
+    title = f' title="{_esc(full_title)}"' if full_title else ""
+    return (
+        f'<div class="meter {state_class}" role="meter" '
+        f'aria-label="{_esc(label)}" aria-valuemin="0" '
+        f'aria-valuemax="{_esc(int(maximum))}" aria-valuenow="{_esc(int(current))}" '
+        f'aria-valuetext="{_esc(display)}"{title}>'
+        f'<div class="meter-head"><span>{_esc(label)}</span>'
+        f'<b>{_esc(display)}</b></div>'
+        f'<div class="meter-track" aria-hidden="true">'
+        f'<span class="meter-fill" style="width:{percent_clamped:.1f}%"></span>'
+        f'</div></div>'
+    )
+
+
+def _shorten(text, limit=120) -> str:
+    clean = " ".join(str(text or "").split())
+    if len(clean) <= limit:
+        return clean
+    return clean[: max(0, limit - 1)].rstrip() + "…"
+
+
+def _state_badge(state) -> str:
+    raw = str(state or "")
+    label = _state_label(raw)
+    return (f'<span class="badge {_esc(raw.lower())}" title="{_esc(raw)}">'
+            f'{_esc(label)}</span>')
+
+
+def _verdict_badge(line) -> str:
+    upper = str(line or "").upper()
+    if "APROVADO COM RESSALVAS" in upper:
+        return '<span class="badge model_limited">RESSALVAS</span>'
+    if "REPROVADO" in upper:
+        return '<span class="badge failed">REPROVADO</span>'
+    if "APROVADO" in upper:
+        return '<span class="badge completed">APROVADO</span>'
+    if "BLOQUEADO" in upper:
+        return '<span class="badge model_limited">BLOQUEADO</span>'
+    return ""
+
+
+def _agent_primary(missions, agent):
+    return next((m for m in missions
+                 if m.get("agent") == agent
+                 and m.get("state") in _ACTIVE_STATES), None)
+
+
+def _agent_status(missions, agent) -> dict:
+    own = [m for m in missions if m.get("agent") == agent]
+    primary = _agent_primary(missions, agent)
+    if primary:
+        mission_id = str(primary.get("mission_id") or "")
+        state = str(primary.get("state") or "RUNNING")
+        verb = "Iniciando" if state == "DISPATCHING" else "Executando"
+        if state in ("UNKNOWN", "RESULT_NOT_OBSERVED"):
+            verb = "Em andamento"
+        return {"state": "working",
+                "text": f"{verb} {mission_id}",
+                "mission_id": mission_id}
+    latest = own[0] if own else None
+    if latest and latest.get("state") == "MODEL_LIMITED":
+        mission_id = str(latest.get("mission_id") or "")
+        return {"state": "limited",
+                "text": f"Limite do modelo · {mission_id}",
+                "mission_id": mission_id}
+    return {"state": "idle", "text": "Ocioso", "mission_id": ""}
+
+
+def _scene_state(state_dir: Path = STATE_DIR) -> dict:
+    """Estado leve para animação dos agentes (sem chamadas ao GitHub)."""
+    dispatcher = state_dir / "dispatcher"
+    state = _read_json(dispatcher / "state.json") or {}
+    missions = _collect_missions(state)
+    paused = ((state_dir / "PAUSED").exists()
+              or (dispatcher / "PAUSED").exists())
+    return {
+        "paused": paused,
+        "agents": {agent: _agent_status(missions, agent)
+                   for agent in ("A", "B")},
+    }
+
+
+def _coords_percent(x, y):
+    return f"{x / 760 * 100:.2f}%", f"{y / 400 * 100:.2f}%"
 
 
 def _agent_scene(snap: dict) -> str:
-    """Quarto isométrico estilo Habbo: bonequinhos nas mesinhas."""
-    by_agent = {}
-    for m in snap["missions"]:
-        if m["state"] in ("RUNNING", "MODEL_LIMITED"):
-            by_agent.setdefault(m["agent"], m)
+    """Sala isométrica com agentes posicionados em coordenadas relativas."""
+    missions = snap.get("missions") or []
+    statuses = {agent: _agent_status(missions, agent) for agent in ("A", "B")}
     spots = {"A": (300, 215), "B": (470, 215)}
     idle_spots = {"A": (215, 300), "B": (555, 300)}
     avatars = []
     for agent, shirt in (("A", "#e8a33d"), ("B", "#3d8be8")):
-        m = by_agent.get(agent)
-        if m and m["state"] == "RUNNING":
-            cls, (x, y) = "desk working", spots[agent]
-            bubble = (f"<div class=bubble>{_esc(m['mission_id'])}</div>")
-            extra = "<span class=keys>⌨</span>"
-        elif m:
-            cls, (x, y) = "desk sleeping", idle_spots[agent]
-            bubble, extra = "", "<span class=zzz>Zzz</span>"
+        status = statuses[agent]
+        if status["state"] == "working":
+            cls = "avatar desk working"
+            x, y = spots[agent]
+        elif status["state"] == "limited":
+            cls = "avatar desk sleeping limited"
+            x, y = idle_spots[agent]
         else:
-            cls, (x, y) = "idle", idle_spots[agent]
-            bubble, extra = "", "<span class=coffee>☕</span>"
+            cls = "avatar idle"
+            x, y = idle_spots[agent]
+        left, top = _coords_percent(x, y)
+        mission_id = status.get("mission_id") or ""
+        disabled = "" if mission_id else " disabled"
+        if mission_id:
+            aria = f' aria-label="Abrir sessão ao vivo de {_esc(mission_id)}"'
+            title = f' title="{_esc(mission_id)}"'
+        else:
+            aria = f' aria-label="Agente {_esc(agent)} ocioso"'
+            title = f' title="Agente {_esc(agent)} ocioso"'
+        bubble = (f'<span class="bubble">{_esc(mission_id)}</span>'
+                  if status["state"] == "working" and mission_id else "")
         avatars.append(
-            f"<div class='avatar {cls}' data-agent='{_esc(agent)}' "
-            f"data-mission='{_esc(m['mission_id'] if m else '')}' "
-            f"style='left:{x}px;top:{y}px'>{bubble}"
-            f"<div class=head></div>"
-            f"<div class=body style='background:{shirt}'>"
-            f"{_esc(agent)}</div>"
-            f"<div class=legs></div>{extra}</div>")
-    proposals = len(snap.get("pending_proposals", []))
-    escalations = len(snap.get("escalations", []))
+            f'<button type="button" class="{cls}" data-agent="{_esc(agent)}" '
+            f'data-mission="{_esc(mission_id)}"{aria}{title}{disabled} '
+            f'style="left:{left};top:{top}">{bubble}'
+            f'<span class="head"></span>'
+            f'<span class="body" style="background:{shirt}">{_esc(agent)}</span>'
+            f'<span class="legs"></span></button>')
+
+    proposals = len(snap.get("pending_proposals") or [])
+    escalations = len(snap.get("escalations") or [])
     usage = snap.get("usage") or {}
-    lights = "off" if snap["paused"] else "on"
+    paused = bool(snap.get("paused"))
+    lights = "off" if paused else "on"
+    tokens = usage.get("tokens") or 0
+    status_items = "".join(
+        f'<li><span class="status-dot {statuses[agent]["state"]}" '
+        f'data-agent-dot="{agent}" aria-hidden="true"></span>'
+        f'<b>Agente {agent}</b>'
+        f'<span data-agent-status="{agent}">{_esc(statuses[agent]["text"])}</span></li>'
+        for agent in ("A", "B"))
     return f"""
-<div class='house {lights}' id=house>
- <svg class=room-svg viewBox="0 0 760 400" aria-hidden="true">
-  <polygon points="380,40 720,210 380,380 40,210" fill="#b98a5a"/>
-  <polygon points="380,70 660,210 380,350 100,210" fill="#cfa06e"/>
-  <polygon points="40,210 380,40 380,120 40,290" fill="#7d94ad"/>
-  <polygon points="720,210 380,40 380,120 720,290" fill="#93a9c0"/>
-  <g fill="#00000018">
-   <polygon points="240,140 380,210 240,280 100,210"/>
-   <polygon points="520,140 660,210 520,280 380,210"/>
-  </g>
-  <rect x="150" y="105" width="86" height="58" rx="4" fill="#fff8e6"
-        stroke="#8a5a2b" stroke-width="4"/>
-  <rect x="585" y="120" width="52" height="96" rx="4" fill="#8a5a2b"/>
-  <rect x="255" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
-  <rect x="425" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
-  <rect x="265" y="254" width="10" height="34" fill="#7d5227"/>
-  <rect x="345" y="254" width="10" height="34" fill="#7d5227"/>
-  <rect x="435" y="254" width="10" height="34" fill="#7d5227"/>
-  <rect x="515" y="254" width="10" height="34" fill="#7d5227"/>
-  <rect x="282" y="214" width="42" height="28" rx="3" fill="#22303f"/>
-  <rect x="452" y="214" width="42" height="28" rx="3" fill="#22303f"/>
-  <rect x="150" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
-  <rect x="500" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
- </svg>
- <div class='tag board-tag'>📌 {proposals} proposta(s)</div>
- <div class='tag door-tag'>🚪 {escalations} escalação(ões)</div>
- <div class='tag jar-tag'>🫙 {int(usage.get('missions') or 0)} missões ·
-  {int(usage.get('tokens') or 0):,} tokens</div>
- {''.join(avatars)}
-</div>
-<div id=live hidden><button id=live-close>fechar</button>
- <h3 id=live-title></h3><pre id=live-body></pre></div>
-<script>
-const SPOTS={{A:[300,215],B:[470,215]}};
-const IDLE={{A:[215,300],B:[555,300]}};
-async function refresh(){{try{{const r=await fetch('/api/snapshot');
- const s=await r.json();
- document.querySelectorAll('.avatar').forEach(d=>{{
-  const m=s.missions.find(x=>x.agent===d.dataset.agent&&
-   ['RUNNING','MODEL_LIMITED'].includes(x.state));
-  d.dataset.mission=m?m.mission_id:'';
-  const working=m&&m.state==='RUNNING';
-  d.className='avatar '+(working?'working':(m?'sleeping':'idle'));
-  const spot=working?SPOTS[d.dataset.agent]:IDLE[d.dataset.agent];
-  d.style.left=spot[0]+'px'; d.style.top=spot[1]+'px';
-  let b=d.querySelector('.bubble');
-  if(working){{if(!b){{b=document.createElement('div');
-    b.className='bubble';d.prepend(b);}}b.textContent=m.mission_id;}}
-  else if(b)b.remove();
- }});}}catch(e){{}}}}
-setInterval(refresh,4000);
-window.mostrarBalao=function(msg){{
- const t=document.getElementById('toast');
- t.innerHTML=msg+' <button id=toast-x>✕</button>';
- t.hidden=false;
- document.getElementById('toast-x').onclick=function(){{t.hidden=true;}};
- setTimeout(function(){{location.reload();}},5000);
-}};
-document.addEventListener('DOMContentLoaded',()=>{{document.querySelectorAll('form[method=post]').forEach(f=>{{
- f.addEventListener('submit',async e=>{{
-  e.preventDefault();
-  if(f.action.endsWith('/merge')&&
-     !confirm('Mergear este PR?'))return;
-  if(f.action.endsWith('/close-pr')&&
-     !confirm('Excluir este PR sem merge?'))return;
-  const r=await fetch(f.action,{{method:'POST',
-   body:new URLSearchParams(new FormData(f))}});
-  const t=document.getElementById('toast');
-  t.innerHTML=(r.ok?'✅ feito':'⚠️ algo falhou')+' <button id=toast-x>✕</button>';
-  document.getElementById('toast-x').onclick=()=>{{t.hidden=true;}};
-  t.className=r.ok?'':'erro'; t.hidden=false;
-  setTimeout(()=>location.reload(),5000);
- }});}});}});
+<section class="panel scene-panel" aria-labelledby="scene-title">
+ <div class="section-head"><h2 id="scene-title">Escritório</h2>
+  <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{'Fila pausada' if paused else 'Fila ativa'}</span></div>
+ <div class='house {lights}' id=house>
+  <div class="scene-wrap">
+   <svg class=room-svg viewBox="0 0 760 400" aria-hidden="true">
+    <polygon points="380,40 720,210 380,380 40,210" fill="#b98a5a"/>
+    <polygon points="380,70 660,210 380,350 100,210" fill="#cfa06e"/>
+    <polygon points="40,210 380,40 380,120 40,290" fill="#7d94ad"/>
+    <polygon points="720,210 380,40 380,120 720,290" fill="#93a9c0"/>
+    <g fill="#00000018">
+     <polygon points="240,140 380,210 240,280 100,210"/>
+     <polygon points="520,140 660,210 520,280 380,210"/>
+    </g>
+    <rect x="150" y="105" width="86" height="58" rx="4" fill="#fff8e6"
+          stroke="#8a5a2b" stroke-width="4"/>
+    <rect x="585" y="120" width="52" height="96" rx="4" fill="#8a5a2b"/>
+    <rect x="255" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
+    <rect x="425" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
+    <rect x="265" y="254" width="10" height="34" fill="#7d5227"/>
+    <rect x="345" y="254" width="10" height="34" fill="#7d5227"/>
+    <rect x="435" y="254" width="10" height="34" fill="#7d5227"/>
+    <rect x="515" y="254" width="10" height="34" fill="#7d5227"/>
+    <rect x="282" y="214" width="42" height="28" rx="3" fill="#22303f"/>
+    <rect x="452" y="214" width="42" height="28" rx="3" fill="#22303f"/>
+    <rect x="150" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
+    <rect x="500" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
+   </svg>
+   <div class="scene-overlay">
+    <span class="tag board-tag" title="Propostas aguardando">📌 {proposals} proposta(s)</span>
+    <span class="tag door-tag" title="Escalações pendentes">🚪 {escalations} escalação(ões)</span>
+    <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+    {''.join(avatars)}
+   </div>
+  </div>
+ </div>
+ <ul class="agent-status" id="agent-status" aria-label="Estado dos agentes">{status_items}</ul>
+</section>"""
 
-document.querySelectorAll('details').forEach((d,i)=>{{
- d.open=sessionStorage.getItem('det'+i)==='1';
- d.addEventListener('toggle',()=>
-  sessionStorage.setItem('det'+i,d.open?'1':'0'));}});
-setTimeout(()=>{{if(!document.querySelector('#live:not([hidden])'))
- location.reload();}},10000);
-document.querySelectorAll('.avatar').forEach(d=>d.onclick=async()=>{{
- const id=d.dataset.mission; if(!id)return;
- const box=document.getElementById('live'); box.hidden=false;
- document.getElementById('live-title').textContent=id;
- const body=document.getElementById('live-body');
- const load=async()=>{{const r=await fetch('/api/session?mission='+
-   encodeURIComponent(id)); const j=await r.json();
-  body.textContent=j.ok?j.parts.map(p=>p.type==='tool'?
-   '[ferramenta] '+p.name+' '+p.status+' '+
-   JSON.stringify(p.input||{{}}).slice(0,200):
-   '['+p.type+'] '+p.text).join('\\n'):'erro: '+j.error;
-  body.scrollTop=body.scrollHeight;}};
- load(); box._timer=setInterval(load,3000);}});
-document.getElementById('live-close').onclick=()=>{{
- const box=document.getElementById('live'); box.hidden=true;
- clearInterval(box._timer);}};
-if('serviceWorker' in navigator)navigator.serviceWorker.getRegistrations().then(rs=>rs.forEach(r=>r.unregister()));
-</script>"""
 
-def render(snap: dict) -> str:
-    def section(title: str, body: str) -> str:
-        return f"<section><h2>{_esc(title)}</h2>{body}</section>"
+def _proposal_block(snap: dict) -> str:
+    cards = []
+    for proposal in snap.get("pending_proposals") or []:
+        data = proposal.get("data") or {}
+        mission = data.get("mission") or {}
+        coordinator = data.get("coordinator") or {}
+        filename = proposal.get("file") or ""
+        mission_id = (mission.get("mission_id") or
+                      coordinator.get("source_mission_id") or filename)
+        item_id = coordinator.get("item_id") or mission.get("item_id") or ""
+        stage = coordinator.get("stage") or mission.get("task_type") or ""
+        agent = mission.get("agent") or ""
+        title_bits = [part for part in (item_id, stage) if part]
+        title = " · ".join(title_bits) or "Proposta aguardando aprovação"
+        instructions = str(mission.get("instructions") or "")
+        paths = mission.get("paths") or []
+        scope = str(mission.get("scope") or "")
+        auth = str(data.get("authorization_reference") or "")
+        meta_bits = []
+        if auth:
+            meta_bits.append(f"ref. {auth}")
+        if paths:
+            meta_bits.append(f"{len(paths)} arquivo(s)")
+        if mission.get("permission_profile"):
+            meta_bits.append(str(mission["permission_profile"]))
+        meta = " · ".join(meta_bits)
+        preview_bits = []
+        if scope:
+            preview_bits.append(f"<p><b>Escopo:</b> {_esc(scope)}</p>")
+        if paths:
+            preview_bits.append(
+                "<p><b>Arquivos:</b> <span class=\"mono\">" +
+                _esc(", ".join(str(p) for p in paths)) + "</span></p>")
+        if instructions:
+            preview_bits.append(
+                f"<pre class=\"pre\">{_esc(instructions[:1200])}"
+                f"{'…' if len(instructions) > 1200 else ''}</pre>")
+        preview = (
+            f'<details data-local-key="proposal-{_esc(mission_id)}">'
+            f'<summary>Ver instruções e escopo</summary>{"".join(preview_bits)}</details>'
+            if preview_bits else "")
+        agent_badge = (f'<span class="badge">agente {_esc(agent)}</span>'
+                       if agent else "")
+        confirm = (f"Aprovar a proposta {mission_id}"
+                   + (f" ({title})" if title else "") +
+                   " e enfileirar a missão?")
+        cards.append(
+            f'<li class="attention-card">'
+            f'<div class="card-top"><span class="mono">{_esc(mission_id)}</span>'
+            f'{agent_badge}</div>'
+            f'<p class="card-title">{_esc(title)}</p>'
+            f'<p class="meta">{_esc(filename)}'
+            f'{" · " + _esc(meta) if meta else ""}</p>'
+            f'{preview}'
+            f'<form method="post" action="/approve" '
+            f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+            f'<input type="hidden" name="file" value="{_esc(filename)}">'
+            f'<div class="card-actions"><button type="submit" class="btn btn-sm">'
+            f'Aprovar</button></div></form></li>')
+    if not cards:
+        body = '<p class="empty">Nada aguardando aprovação.</p>'
+    else:
+        body = f'<ul class="attention-list">{"".join(cards)}</ul>'
+    count = len(snap.get("pending_proposals") or [])
+    return (f'<div class="attention-block"><h3><span>Propostas aguardando</span>'
+            f'<span class="pill">{count}</span></h3>{body}</div>')
 
-    def table(rows: list[list], headers: list[str]) -> str:
-        if not rows:
-            return "<p class=empty>nada aqui</p>"
-        head = "".join(f"<th>{_esc(h)}</th>" for h in headers)
-        body = "".join(
-            "<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in row) + "</tr>"
-            for row in rows)
-        return f"<table><tr>{head}</tr>{body}</table>"
 
-    mission_rows = []
-    for m in snap["missions"]:
-        action = ""
-        if m["state"] == "MODEL_LIMITED":
-            action = (f"<form method=post action=/resume-mission>"
-                      f"<input type=hidden name=mission_id "
-                      f"value=\"{_esc(m['mission_id'])}\">"
-                      f"<button>Retomar</button></form>")
-        when = _local_time(m.get("when"))
-        mission_rows.append(
-            f"<tr><td class=nowrap>{_esc(when)}</td>"
-            f"<td class=nowrap>{_esc(m['mission_id'])}</td>"
-            f"<td><span class='badge {_esc(str(m['state']).lower())}'>"
-            f"{_esc(m['state'])}</span></td>"
-            f"<td class=nowrap>{_esc(m['agent'])} · {_esc(m['attempt'])}</td>"
-            f"<td class=nowrap>{_esc(m['model'])}</td>"
-            f"<td class=motivo>{_esc(m['block_reason'])}</td>"
-            f"<td>{action}</td></tr>")
-    missions = ("<table><tr><th>quando</th><th>missão</th><th>estado</th>"
-                "<th>agente · tent.</th><th>modelo</th><th>motivo</th>"
-                "<th></th></tr>"
-                + "".join(mission_rows) + "</table>")
-    proposal_rows = []
-    for p in snap.get("pending_proposals", []):
-        mission = (p["data"] or {}).get("mission") or {}
-        proposal_rows.append(
-            f"<tr><td>{_esc(p['file'])}</td>"
-            f"<td>{_esc(mission.get('mission_id'))}</td>"
-            f"<td><form method=post action=/approve>"
-            f"<input type=hidden name=file value=\"{_esc(p['file'])}\">"
-            f"<button>Aprovar</button></form></td></tr>")
-    proposals = ("<table><tr><th>proposta</th><th>missão</th><th></th></tr>"
-                 + "".join(proposal_rows) + "</table>"
-                 if proposal_rows else "<p class=empty>nada aguardando</p>")
-    esc_rows = []
-    for e in snap["escalations"]:
-        data = e["data"] or {}
-        pr_url = data.get("pr_url") or ""
+def _escalation_block(snap: dict) -> str:
+    cards = []
+    for escalation in snap.get("escalations") or []:
+        data = escalation.get("data") or {}
+        filename = escalation.get("file") or ""
+        reason = str(data.get("reason") or "")
+        pr_url = str(data.get("pr_url") or "")
+        reason_html = _esc(reason) if len(reason) <= 180 else (
+            f'<span title="{_esc(reason)}">{_esc(_shorten(reason, 180))}</span>')
         action = ""
         if pr_url:
+            confirm = f"Fazer merge do PR {pr_url}?"
             action = (
-                f"<form method=post action=/merge "
-                f">"
-                f"<input type=hidden name=pr_url value=\"{_esc(pr_url)}\">"
-                f"<button>Mergear</button></form>")
-        esc_rows.append(
-            f"<tr><td>{_esc(e['file'])}</td>"
-            f"<td class=motivo>{_esc(data.get('reason') or '')}</td>"
-            f"<td class=nowrap>{_esc(pr_url)}</td><td>{action}</td></tr>")
-    escalations = ("<table><tr><th>escalação</th><th>motivo</th>"
-                   "<th>PR</th><th></th></tr>" + "".join(esc_rows)
-                   + "</table>" if esc_rows
-                   else "<p class=empty>nada aqui</p>")
-    results = table(
-        [[r["file"], r["verdict_line"]] for r in snap["results"]],
-        ["resultado", "veredito"])
-    pr_rows = []
-    for pr in snap.get("open_prs", []):
-        action = ""
-        if pr["ci"].startswith("🟢") or pr["ci"] == "sem CI":
-            action = (f"<form method=post action=/merge>"
-                      f"<input type=hidden name=pr_url "
-                      f"value=\"{_esc(pr['url'])}\">"
-                      f"<button>Mergear</button></form>")
-        close = (f"<form method=post action=/close-pr>"
-                 f"<input type=hidden name=pr_url "
-                 f"value=\"{_esc(pr['url'])}\">"
-                 f"<button class=fechar>Excluir</button></form>")
-        pr_rows.append(
-            f"<tr><td class=nowrap>#{pr['number']}</td>"
-            f"<td class=motivo>{_esc(pr['title'])}</td>"
-            f"<td class=nowrap>{_esc(pr['ci'])}</td>"
-            f"<td class=nowrap><span class=acoes>{action}{close}</span></td></tr>")
-    prs_html = ("<table><tr><th>PR</th><th>título</th><th>CI</th>"
-                "<th></th></tr>" + "".join(pr_rows) + "</table>"
-                if pr_rows else "<p class=empty>nenhum PR aberto</p>")
+                f'<div class="card-actions">'
+                f'<a class="btn btn-sm btn-secondary" href="{_esc(pr_url)}" '
+                f'target="_blank" rel="noopener">Abrir PR</a>'
+                f'<form method="post" action="/merge" '
+                f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+                f'<input type="hidden" name="pr_url" value="{_esc(pr_url)}">'
+                f'<button type="submit" class="btn btn-sm btn-success">Fazer merge</button>'
+                f'</form></div>')
+        cards.append(
+            f'<li class="attention-card">'
+            f'<div class="card-top"><span class="mono">{_esc(filename)}</span></div>'
+            f'<p class="card-title">{reason_html or "Escalação pendente"}</p>'
+            f'<p class="meta mono">{_esc(pr_url)}</p>'
+            f'{action}</li>')
+    count = len(cards)
+    body = (f'<ul class="attention-list">{"".join(cards)}</ul>' if cards
+            else '<p class="empty">Nada aqui.</p>')
+    return (f'<div class="attention-block"><h3><span>Escalações pendentes</span>'
+            f'<span class="pill">{count}</span></h3>{body}</div>')
+
+
+def _limited_card(mission: dict) -> str:
+    mission_id = str(mission.get("mission_id") or "")
+    agent = str(mission.get("agent") or "—")
+    attempt = mission.get("attempt")
+    reason = str(mission.get("block_reason") or "")
+    meta = f"agente {agent}" + (f" · tent. {attempt}" if attempt is not None else "")
+    reason_text = (f'<p class="meta limited-reason" title="{_esc(reason)}">'
+                   f'{_esc(_shorten(reason, 150))}</p>') if reason else ""
+    confirm = (f"Retomar a missão {mission_id}? "
+               "Uma nova tentativa será enfileirada.")
+    discard_confirm = (f"Descartar a missão {mission_id}? Ela será "
+                       "encerrada sem resultado e não será reexecutada.")
+    return (
+        f'<li class="attention-card limited-card"><div class="limited-row">'
+        f'<div class="limited-main">'
+        f'<div class="card-top"><span class="mono">{_esc(mission_id)}</span>'
+        f'<span class="badge model_limited" title="MODEL_LIMITED">Limite do modelo</span>'
+        f'<span class="meta">{_esc(meta)}</span></div>'
+        f'{reason_text}</div>'
+        f'<div class="limited-actions">'
+        f'<form method="post" action="/resume-mission" '
+        f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+        f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+        f'<button type="submit" class="btn btn-sm btn-warn">Retomar</button>'
+        f'</form>'
+        f'<form method="post" action="/discard-mission" '
+        f'data-confirm="{_esc(discard_confirm)}" data-confirm-kind="danger">'
+        f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+        f'<button type="submit" class="btn btn-sm btn-danger fechar">Descartar</button>'
+        f'</form></div></div></li>')
+
+
+def _limited_block(snap: dict) -> str:
+    limited = [m for m in (snap.get("missions") or [])
+               if m.get("state") == "MODEL_LIMITED"]
+    count = len(limited)
+    shown = 2
+    first = "".join(_limited_card(m) for m in limited[:shown])
+    if count > shown:
+        rest = "".join(_limited_card(m) for m in limited[shown:])
+        more = (
+            '<details class="more-limited" data-local-key="limited-more">'
+            f'<summary>Ver outras {count - shown} missões limitadas</summary>'
+            f'<ul class="attention-list">{rest}</ul></details>')
+    elif first:
+        more = ""
+    else:
+        more = '<p class="empty">Nenhuma missão limitada.</p>'
+    body = (f'<ul class="attention-list">{first}</ul>{more}'
+            if first else more)
+    return (f'<div class="attention-block"><h3><span>Missões com limite do modelo</span>'
+            f'<span class="pill">{count}</span></h3>{body}</div>')
+
+
+def _attention_html(snap: dict) -> str:
+    proposals = snap.get("pending_proposals") or []
+    escalations = snap.get("escalations") or []
+    limited = [m for m in (snap.get("missions") or [])
+               if m.get("state") == "MODEL_LIMITED"]
+    blocks = []
+    if proposals:
+        blocks.append(_proposal_block(snap))
+    if escalations:
+        blocks.append(_escalation_block(snap))
+    if limited:
+        blocks.append(_limited_block(snap))
+    if not blocks:
+        state = "Fila pausada." if snap.get("paused") else "Fila ativa."
+        blocks_html = f'<p class="empty">Nada aguardando decisão agora. {state}</p>'
+        pill = '<span class="pill ok">0</span>'
+    else:
+        blocks_html = f'<div class="attention-grid">{"".join(blocks)}</div>'
+        total = len(proposals) + len(escalations) + len(limited)
+        pill = f'<span class="pill warn">{total} pendente(s)</span>'
+    return (
+        '<section class="panel attention" aria-labelledby="attention-title">'
+        '<div class="section-head"><h2 id="attention-title">Precisa de atenção</h2>'
+        f'{pill}</div>{blocks_html}</section>')
+
+
+def _budget_html(snap: dict) -> str:
     usage = snap.get("usage") or {}
     auto = snap.get("auto_config") or {}
     coord = snap.get("coordinator_config") or {}
-    def chip(label, value):
-        return f"<span class=chip>{label} <b>{_esc(value)}</b></span>"
-    budget = (
-        "<div class=chips>"
-        + chip("missões hoje", f"{usage.get('missions', 0)}/{auto.get('max_missions_per_day', '—')}")
-        + chip("tokens", f"{int(usage.get('tokens') or 0):,}/{int(auto.get('max_tokens_per_day') or 0):,}".replace(",", "."))
-        + chip("pago", f"US$ {usage.get('paid_cost', 0)}/{auto.get('max_paid_cost_per_day', '—')}")
-        + chip("ciclo", f"{coord.get('max_missions_per_cycle', '—')} missões")
-        + chip("fila", f"{len(snap.get('pending_queue', []))} aguardando · "
-               f"{'PAUSADO' if snap['paused'] else 'rodando'}")
-        + "</div>"
-        + ("<form method=post action=/resume><button>Retomar fila</button></form>"
-           if snap["paused"] else
-           "<form method=post action=/pause><button>Pausar fila</button></form>"))
-    return f"""<!doctype html>
-<html lang=pt-BR><head><meta charset=utf-8>
-<meta name=viewport content="width=device-width, initial-scale=1">
-<title>Better Talker — painel</title>
-<link rel=manifest href=/manifest.webmanifest>
-<style>
-body{{font-family:system-ui,sans-serif;margin:0 auto;padding:1rem;
-max-width:110rem;background:#0f1722;color:#e8eef5}}
-header{{display:flex;flex-wrap:wrap;gap:.75rem;align-items:center;
-justify-content:space-between;margin:.5rem 0 1rem}}
-h1{{font-size:1.35rem;margin:0}}
-.sub{{opacity:.75;font-size:.9rem;margin:.25rem 0 0}}
-.office{{background:#1f7a4d;color:#fff;text-decoration:none;
-padding:.6rem 1rem;border-radius:999px;font-weight:700;
-box-shadow:0 2px 8px #0006}}
-.office:hover{{background:#27965f}}
-.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(26rem,1fr));gap:.7rem;align-items:start}}
-.grid section{{margin:0}}
-details summary{{cursor:pointer;font-weight:700;font-size:1.05rem}}
-section{{background:#182635;border:1px solid #ffffff14;border-radius:14px;
-padding:.8rem .9rem;margin:.7rem 0;box-shadow:0 2px 10px #0004}}
-section h2{{margin:.1rem 0 .7rem;font-size:1.05rem}}
-table{{border-collapse:collapse;width:100%;margin:.25rem 0}}
-details{{overflow-x:auto}}
-details table{{min-width:52rem}}
-td,th{{border-bottom:1px solid #ffffff14;padding:.45rem .5rem;
-text-align:left;font-size:.9rem;overflow-wrap:anywhere}}
-th{{opacity:.7;font-weight:600;white-space:nowrap}}
-.nowrap{{white-space:nowrap}}
-.motivo{{min-width:18rem}}
-.badge{{border-radius:999px;padding:.15rem .55rem;font-size:.78rem;font-weight:700;background:#33475e;white-space:nowrap}}
-.badge.completed{{background:#1f7a4d}}
-.badge.running{{background:#2563eb}}
-.badge.model_limited{{background:#b45309}}
-.acoes{{display:flex;gap:.4rem}}
-button{{white-space:nowrap;background:#2563eb;color:#fff;border:0;border-radius:999px;
-padding:.45rem 1rem;font-weight:700;cursor:pointer}}
-button:hover{{background:#2f74f5}}
-.empty{{opacity:.6}}
-.chips{{display:flex;flex-wrap:wrap;gap:.5rem;margin:.5rem 0}}
-.chip{{background:#0f1722;border:1px solid #ffffff1f;border-radius:999px;
-padding:.35rem .8rem;font-size:.88rem}}
-.chip b{{color:#8fd3a8}}
-.house{{position:relative;background:#243447;border-radius:12px;
- margin:0;color:#eef;overflow:hidden;width:100%}}
-.house.off{{filter:brightness(.55)}}
-.room-svg{{display:block;width:100%;height:auto}}
-.avatar{{position:absolute;width:44px;margin-left:-22px;margin-top:-64px;
- text-align:center;cursor:pointer;transition:left 1.2s ease,top 1.2s ease;
- z-index:3}}
-.avatar .head{{width:24px;height:24px;border-radius:6px;background:#f2c79b;
- margin:0 auto;box-shadow:inset 0 6px 0 #4a3220}}
-.avatar .body{{width:32px;height:30px;border-radius:6px;margin:1px auto 0;
- color:#fff;font-weight:700;line-height:30px}}
-.avatar .legs{{width:26px;height:14px;margin:0 auto;
- background:linear-gradient(90deg,#33475e 42%,transparent 42% 58%,#33475e 58%)}}
-.working .body{{animation:bob .45s infinite alternate}}
-.sleeping{{opacity:.75}}
-@keyframes bob{{from{{transform:translateY(0)}}to{{transform:translateY(-4px)}}}}
-.bubble{{background:#fff;color:#223;border-radius:10px;padding:.25rem .5rem;
- font-size:.68rem;margin-bottom:.35rem;word-break:break-all;width:150px;
- margin-left:-53px;box-shadow:0 2px 6px #0005}}
-.zzz{{animation:float 1.6s infinite alternate;display:inline-block}}
-@keyframes float{{from{{transform:translateY(0);opacity:.6}}
- to{{transform:translateY(-6px);opacity:1}}}}
-.tag{{position:absolute;background:#2e4055e6;border-radius:8px;
- padding:.35rem .6rem;font-size:.8rem;z-index:2}}
-.board-tag{{left:16%;top:16%}}
-.door-tag{{right:8%;top:24%}}
-.jar-tag{{left:50%;bottom:4%;transform:translateX(-50%)}}
-#live{{background:#111;color:#dfe;border-radius:10px;padding:1rem;margin:1rem 0}}
-#live-body{{max-height:24rem;overflow:auto;white-space:pre-wrap;
- font-size:.82rem}}
+    paused = bool(snap.get("paused"))
+    queue_len = len(snap.get("pending_queue") or [])
+    missions_value = usage.get("missions") or 0
+    missions_limit = auto.get("max_missions_per_day") or 0
+    tokens_value = usage.get("tokens") or 0
+    tokens_limit = auto.get("max_tokens_per_day") or 0
+    paid_value = usage.get("paid_cost") or 0
+    paid_limit = auto.get("max_paid_cost_per_day") or 0
+    meters = [
+        _meter("Missões hoje", missions_value, missions_limit,
+               f"{_fmt_int_br(missions_value)} / {_fmt_int_br(missions_limit) if missions_limit else '—'}",
+               f"{_fmt_int_br(missions_value)} de {_fmt_int_br(missions_limit)} missões hoje"),
+        _meter("Tokens", tokens_value, tokens_limit,
+               f"{_compact_tokens(tokens_value)} / {_compact_tokens(tokens_limit) if tokens_limit else '—'}",
+               f"{_fmt_int_br(tokens_value)} de {_fmt_int_br(tokens_limit)} tokens"),
+        _meter("Pago", paid_value, paid_limit,
+               f"{_fmt_brl(paid_value)} / {_fmt_brl(paid_limit) if paid_limit else '—'}",
+               f"{_fmt_brl(paid_value)} de {_fmt_brl(paid_limit)} pagos"),
+    ]
+    cycle_limit = coord.get("max_missions_per_cycle")
+    cycle_tokens = coord.get("max_tokens_per_cycle")
+    cycle_title_bits = []
+    if cycle_limit:
+        cycle_title_bits.append(f"{cycle_limit} missões")
+    if cycle_tokens:
+        cycle_title_bits.append(f"{_fmt_int_br(cycle_tokens)} tokens")
+    cycle_title = ("Limites do ciclo: " + " · ".join(cycle_title_bits)
+                   if cycle_title_bits else "")
+    cycle_chip = (f'<span class="chip" title="{_esc(cycle_title)}">ciclo '
+                  f'<b>{_esc(cycle_limit or "—")} missões</b></span>')
+    queue_chip = (f'<span class="chip">fila <b>{queue_len} aguardando</b></span>')
+    paused_note = ('<div class="paused-note" role="status">Fila pausada — '
+                   'nenhuma nova missão será iniciada até você retomar.</div>'
+                   if paused else "")
+    action = (
+        '<form method="post" action="/resume">'
+        '<button type="submit" class="btn btn-sm btn-success">Retomar fila</button>'
+        '</form>' if paused else
+        '<form method="post" action="/pause">'
+        '<button type="submit" class="btn btn-sm btn-warn">Pausar fila</button>'
+        '</form>')
+    return (
+        '<section class="panel" aria-labelledby="budget-title">'
+        '<div class="section-head"><h2 id="budget-title">Orçamento e fila</h2>'
+        f'<span class="pill {"warn" if paused else "ok"}">'
+        f'{"Fila pausada" if paused else "Fila ativa"}</span></div>'
+        f'<div class="budget-grid">{"".join(meters)}</div>'
+        f'<div class="budget-foot">{cycle_chip}{queue_chip}</div>'
+        f'{paused_note}'
+        f'<div class="budget-actions">{action}</div></section>')
 
-</style></head><body>
-<header><div><h1>Better Talker — painel de aprovação</h1>
-<p class=sub>Aprovar proposta, pausar/retomar fila, retomar missão.
-Merge continua seu. Toque num agente pra ver a sessão ao vivo.</p></div>
-<a class=office href="http://localhost:4747" target=_blank
-rel=noopener>🏢 Abrir o escritório</a></header>
-<div id=toast hidden style='position:fixed;top:1rem;left:50%;transform:translateX(-50%);background:#1f7a4d;color:#fff;padding:.7rem 1.2rem;border-radius:999px;font-weight:700;z-index:99;box-shadow:0 4px 16px #0008'></div>
-<div class=grid>
-{_agent_scene(snap)}
-<div>
-{section("Orçamento e fila", budget)}
-<section><h2>Começar item do backlog</h2>
-<form method=post action=/start-item>
-<input name=item placeholder="BL-090" required
- style="padding:.45rem .8rem;border-radius:999px;border:0">
-<input name=paths placeholder="paths (opcional)"
- style="padding:.45rem .8rem;border-radius:999px;border:0;width:50%">
-<button>Começar</button></form></section>
-{section("Propostas aguardando", proposals)}
+
+def _backlog_html(repo: Path | None = None) -> str:
+    items = backlog_items(repo or REPO)
+    if items:
+        options = "".join(
+            f'<option value="{_esc(item)}">{_esc(item)} — {_esc(title)}</option>'
+            for item, title in items)
+        selector = (f'<select id="start-item" name="item" required>{options}</select>')
+        summary = (f'<p class="hint" id="start-item-summary">'
+                   f'{_esc(items[0][0])} — {_esc(items[0][1])}</p>')
+    else:
+        selector = ('<input id="start-item" name="item" type="text" '
+                    'placeholder="BL-090" required autocomplete="off">')
+        summary = ""
+    return (
+        '<section class="panel backlog-panel" aria-labelledby="backlog-title">'
+        '<h2 id="backlog-title">Começar item do backlog</h2>'
+        '<form method="post" action="/start-item" id="start-form">'
+        '<div class="field"><label for="start-item">Item do backlog</label>'
+        f'{selector}{summary}</div>'
+        '<div class="field"><label for="start-paths">Escopo opcional — '
+        'arquivos ou diretórios</label>'
+        '<input id="start-paths" name="paths" type="text" '
+        'placeholder="ex.: app/src/Foo.kt lib/Bar.kt" autocomplete="off">'
+        '<p class="hint">Separe por espaço. Deixe vazio para usar o escopo '
+        'padrão do item.</p></div>'
+        '<div class="form-actions"><button type="submit" class="btn">'
+        'Começar missão</button></div></form></section>')
+
+
+def _missions_tools(snap: dict) -> str:
+    missions = snap.get("missions") or []
+    if not missions:
+        return ""
+    states = []
+    for mission in missions:
+        state = str(mission.get("state") or "")
+        if state and state not in states:
+            states.append(state)
+    options = ['<option value="">Todos os estados</option>']
+    options.extend(
+        f'<option value="{_esc(state)}">{_esc(_state_label(state))}</option>'
+        for state in states)
+    return (
+        '<div class="table-tools">'
+        '<div class="field"><label for="missions-filter">Buscar</label>'
+        '<input id="missions-filter" type="search" autocomplete="off" '
+        'placeholder="Missão, agente, modelo ou motivo…"></div>'
+        '<div class="field state"><label for="missions-state">Estado</label>'
+        f'<select id="missions-state">{"".join(options)}</select></div>'
+        f'<span class="filter-count" id="missions-shown" aria-live="polite">'
+        f'Mostrando {len(missions)} de {len(missions)}</span></div>')
+
+
+def _missions_html(snap: dict) -> str:
+    missions = snap.get("missions") or []
+    rows = []
+    for mission in missions:
+        mid = str(mission.get("mission_id") or "")
+        raw_state = str(mission.get("state") or "")
+        state_label = _state_label(raw_state)
+        when = str(mission.get("when") or "")
+        when_html = (f'<time datetime="{_esc(when)}" title="{_esc(when)}">'
+                     f'{_esc(_local_time(when))}</time>')
+        if mission.get("session_id"):
+            mid_html = (f'<button type="button" class="link-btn mono" '
+                        f'data-live-mission="{_esc(mid)}" '
+                        f'title="Abrir sessão ao vivo">{_esc(mid)}</button>')
+        else:
+            mid_html = f'<span class="mono">{_esc(mid)}</span>'
+        agent = mission.get("agent") or "—"
+        attempt = mission.get("attempt")
+        agent_text = f"{agent} · {attempt if attempt is not None else '—'}"
+        model = str(mission.get("model") or "—")
+        reason = str(mission.get("block_reason") or "")
+        if len(reason) > 90:
+            reason_html = (
+                f'<span class="reason-short" title="{_esc(reason)}">'
+                f'{_esc(_shorten(reason, 90))}</span>'
+                f'<details class="reason-details"><summary>Ver motivo completo</summary>'
+                f'<div class="reason-full">{_esc(reason)}</div></details>')
+        else:
+            reason_html = _esc(reason)
+        actions = []
+        if raw_state == "MODEL_LIMITED":
+            confirm = (f"Retomar a missão {mid}? "
+                       "Uma nova tentativa será enfileirada.")
+            actions.append(
+                f'<form method="post" action="/resume-mission" '
+                f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+                f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
+                f'<button type="submit" class="btn btn-sm btn-warn">Retomar</button>'
+                f'</form>')
+        if raw_state in _DISCARDABLE_STATES:
+            discard_confirm = (f"Descartar a missão {mid}? Ela será "
+                               "encerrada sem resultado e não será reexecutada.")
+            actions.append(
+                f'<form method="post" action="/discard-mission" '
+                f'data-confirm="{_esc(discard_confirm)}" data-confirm-kind="danger">'
+                f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
+                f'<button type="submit" class="btn btn-sm btn-danger fechar">Descartar</button>'
+                f'</form>')
+        result_path = str(mission.get("result_file") or "")
+        result_name = Path(result_path).name if result_path else ""
+        if result_name and result_name.endswith(".md"):
+            actions.append(
+                f'<button type="button" class="btn btn-sm btn-secondary" '
+                f'data-result-file="{_esc(result_name)}">Resultado</button>')
+        action = (f'<div class="row-actions">{"".join(actions)}</div>'
+                  if actions else "")
+        search = " ".join(str(x) for x in (
+            mid, agent, model, raw_state, state_label, reason) if x)
+        search = " ".join(search.split()).lower()
+        rows.append(
+            f'<tr data-mission-row data-state="{_esc(raw_state)}" '
+            f'data-search="{_esc(search)}">'
+            f'<td class="nowrap">{when_html}</td><td>{mid_html}</td>'
+            f'<td>{_state_badge(raw_state)}</td>'
+            f'<td class="nowrap">{_esc(agent_text)}</td>'
+            f'<td class="mono">{_esc(model)}</td>'
+            f'<td class="motivo">{reason_html}</td>'
+            f'<td class="nowrap">{action}</td></tr>')
+    if rows:
+        body = ("".join(rows) +
+                '<tr id="missions-empty" hidden><td colspan="7" class="empty">'
+                'Nenhuma missão corresponde ao filtro.</td></tr>')
+    else:
+        body = ('<tr><td colspan="7" class="empty">'
+                'Nenhuma missão registrada ainda.</td></tr>')
+    return (
+        '<div class="table-wrap"><table class="missions-table">'
+        '<caption class="sr-only">Missões registradas</caption>'
+        '<thead><tr><th scope="col">Quando</th><th scope="col">Missão</th>'
+        '<th scope="col">Estado</th><th scope="col">Agente · tent.</th>'
+        '<th scope="col">Modelo</th><th scope="col">Motivo</th>'
+        '<th scope="col">Ação</th></tr></thead>'
+        f'<tbody>{body}</tbody></table></div>')
+
+
+def _results_html(snap: dict, project_id: str = "") -> str:
+    results = snap.get("results") or []
+    if not results:
+        return '<p class="empty">Nenhum resultado ainda.</p>'
+    project_attr = (f' data-result-project="{_esc(project_id)}"'
+                    if project_id else "")
+    rows = "".join(
+        f'<tr><td><button type="button" class="link-btn mono" '
+        f'data-result-file="{_esc(result.get("file") or "")}"{project_attr} '
+        f'title="Abrir resultado">{_esc(result.get("file") or "")}</button></td>'
+        f'<td>{_verdict_badge(result.get("verdict_line"))} '
+        f'<span>{_esc(result.get("verdict_line") or "—")}</span></td></tr>'
+        for result in results)
+    return (
+        '<div class="table-wrap"><table class="results-table">'
+        '<caption class="sr-only">Resultados recentes</caption>'
+        '<thead><tr><th scope="col">Resultado</th>'
+        '<th scope="col">Veredito</th></tr></thead>'
+        f'<tbody>{rows}</tbody></table></div>')
+
+
+def _ci_badge(ci) -> tuple[str, bool]:
+    text = str(ci or "")
+    lower = text.lower()
+    if "verde" in lower:
+        return ('<span class="ci green"><span class="dot" aria-hidden="true"></span>verde</span>',
+                True)
+    if "vermelho" in lower:
+        return ('<span class="ci red"><span class="dot" aria-hidden="true"></span>vermelho</span>',
+                False)
+    if "rodando" in lower:
+        return ('<span class="ci running"><span class="dot" aria-hidden="true"></span>rodando</span>',
+                False)
+    if "sem ci" in lower:
+        return ('<span class="ci none"><span class="dot" aria-hidden="true"></span>sem CI</span>',
+                True)
+    return (f'<span class="ci none"><span class="dot" aria-hidden="true"></span>'
+            f'{_esc(text or "desconhecido")}</span>', False)
+
+
+def _prs_html(snap: dict) -> str:
+    prs = snap.get("open_prs") or []
+    if not prs:
+        body = '<p class="empty">Nenhum PR aberto.</p>'
+    else:
+        cards = []
+        for pr in prs:
+            number = pr.get("number")
+            title = str(pr.get("title") or "")
+            url = str(pr.get("url") or "")
+            ci_html, can_merge = _ci_badge(pr.get("ci"))
+            merge_action = (
+                f'<form method="post" action="/merge" '
+                f'data-confirm="{_esc(f"Fazer merge do PR #{number} — {title}?")}" '
+                f'data-confirm-kind="">'
+                f'<input type="hidden" name="pr_url" value="{_esc(url)}">'
+                f'<button type="submit" class="btn btn-sm btn-success">Fazer merge</button>'
+                f'</form>' if can_merge else
+                '<span class="hint">Merge aguarda CI</span>')
+            close_confirm = (f"Fechar o PR #{number} sem fazer merge? "
+                             "Isso encerra o PR no GitHub, sem apagar a branch.")
+            close_action = (
+                f'<form method="post" action="/close-pr" '
+                f'data-confirm="{_esc(close_confirm)}" data-confirm-kind="danger">'
+                f'<input type="hidden" name="pr_url" value="{_esc(url)}">'
+                f'<button type="submit" class="btn btn-sm btn-danger fechar">'
+                f'Fechar PR</button></form>')
+            cards.append(
+                f'<li class="item-card"><div class="item-main">'
+                f'<div class="item-title"><a href="{_esc(url)}" target="_blank" '
+                f'rel="noopener">#{_esc(number)}</a> <span>{_esc(title)}</span></div>'
+                f'<div class="item-meta">{ci_html}'
+                f'<span>PR aberto</span></div></div>'
+                f'<div class="item-actions">{merge_action}{close_action}</div></li>')
+        body = f'<ul class="card-list">{"".join(cards)}</ul>'
+    return (
+        '<section class="panel" aria-labelledby="prs-title">'
+        f'<div class="section-head"><h2 id="prs-title">PRs abertos '
+        f'<span class="pill">{len(prs)}</span></h2></div>{body}</section>')
+
+
+# ---------------------------------------------------------------------------
+# Registro de projetos e agregação multi-projeto (Passo 1/2/3)
+# ---------------------------------------------------------------------------
+
+_PROJECT_COLORS = (
+    "#3b82f6", "#10b981", "#a855f7", "#f59e0b", "#ec4899", "#06b6d4",
+)
+_GITHUB_COUNT_CACHE = {}
+
+
+def _panel_config_path() -> Path:
+    raw = os.environ.get(
+        "BETTER_TALKER_PANEL_CONFIG",
+        str(Path.home() / ".config" / "better-talker" / "panel-projects.json"))
+    return Path(raw).expanduser()
+
+
+def _fallback_registry(error: str | None = None) -> dict:
+    project = {
+        "id": "better-talker",
+        "name": "Better Talker",
+        "monogram": "BT",
+        "color": "#3b82f6",
+        "repo_path": str(REPO),
+        "github": DEFAULT_GITHUB_REPO,
+        "state_dir": str(STATE_DIR),
+        "backlog_path": "docs/operations/BACKLOG.md",
+        "capabilities": {"automation": True, "actions": True, "budget": True},
+        "unavailable_reason": "",
+    }
+    registry = {
+        "version": 1,
+        "default_project": "better-talker",
+        "projects": [project],
+        "source": "fallback",
+    }
+    if error:
+        registry["config_error"] = error
+    return registry
+
+
+def _validate_registry(data) -> dict:
+    import re
+    if not isinstance(data, dict):
+        raise ValueError("configuração de projetos inválida")
+    raw_projects = data.get("projects")
+    if not isinstance(raw_projects, list) or not raw_projects:
+        raise ValueError("configuração sem projetos")
+    default_id = str(data.get("default_project") or "")
+    projects = []
+    seen = set()
+    for index, raw in enumerate(raw_projects):
+        if not isinstance(raw, dict):
+            raise ValueError("projeto inválido na configuração")
+        project_id = str(raw.get("id") or "").strip()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", project_id):
+            raise ValueError(f"id de projeto inválido: {project_id!r}")
+        if project_id in seen:
+            raise ValueError(f"id de projeto duplicado: {project_id}")
+        seen.add(project_id)
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            raise ValueError(f"projeto sem nome: {project_id}")
+        repo_raw = raw.get("repo_path")
+        if not isinstance(repo_raw, str) or not repo_raw.strip():
+            raise ValueError(f"projeto sem repo_path: {project_id}")
+        repo_path = str(Path(repo_raw).expanduser())
+        state_raw = raw.get("state_dir")
+        state_dir = None
+        if state_raw not in (None, ""):
+            if not isinstance(state_raw, str):
+                raise ValueError(f"state_dir inválido: {project_id}")
+            state_dir = str(Path(state_raw).expanduser())
+        backlog = raw.get("backlog_path")
+        if backlog not in (None, ""):
+            backlog = str(backlog)
+            if ".." in Path(backlog).parts:
+                raise ValueError(f"backlog_path inválido: {project_id}")
+        else:
+            backlog = None
+        color = str(raw.get("color") or _PROJECT_COLORS[index % len(_PROJECT_COLORS)])
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+            color = _PROJECT_COLORS[index % len(_PROJECT_COLORS)]
+        monogram = str(raw.get("monogram") or "").strip().upper()
+        if not monogram:
+            monogram = "".join(part[0] for part in name.split()[:2]).upper() or "P"
+        monogram = monogram[:3]
+        caps_raw = raw.get("capabilities") if isinstance(raw.get("capabilities"), dict) else {}
+        capabilities = {
+            "automation": bool(caps_raw.get("automation")),
+            "actions": bool(caps_raw.get("actions")),
+            "budget": bool(caps_raw.get("budget")),
+        }
+        if not capabilities["automation"]:
+            capabilities["actions"] = False
+            capabilities["budget"] = False
+        projects.append({
+            "id": project_id,
+            "name": name,
+            "monogram": monogram,
+            "color": color,
+            "repo_path": repo_path,
+            "github": str(raw.get("github") or ""),
+            "state_dir": state_dir,
+            "backlog_path": backlog,
+            "capabilities": capabilities,
+            "unavailable_reason": str(raw.get("unavailable_reason") or ""),
+        })
+    if not default_id or default_id not in seen:
+        raise ValueError("default_project não existe na configuração")
+    return {
+        "version": int(data.get("version") or 1),
+        "default_project": default_id,
+        "projects": projects,
+        "source": "file",
+    }
+
+
+def load_projects(config_path: Path | str | None = None) -> dict:
+    path = Path(config_path).expanduser() if config_path else _panel_config_path()
+    if not path.is_file():
+        return _fallback_registry()
+    data = _read_json(path)
+    if data is None:
+        raise ValueError("não foi possível ler a configuração de projetos")
+    return _validate_registry(data)
+
+
+def safe_load_projects(config_path: Path | str | None = None) -> dict:
+    try:
+        return load_projects(config_path)
+    except ValueError as exc:
+        return _fallback_registry(str(exc))
+
+
+def get_project(registry: dict, project_id: str | None) -> dict | None:
+    wanted = project_id or registry.get("default_project")
+    for project in registry.get("projects") or []:
+        if project.get("id") == wanted:
+            return project
+    return None
+
+
+def _run_git(repo: Path, *args: str) -> str | None:
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            capture_output=True, text=True, timeout=5)
+        if out.returncode != 0:
+            return None
+        return out.stdout
+    except Exception:
+        return None
+
+
+def _repo_summary(project: dict) -> dict:
+    repo = Path(project["repo_path"])
+    result = {
+        "branch": None, "dirty": None, "ahead": None, "behind": None,
+        "last_commit": None, "open_prs": None, "open_issues": None,
+        "exists": repo.is_dir(), "error": None,
+    }
+    if not repo.is_dir():
+        result["error"] = "repositório não encontrado"
+        return result
+    status = _run_git(repo, "status", "--porcelain=v1", "-b")
+    if status is not None:
+        lines = status.splitlines()
+        if lines:
+            header = lines[0]
+            if header.startswith("## "):
+                header = header[3:]
+            branch_part = header.split("...")[0].split(" ")[0]
+            result["branch"] = branch_part or None
+            if "[ahead " in header:
+                try:
+                    piece = header.split("[ahead ", 1)[1].split("]", 1)[0]
+                    if "behind " in piece:
+                        ahead, behind = piece.split(", behind ", 1)
+                    else:
+                        ahead, behind = piece, "0"
+                    result["ahead"] = int(ahead.split()[0])
+                    result["behind"] = int(behind.split()[0])
+                except Exception:
+                    pass
+            result["dirty"] = max(0, len(lines) - 1)
+    log = _run_git(repo, "log", "-1", "--format=%h|%cI|%s")
+    if log and log.strip():
+        parts = log.strip().split("|", 2)
+        result["last_commit"] = {
+            "sha": parts[0] if len(parts) > 0 else "",
+            "date": parts[1] if len(parts) > 1 else "",
+            "subject": parts[2] if len(parts) > 2 else "",
+        }
+    return result
+
+
+def _github_counts(project: dict) -> tuple[int | None, int | None]:
+    slug = project.get("github") or ""
+    if not slug:
+        return None, None
+    def load():
+        prs = None
+        issues = None
+        try:
+            out = subprocess.run(
+                ["gh", "pr", "list", "--repo", slug, "--state", "open",
+                 "--json", "number", "--limit", "100"],
+                capture_output=True, text=True, timeout=10)
+            if out.returncode == 0:
+                prs = len(json.loads(out.stdout or "[]"))
+        except Exception:
+            pass
+        try:
+            out = subprocess.run(
+                ["gh", "issue", "list", "--repo", slug, "--state", "open",
+                 "--json", "number", "--limit", "100"],
+                capture_output=True, text=True, timeout=10)
+            if out.returncode == 0:
+                issues = len(json.loads(out.stdout or "[]"))
+        except Exception:
+            pass
+        return (prs, issues)
+    value = _bg_cached(_GITHUB_COUNT_CACHE, slug, 300.0, load)
+    if isinstance(value, tuple) and len(value) == 2:
+        return value
+    return None, None
+
+
+def _project_snapshot(project: dict) -> dict | None:
+    caps = project.get("capabilities") or {}
+    state_dir = project.get("state_dir")
+    if not caps.get("automation") or not state_dir:
+        return None
+    path = Path(state_dir)
+    if not path.is_dir():
+        return None
+    return snapshot(path, repo_slug=project.get("github") or "")
+
+
+def _parse_iso(value):
+    try:
+        dt = datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        return dt
+    except Exception:
+        return None
+
+
+def _age_seconds(value) -> int | None:
+    if isinstance(value, (int, float)) and value > 0:
+        return max(0, int(datetime.datetime.now(datetime.timezone.utc).timestamp() - value))
+    dt = _parse_iso(value)
+    if not dt:
+        return None
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return max(0, int((now - dt).total_seconds()))
+
+
+def _elapsed_seconds(mission: dict | None) -> int | None:
+    if not mission:
+        return None
+    started = mission.get("dispatched_at") or mission.get("updated_at")
+    dt = _parse_iso(started)
+    if not dt:
+        return None
+    now = datetime.datetime.now(datetime.timezone.utc)
+    return max(0, int((now - dt).total_seconds()))
+
+
+def _panel_configured_workers(state_dir: Path) -> int:
+    for path in (state_dir / "dispatcher" / "auto.json",
+                 state_dir / "auto.json"):
+        data = _read_json(path)
+        if isinstance(data, dict):
+            value = data.get("workers", 1)
+            if isinstance(value, int) and not isinstance(value, bool) \
+                    and 1 <= value <= 8:
+                return value
+            return 1
+    return 1
+
+
+def _seat_key(worktree) -> str | None:
+    try:
+        path = Path(str(worktree or ""))
+        base = path.name
+    except Exception:
+        return None
+    if path.parent.name != "worktrees":
+        return None
+    return base if base.startswith("worker-") else None
+
+
+def _panel_leases(state_dir: Path) -> dict:
+    data = _read_json(state_dir / "worktrees" / "seat-leases.json")
+    return data if isinstance(data, dict) else {}
+
+
+def _project_seats(project: dict, snap: dict | None = None,
+                   missions: list[dict] | None = None) -> list[dict]:
+    caps = project.get("capabilities") or {}
+    if not caps.get("automation") or not project.get("state_dir"):
+        return []
+    state_dir = Path(project["state_dir"])
+    if missions is None:
+        if snap is not None:
+            missions = snap.get("missions") or []
+        else:
+            state = _read_json(state_dir / "dispatcher" / "state.json") or {}
+            missions = _collect_missions(state)
+    workers = _panel_configured_workers(state_dir)
+    leases = _panel_leases(state_dir)
+    seats = []
+    for index in range(1, workers + 1):
+        seat_id = f"worker-{index}"
+        own = [m for m in missions if _seat_key(m.get("worktree")) == seat_id]
+        active = next((m for m in own if m.get("state") in _ACTIVE_STATES),
+                      None)
+        latest = own[0] if own else None
+        mission = active or latest
+        if active is not None:
+            state_name = "dispatching" if active.get("state") == "DISPATCHING" else "working"
+            agent = active.get("agent") or "?"
+            verb = "Iniciando" if state_name == "dispatching" else "Executando"
+            text = f"{verb} {active.get('mission_id')} · agente {agent}"
+        elif latest is not None and latest.get("state") == "MODEL_LIMITED":
+            state_name = "limited"
+            text = f"Limite do modelo · {latest.get('mission_id')}"
+        else:
+            state_name = "idle"
+            lease = leases.get(seat_id) if isinstance(leases, dict) else None
+            if isinstance(lease, dict) and lease.get("cycle_id"):
+                text = f"Aguardando próximo passo · {lease['cycle_id']}"
+            else:
+                text = "Ocioso"
+        seats.append({
+            "id": seat_id,
+            "label": f"Assento {index}",
+            "project_id": project["id"],
+            "project_name": project["name"],
+            "project_monogram": project["monogram"],
+            "project_color": project["color"],
+            "state": state_name,
+            "text": text,
+            "mission_id": (mission or {}).get("mission_id") or "",
+            "mission_state": (mission or {}).get("state"),
+            "agent": (mission or {}).get("agent"),
+            "model": (mission or {}).get("model"),
+            "attempt": (mission or {}).get("attempt"),
+            "elapsed_seconds": (_elapsed_seconds(mission)
+                                if state_name in ("working", "dispatching")
+                                else None),
+            "live_available": bool(mission and mission.get("session_id")),
+            "result_available": bool(mission and mission.get("result_file")),
+        })
+    return seats
+
+
+def _project_scene_state(project: dict) -> dict:
+    caps = project.get("capabilities") or {}
+    if not caps.get("automation") or not project.get("state_dir"):
+        return {"paused": False, "agents": {}, "seats": []}
+    dispatcher = Path(project["state_dir"]) / "dispatcher"
+    state = _read_json(dispatcher / "state.json") or {}
+    missions = _collect_missions(state)
+    paused = (Path(project["state_dir"]) / "PAUSED").exists() or (dispatcher / "PAUSED").exists()
+    agents = {agent: _agent_status(missions, agent) for agent in ("A", "B")}
+    seats = _project_seats(project, missions=missions)
+    return {"paused": paused, "agents": agents, "seats": seats}
+
+
+def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
+    if snap is None:
+        return []
+    allowed = bool((project.get("capabilities") or {}).get("actions"))
+    base = {
+        "project_id": project["id"],
+        "project_name": project["name"],
+        "project_monogram": project["monogram"],
+        "project_color": project["color"],
+    }
+    items = []
+    for proposal in snap.get("pending_proposals") or []:
+        data = proposal.get("data") or {}
+        mission = data.get("mission") or {}
+        coordinator = data.get("coordinator") or {}
+        mission_id = (mission.get("mission_id")
+                      or coordinator.get("source_mission_id")
+                      or proposal.get("file") or "")
+        item_id = coordinator.get("item_id") or mission.get("item_id") or ""
+        stage = coordinator.get("stage") or mission.get("task_type") or ""
+        title_bits = [part for part in (item_id, stage) if part]
+        title = " · ".join(title_bits) or "Proposta aguardando aprovação"
+        summary = _shorten(mission.get("instructions") or mission.get("scope") or "", 160)
+        items.append({
+            **base,
+            "id": f"{project['id']}:proposal:{proposal.get('file')}",
+            "kind": "proposal",
+            "kind_label": "Proposta",
+            "severity": "warn",
+            "title": title,
+            "summary": summary,
+            "mission_id": mission_id,
+            "age_seconds": _age_seconds(proposal.get("mtime")),
+            "target": {"file": proposal.get("file")},
+            "actions": ["approve"] if allowed else [],
+            "read_only": not allowed,
+        })
+    for escalation in snap.get("escalations") or []:
+        data = escalation.get("data") or {}
+        pr_url = str(data.get("pr_url") or "")
+        reason = str(data.get("reason") or "")
+        items.append({
+            **base,
+            "id": f"{project['id']}:escalation:{escalation.get('file')}",
+            "kind": "escalation",
+            "kind_label": "Escalação",
+            "severity": "warn",
+            "title": _shorten(reason, 80) or "Escalação pendente",
+            "summary": _shorten(reason, 180),
+            "mission_id": "",
+            "age_seconds": _age_seconds(escalation.get("mtime")),
+            "target": {"pr_url": pr_url, "file": escalation.get("file")},
+            "actions": ["merge"] if (allowed and pr_url) else [],
+            "read_only": not allowed,
+        })
+    for mission in snap.get("missions") or []:
+        if mission.get("state") != "MODEL_LIMITED":
+            continue
+        mid = str(mission.get("mission_id") or "")
+        reason = str(mission.get("block_reason") or "")
+        items.append({
+            **base,
+            "id": f"{project['id']}:model_limited:{mid}",
+            "kind": "model_limited",
+            "kind_label": "Limite do modelo",
+            "severity": "warn",
+            "title": f"Missão limitada · {mid}",
+            "summary": _shorten(reason, 160),
+            "mission_id": mid,
+            "age_seconds": _age_seconds(mission.get("when")),
+            "target": {"mission_id": mid},
+            "actions": ["resume", "discard"] if allowed else [],
+            "read_only": not allowed,
+        })
+    return items
+
+
+def _project_summary(project: dict, snap: dict | None,
+                     seats: list[dict], attention: list[dict],
+                     include_github: bool = True) -> dict:
+    repo = _repo_summary(project)
+    if include_github:
+        repo["open_prs"], repo["open_issues"] = _github_counts(project)
+    caps = project.get("capabilities") or {}
+    configured = snap is not None
+    budget = None
+    if configured:
+        usage = snap.get("usage") or {}
+        auto = snap.get("auto_config") or {}
+        coord = snap.get("coordinator_config") or {}
+        budget = {
+            "usage": usage,
+            "limits": {
+                "missions": auto.get("max_missions_per_day"),
+                "tokens": auto.get("max_tokens_per_day"),
+                "paid_cost": auto.get("max_paid_cost_per_day"),
+            },
+            "cycle": {
+                "missions": coord.get("max_missions_per_cycle"),
+                "tokens": coord.get("max_tokens_per_cycle"),
+            },
+        }
+    automation = {
+        "configured": configured,
+        "paused": bool(snap.get("paused")) if configured else False,
+        "active_seats": sum(1 for seat in seats
+                            if seat.get("state") in ("working", "dispatching")),
+        "pending_attention": len(attention),
+        "budget": budget,
+    }
+    if not repo.get("exists"):
+        availability = {"ok": False, "reason": "repositório não encontrado"}
+    elif not configured:
+        availability = {
+            "ok": True,
+            "reason": project.get("unavailable_reason")
+            or "automação não configurada neste projeto",
+        }
+    else:
+        availability = {"ok": True, "reason": ""}
+    return {
+        "id": project["id"],
+        "name": project["name"],
+        "monogram": project["monogram"],
+        "color": project["color"],
+        "capabilities": caps,
+        "repo": repo,
+        "automation": automation,
+        "availability": availability,
+        "unavailable_reason": project.get("unavailable_reason") or "",
+    }
+
+
+def _global_budget(entries: list[dict]) -> dict:
+    default_entry = next(
+        (e for e in entries if e["project"]["id"] == "better-talker"
+         and e["snapshot"] is not None), None)
+    if default_entry is None:
+        default_entry = next(
+            (e for e in entries if e["snapshot"] is not None), None)
+    projects = []
+    for entry in entries:
+        summary = entry["summary"]
+        budget = summary["automation"]["budget"]
+        projects.append({
+            "id": summary["id"],
+            "name": summary["name"],
+            "color": summary["color"],
+            "configured": summary["automation"]["configured"],
+            "usage": budget["usage"] if budget else None,
+            "limits": budget["limits"] if budget else None,
+        })
+    if default_entry is None:
+        return {"shared": True, "source": None, "usage": None,
+                "limits": None, "cycle": None, "projects": projects}
+    snap = default_entry["snapshot"]
+    auto = snap.get("auto_config") or {}
+    coord = snap.get("coordinator_config") or {}
+    return {
+        "shared": True,
+        "source": default_entry["project"]["name"],
+        "usage": snap.get("usage") or {},
+        "limits": {
+            "missions": auto.get("max_missions_per_day"),
+            "tokens": auto.get("max_tokens_per_day"),
+            "paid_cost": auto.get("max_paid_cost_per_day"),
+        },
+        "cycle": {
+            "missions": coord.get("max_missions_per_cycle"),
+            "tokens": coord.get("max_tokens_per_cycle"),
+        },
+        "projects": projects,
+    }
+
+
+def collect_overview(registry: dict | None = None,
+                     include_github: bool = True) -> dict:
+    registry = registry or safe_load_projects()
+    entries = []
+    summaries = []
+    attention = []
+    seats = []
+    for project in registry.get("projects") or []:
+        snap = _project_snapshot(project)
+        project_seats = _project_seats(project, snap) if snap is not None else []
+        project_attention = _project_attention_items(project, snap)
+        summary = _project_summary(
+            project, snap, project_seats, project_attention,
+            include_github=include_github)
+        entries.append({
+            "project": project,
+            "snapshot": snap,
+            "summary": summary,
+            "seats": project_seats,
+            "attention": project_attention,
+        })
+        summaries.append(summary)
+        attention.extend(project_attention)
+        seats.extend(project_seats)
+    return {
+        "registry": registry,
+        "entries": entries,
+        "projects": summaries,
+        "attention": attention,
+        "seats": seats,
+        "budget": _global_budget(entries),
+    }
+
+
+def projects_api(registry: dict | None = None) -> dict:
+    overview = collect_overview(registry)
+    return {
+        "default_project": overview["registry"]["default_project"],
+        "projects": overview["projects"],
+        "attention_count": len(overview["attention"]),
+    }
+
+
+def agents_api(project_id: str | None = None,
+               registry: dict | None = None) -> dict:
+    registry = registry or safe_load_projects()
+    project = get_project(registry, project_id) or get_project(registry, None)
+    if project is None:
+        return {"project_id": None, "paused": False, "agents": {},
+                "seats": [], "all_seats": []}
+    scene = _project_scene_state(project)
+    all_seats = list(scene["seats"])
+    for other in registry.get("projects") or []:
+        if other["id"] == project["id"]:
+            continue
+        all_seats.extend(_project_seats(other))
+    return {
+        "project_id": project["id"],
+        "paused": scene["paused"],
+        "agents": scene["agents"],
+        "seats": scene["seats"],
+        "all_seats": all_seats,
+    }
+
+
+def attention_api(registry: dict | None = None) -> dict:
+    overview = collect_overview(registry)
+    return {"items": overview["attention"], "count": len(overview["attention"])}
+
+
+PAGE_CSS = r"""
+:root{
+ color-scheme:dark;
+ --bg:#0f1722;--bg-elev:#172433;--bg-elev-2:#111c2a;--bg-hover:#1d2e42;
+ --line:#ffffff1a;--line-strong:#ffffff2b;--text:#e8eef5;--muted:#a8b8ca;
+ --accent:#2563eb;--accent-hover:#2f74f5;--accent-soft:#93c5fd;
+ --success:#166534;--success-hover:#1f7a4d;--success-text:#8fe3b1;
+ --warn:#92400e;--warn-bg:#3b2a12;--warn-text:#fcd38d;
+ --danger:#e5534b;--danger-text:#ffaaa5;
+ --radius:14px;--radius-sm:10px;--shadow:0 2px 10px #0004;
+ --font:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+ --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;padding:1rem;max-width:110rem;background:var(--bg);
+ color:var(--text);font-family:var(--font);line-height:1.45}
+body.live-open{overflow:hidden}
+h1{font-size:clamp(1.25rem,2vw,1.5rem);margin:0;letter-spacing:-.01em}
+h2{font-size:1.05rem;margin:0}
+a{color:var(--accent-soft)}
+:where(a,button,summary,input,select,textarea,[tabindex]):focus-visible{
+ outline:2px solid var(--accent-soft);outline-offset:2px}
+.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;
+ overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+.skip-link{position:absolute;left:.75rem;top:-5rem;background:#fff;color:#111;
+ padding:.6rem .8rem;border-radius:8px;z-index:300;font-weight:700}
+.skip-link:focus{top:.75rem}
+.topbar{display:flex;flex-wrap:wrap;gap:.75rem 1rem;align-items:flex-start;
+ justify-content:space-between;margin:.25rem 0 1rem}
+.title-muted{color:var(--muted);font-weight:600}
+.sub{color:var(--muted);font-size:.92rem;margin:.3rem 0 0;max-width:60rem}
+.header-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+.conn{display:inline-flex;align-items:center;gap:.4rem;font-size:.82rem;
+ color:var(--muted);border:1px solid var(--line);border-radius:999px;
+ padding:.35rem .7rem;background:var(--bg-elev)}
+.conn .dot{width:.55rem;height:.55rem;border-radius:50%;
+ background:var(--success-text);display:inline-block;flex:none}
+.conn.offline{color:var(--danger-text)}
+.conn.offline .dot{background:var(--danger-text)}
+.conn-time{font-variant-numeric:tabular-nums;opacity:.85}
+button,.btn{display:inline-flex;align-items:center;justify-content:center;
+ gap:.35rem;white-space:nowrap;background:var(--accent);color:#fff;
+ border:1px solid transparent;border-radius:999px;padding:.5rem .95rem;
+ font:inherit;font-weight:700;font-size:.9rem;line-height:1.15;
+ cursor:pointer;min-height:2.5rem;text-decoration:none}
+button:hover,.btn:hover{background:var(--accent-hover)}
+button:disabled{opacity:.55;cursor:not-allowed}
+.btn-ghost{background:transparent;border-color:var(--line-strong);color:var(--text)}
+.btn-ghost:hover{background:var(--bg-hover)}
+.btn-secondary{background:var(--bg-hover);color:var(--text);border-color:var(--line)}
+.btn-secondary:hover{background:#273a50}
+.btn-success{background:var(--success)}
+.btn-success:hover{background:var(--success-hover)}
+.btn-warn{background:transparent;color:var(--warn-text);border-color:#d97706}
+.btn-warn:hover{background:var(--warn-bg)}
+.btn-danger,.fechar{background:transparent;border-color:var(--danger);
+ color:var(--danger-text)}
+.btn-danger:hover,.fechar:hover{background:#3a1d1c}
+.btn-sm{min-height:2.25rem;padding:.35rem .8rem;font-size:.85rem}
+.btn-icon{width:2.5rem;height:2.5rem;padding:0;border-radius:50%;
+ background:var(--bg-hover);border-color:var(--line);color:var(--text)}
+.btn-icon:hover{background:#273a50}
+.btn.busy,button.busy{opacity:.65;cursor:wait}
+.panel,.attention{background:var(--bg-elev);border:1px solid var(--line);
+ border-radius:var(--radius);padding:.95rem 1rem;box-shadow:var(--shadow);
+ min-width:0;margin:0}
+.attention{margin-bottom:.85rem}
+.section-head{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;
+ justify-content:space-between;margin:0 0 .75rem}
+.section-head h2{margin:0}
+.pill{display:inline-flex;align-items:center;justify-content:center;gap:.35rem;
+ border-radius:999px;padding:.2rem .6rem;font-size:.78rem;font-weight:700;
+ background:#33475e;color:#fff;white-space:nowrap}
+.pill.ok{background:var(--success)}
+.pill.warn{background:var(--warn)}
+.pill.danger{background:#991b1b}
+.badge{display:inline-flex;align-items:center;border-radius:999px;
+ padding:.15rem .55rem;font-size:.76rem;font-weight:700;
+ background:#33475e;color:#e8eef5;white-space:nowrap}
+.badge.completed{background:var(--success)}
+.badge.running{background:var(--accent)}
+.badge.model_limited{background:var(--warn)}
+.badge.closed_unknown,.badge.failed,.badge.discarded{background:#475569}
+.mono{font-family:var(--mono);font-size:.86em}
+.link-btn{background:none;border:0;padding:0;min-height:0;color:var(--accent-soft);
+ font:inherit;font-size:.86em;font-family:var(--mono);text-align:left;
+ cursor:pointer;text-decoration:underline;text-underline-offset:2px;
+ white-space:normal;border-radius:3px}
+.link-btn:hover{background:none;color:#cfe6ff}
+.grid{display:grid;grid-template-columns:minmax(0,1fr);gap:.85rem;
+ align-items:start}
+.side-col{display:flex;flex-direction:column;gap:.85rem;min-width:0}
+#attention-region,#prs-region{min-width:0}
+#prs-region{margin-top:.85rem}
+.history-panel{margin-top:.85rem}
+#budget-region{min-width:0}
+/* atenção */
+.attention-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr));
+ gap:.75rem;align-items:start}
+.attention-block{background:var(--bg-elev-2);border:1px solid var(--line);
+ border-radius:var(--radius-sm);padding:.75rem;min-width:0}
+.attention-block h3{font-size:.92rem;margin:0 0 .55rem;display:flex;
+ justify-content:space-between;gap:.5rem;align-items:center}
+.attention-list{display:flex;flex-direction:column;gap:.55rem;margin:0;
+ padding:0;list-style:none}
+.attention-list.scroll{max-height:19rem;overflow:auto;padding-right:.2rem}
+.attention-card{background:var(--bg-elev);border:1px solid var(--line);
+ border-radius:var(--radius-sm);padding:.65rem .7rem;min-width:0}
+.attention-card .card-top{display:flex;flex-wrap:wrap;gap:.4rem;
+ align-items:center;justify-content:space-between;margin-bottom:.25rem}
+.attention-card .card-title{margin:.15rem 0;font-weight:700;font-size:.92rem;
+ overflow-wrap:anywhere}
+.attention-card .meta{margin:.15rem 0;color:var(--muted);font-size:.82rem;
+ overflow-wrap:anywhere}
+.attention-card .card-actions{display:flex;flex-wrap:wrap;gap:.4rem;
+ margin-top:.55rem;align-items:center}
+.attention-card details{margin-top:.35rem}
+.attention-card details summary{font-size:.82rem;font-weight:600;
+ color:var(--accent-soft);cursor:pointer}
+.attention-card details p{margin:.35rem 0;font-size:.82rem;color:var(--muted)}
+.more-limited{margin-top:.55rem}
+.more-limited>summary{font-size:.85rem;font-weight:600;color:var(--accent-soft);cursor:pointer}
+.more-limited .attention-list{margin-top:.55rem}
+.limited-row{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:center;
+ justify-content:space-between}
+.limited-main{min-width:0;flex:1 1 18rem}
+.limited-card>.limited-row .card-top{justify-content:flex-start;margin-bottom:.15rem}
+.limited-card .card-top .meta{margin:0;font-size:.78rem}
+.limited-reason{margin:0;display:-webkit-box;-webkit-line-clamp:2;
+ -webkit-box-orient:vertical;overflow:hidden}
+.limited-card form{margin:0;flex:none}
+.limited-actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;flex:none}
+.pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.8rem;
+ background:var(--bg);border:1px solid var(--line);border-radius:8px;
+ padding:.55rem;max-height:14rem;overflow:auto;margin:.4rem 0 0}
+/* cena */
+.house{position:relative;border-radius:12px;overflow:hidden;background:#243447}
+.house.off .scene-wrap{filter:brightness(.55) saturate(.8)}
+.scene-wrap{position:relative;aspect-ratio:760/400;width:100%}
+.room-svg{display:block;width:100%;height:100%}
+.scene-overlay{position:absolute;inset:0}
+.tag{position:absolute;background:#2e4055e6;border:1px solid #ffffff1f;
+ border-radius:999px;padding:.25rem .55rem;
+ font-size:clamp(.62rem,1.7vw,.78rem);z-index:2;white-space:nowrap}
+.board-tag{left:4%;top:5%}
+.door-tag{right:3%;top:10%}
+.jar-tag{left:50%;bottom:3%;transform:translateX(-50%)}
+.avatar{position:absolute;transform:translate(-50%,-100%);width:44px;
+ height:auto;padding:0;margin:0;background:none;border:0;border-radius:0;
+ min-height:0;color:#eef;font:inherit;font-weight:400;line-height:normal;
+ text-align:center;cursor:pointer;transition:left 1.2s ease,top 1.2s ease;
+ z-index:3;display:block}
+.avatar:disabled{cursor:default;opacity:1}
+.avatar:hover{background:none}
+.avatar .head{display:block;width:24px;height:24px;border-radius:6px;
+ background:#f2c79b;margin:0 auto;box-shadow:inset 0 6px 0 #4a3220}
+.avatar .body{display:block;width:32px;height:30px;border-radius:6px;
+ margin:1px auto 0;color:#fff;font-weight:700;line-height:30px;font-size:.9rem}
+.avatar .legs{display:block;width:26px;height:14px;margin:0 auto;
+ background:linear-gradient(90deg,#33475e 42%,transparent 42% 58%,#33475e 58%)}
+.avatar.working .body{animation:bob .45s infinite alternate;
+ box-shadow:0 0 18px #8fd3a899}
+.avatar.working .head{animation:bob .9s infinite alternate}
+.avatar.working::after{content:'•••';display:block;color:#8fd3a8;
+ animation:float .6s infinite alternate;font-size:.8rem;line-height:1}
+.avatar.sleeping{opacity:.85}
+.avatar.limited .body{box-shadow:0 0 18px #f59e0b99;filter:grayscale(.15);
+ animation:pulse 1.8s ease-in-out infinite alternate}
+.avatar.limited::after{content:'⚠';display:block;color:#fbbf24;
+ font-size:.8rem;line-height:1;animation:float 1.8s ease-in-out infinite alternate}
+.avatar.idle::after{content:'☕';display:block;font-size:.72rem;line-height:1;
+ opacity:.75}
+@keyframes pulse{from{box-shadow:0 0 10px #f59e0b55}
+ to{box-shadow:0 0 22px #f59e0bbb}}
+@keyframes bob{from{transform:translateY(0)}to{transform:translateY(-4px)}}
+@keyframes float{from{transform:translateY(0);opacity:.6}
+ to{transform:translateY(-6px);opacity:1}}
+.bubble{position:absolute;left:50%;bottom:calc(100% + .2rem);
+ transform:translateX(-50%);background:#fff;color:#223;border-radius:10px;
+ padding:.25rem .5rem;font-size:.68rem;width:max-content;
+ max-width:min(46vw,12rem);white-space:normal;word-break:break-word;
+ box-shadow:0 2px 6px #0005;line-height:1.3;z-index:4}
+.agent-status{list-style:none;margin:.7rem 0 0;padding:0;display:grid;gap:.35rem}
+.agent-status li{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
+ font-size:.86rem;color:var(--muted)}
+.agent-status b{color:var(--text)}
+.status-dot{width:.55rem;height:.55rem;border-radius:50%;background:#64748b;
+ display:inline-block;flex:none}
+.status-dot.working{background:#4ade80}
+.status-dot.limited{background:#fbbf24}
+/* orçamento */
+.budget-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10.5rem),1fr));
+ gap:.65rem .9rem;margin-bottom:.7rem}
+.meter{min-width:0}
+.meter-head{display:flex;justify-content:space-between;gap:.5rem;font-size:.8rem;
+ color:var(--muted);margin-bottom:.25rem}
+.meter-head b{color:var(--text);font-weight:700;font-variant-numeric:tabular-nums;
+ text-align:right}
+.meter-track{height:.55rem;border-radius:999px;background:#0c1420;
+ border:1px solid var(--line);overflow:hidden}
+.meter-fill{display:block;height:100%;background:var(--accent);border-radius:inherit}
+.meter.warn .meter-fill{background:#d97706}
+.meter.over .meter-fill{background:var(--danger)}
+.budget-foot{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
+ margin:.55rem 0 .65rem}
+.chip{display:inline-flex;align-items:center;gap:.25rem;background:var(--bg);
+ border:1px solid var(--line);border-radius:999px;padding:.3rem .7rem;
+ font-size:.82rem;color:var(--muted)}
+.chip b{color:var(--text);font-weight:700;font-variant-numeric:tabular-nums}
+.paused-note{background:var(--warn-bg);border:1px solid #d9770655;
+ color:var(--warn-text);border-radius:var(--radius-sm);padding:.5rem .65rem;
+ font-size:.85rem;margin:.4rem 0 .65rem}
+.budget-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+/* formulário */
+.field{display:flex;flex-direction:column;gap:.3rem;margin:.5rem 0}
+.field label{font-size:.82rem;color:var(--muted);font-weight:600}
+select,input[type=text],input[type=search],input:not([type]){
+ width:100%;background:#0c1420;color:var(--text);border:1px solid var(--line-strong);
+ border-radius:10px;padding:.55rem .7rem;font:inherit;font-size:.9rem;
+ min-height:2.5rem}
+select option{background:#0c1420;color:var(--text)}
+.hint{color:var(--muted);font-size:.8rem;margin:.1rem 0 0}
+.form-actions{display:flex;flex-wrap:wrap;gap:.5rem;margin-top:.6rem}
+/* PRs e cartões */
+.card-list{display:flex;flex-direction:column;gap:.6rem;list-style:none;
+ margin:0;padding:0}
+.item-card{display:flex;flex-wrap:wrap;gap:.6rem .9rem;align-items:center;
+ justify-content:space-between;background:var(--bg-elev-2);
+ border:1px solid var(--line);border-radius:var(--radius-sm);
+ padding:.7rem .8rem}
+.item-main{min-width:0;flex:1 1 18rem}
+.item-title{font-weight:600;font-size:.92rem;overflow-wrap:anywhere;display:flex;
+ flex-wrap:wrap;gap:.35rem;align-items:baseline}
+.item-title a{font-family:var(--mono);font-weight:700}
+.item-meta{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;
+ color:var(--muted);font-size:.82rem;margin-top:.25rem}
+.item-actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+.ci{display:inline-flex;align-items:center;gap:.35rem;font-weight:600}
+.ci .dot{width:.55rem;height:.55rem;border-radius:50%;background:#94a3b8}
+.ci.green .dot{background:#4ade80}
+.ci.red .dot{background:#f87171}
+.ci.running .dot{background:#fbbf24}
+/* tabelas */
+details summary{cursor:pointer;font-weight:700;font-size:1.05rem}
+.table-tools{display:flex;flex-wrap:wrap;gap:.55rem;align-items:flex-end;
+ margin:.75rem 0 .5rem}
+.table-tools .field{margin:0;flex:1 1 14rem;min-width:0}
+.table-tools .field.state{flex:0 1 13rem}
+.table-tools .filter-count{font-size:.8rem;color:var(--muted);
+ white-space:nowrap;padding-bottom:.45rem;margin-left:auto}
+.table-wrap{overflow-x:auto;border:1px solid var(--line);
+ border-radius:var(--radius-sm);margin-top:.4rem;
+ -webkit-overflow-scrolling:touch}
+table{border-collapse:collapse;width:100%;margin:0}
+th,td{border-bottom:1px solid var(--line);padding:.5rem .55rem;text-align:left;
+ font-size:.86rem;vertical-align:top;overflow-wrap:anywhere}
+tbody tr:last-child td{border-bottom:0}
+thead th{background:var(--bg-elev-2);color:var(--muted);font-weight:700;
+ font-size:.78rem;text-transform:uppercase;letter-spacing:.02em;
+ white-space:nowrap;position:sticky;top:0;z-index:1}
+tbody tr:hover{background:#ffffff06}
+.nowrap{white-space:nowrap}
+.missions-table{min-width:56rem}
+.results-table{min-width:36rem}
+.motivo{min-width:14rem;max-width:26rem}
+.reason-details{margin-top:.2rem}
+.reason-details summary{font-size:.78rem;font-weight:600;
+ color:var(--accent-soft)}
+.reason-full{white-space:pre-wrap;margin-top:.25rem;color:var(--muted);
+ font-size:.82rem}
+.empty{color:var(--muted);margin:.4rem 0;font-size:.9rem}
+/* drawer ao vivo */
+#live-backdrop,#result-backdrop{position:fixed;inset:0;background:rgba(4,8,14,.66);z-index:60}
+#live,#result-panel{position:fixed;top:0;right:0;bottom:0;width:min(36rem,100vw);z-index:70;
+ display:flex;flex-direction:column;background:#0d1622;
+ border-left:1px solid var(--line-strong);box-shadow:-14px 0 40px #0008;
+ padding:1rem}
+.live-head{display:flex;gap:.75rem;align-items:flex-start;
+ justify-content:space-between;padding-bottom:.65rem;
+ border-bottom:1px solid var(--line)}
+.live-head h2{margin:0;font-size:1rem;overflow-wrap:anywhere}
+.live-sub{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
+ margin:.35rem 0 0}
+.live-conn{font-size:.76rem;color:var(--muted);display:inline-flex;
+ align-items:center;gap:.3rem}
+.live-conn .dot{width:.5rem;height:.5rem;border-radius:50%;
+ background:#4ade80;display:inline-block}
+.live-conn.offline{color:var(--danger-text)}
+.live-conn.offline .dot{background:#f87171}
+#live-stats{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:.45rem}
+#live-stats .chip{font-size:.76rem;padding:.2rem .55rem;background:var(--bg-elev);
+ border:1px solid var(--line);border-radius:999px}
+#live-stats .chip-label{color:var(--muted)}
+#live-body{min-height:0;flex:1;overflow:auto;display:flex;flex-direction:column;
+ gap:.6rem;padding:.75rem .15rem .5rem;font-size:.9rem;line-height:1.55}
+.live-msg{background:var(--bg-elev);border:1px solid var(--line);
+ border-radius:10px;padding:.6rem .7rem;white-space:pre-wrap;
+ overflow-wrap:anywhere}
+.live-msg[data-type=text]{background:#122033;border-color:#2a4a6b}
+.live-msg code{font-family:var(--mono);font-size:.85em;background:#0b1420;border:1px solid var(--line);border-radius:4px;padding:.05rem .25rem}
+.live-msg strong{color:#fff}
+.live-empty,.live-error{color:var(--muted);background:var(--bg-elev);
+ border:1px dashed var(--line-strong);border-radius:10px;padding:1rem;
+ text-align:center}
+.live-error{color:var(--danger-text);border-color:#e5534b66}
+.thinking,.tool-card{background:var(--bg-elev-2);border:1px solid var(--line);
+ border-radius:10px;font-size:.84rem}
+.thinking summary,.tool-card summary{padding:.5rem .65rem;cursor:pointer;
+ font-weight:600;color:var(--muted);font-size:.84rem}
+.thinking-text{padding:0 .65rem .6rem;white-space:pre-wrap;font-style:italic;
+ color:var(--muted);max-height:18rem;overflow:auto}
+.tool-card summary{display:flex;justify-content:space-between;gap:.5rem;
+ align-items:center}
+.tool-status{font-size:.75rem;font-weight:700;color:var(--success-text)}
+.tool-status.failed{color:var(--danger-text)}
+.tool-status.running{color:var(--warn-text)}
+.tool-card pre{margin:0;padding:0 .65rem .65rem;white-space:pre-wrap;
+ overflow-wrap:anywhere;font-size:.78rem;color:var(--muted);
+ max-height:16rem;overflow:auto}
+.result-body{min-height:0;flex:1;overflow:auto;padding:.75rem .15rem .5rem}
+.result-body .live-msg{min-height:3rem}
+.row-actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
+#live-down{position:absolute;right:1.1rem;bottom:1.1rem;min-height:2.5rem;
+ border-radius:999px;box-shadow:0 4px 16px #000a;z-index:2}
+/* toast e diálogo */
+#toast{position:fixed;top:1rem;left:50%;transform:translateX(-50%);
+ max-width:min(92vw,34rem);background:var(--success);color:#fff;
+ padding:.7rem 1rem;border-radius:12px;font-weight:600;z-index:200;
+ box-shadow:0 8px 24px #000a;display:flex;gap:.75rem;align-items:center}
+#toast.erro{background:#991b1b}
+#toast button{background:transparent;border:0;color:#fff;font-size:1rem;
+ padding:.15rem .35rem;min-height:0;width:2rem;height:2rem;border-radius:50%}
+#toast button:hover{background:#ffffff22}
+dialog#confirm-dialog{border:1px solid var(--line-strong);
+ border-radius:var(--radius);background:var(--bg-elev);color:var(--text);
+ padding:0;max-width:min(92vw,30rem);width:100%;
+ box-shadow:0 20px 60px #000c}
+dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
+.dialog-card{padding:1.1rem}
+.dialog-card h2{font-size:1.05rem;margin:0 0 .5rem}
+.dialog-card p{margin:0 0 .9rem;color:var(--muted);font-size:.92rem;
+ line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+.dialog-actions{display:flex;flex-wrap:wrap;gap:.5rem;justify-content:flex-end}
+@media(min-width:960px){.grid{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}}
+@media(max-width:640px){
+ body{padding:.75rem}
+ button,.btn{min-height:2.75rem}
+ .btn-sm{min-height:2.75rem}
+ .header-actions{width:100%;justify-content:space-between}
+ .panel,.attention{padding:.75rem}
+ .item-card{align-items:stretch}
+ .item-actions{width:100%}
+ .item-actions form{flex:1 1 auto}
+ .item-actions .btn{width:100%}
+ .table-tools .field.state{flex:1 1 100%}
+ .table-tools .filter-count{margin-left:0;padding-bottom:0}
+}
+@media(max-width:560px){
+ .avatar{transform:translate(-50%,-100%) scale(.84);transform-origin:50% 100%}
+ .bubble{font-size:.58rem;max-width:8rem;padding:.18rem .4rem}
+ .tag{padding:.2rem .45rem}
+}
+@media(pointer:coarse){
+ button,.btn,input,select{min-height:2.75rem}
+ .btn-sm{min-height:2.75rem}
+ .btn-icon{width:2.75rem;height:2.75rem}
+ .link-btn{min-height:1.5rem}
+}
+@media(prefers-reduced-motion:reduce){
+ *,*::before,*::after{animation-duration:.001ms!important;
+  animation-iteration-count:1!important;transition-duration:.001ms!important;
+  scroll-behavior:auto!important}
+}
+"""
+
+
+PAGE_JS = r"""
+(() => {
+  'use strict';
+  const REFRESH_MS = 8000;
+  const LIVE_MS = 1000;
+  const REGIONS = ['attention', 'budget', 'prs', 'missions', 'results'];
+  const SPOTS = {A: {x: '39.47%', y: '53.75%'}, B: {x: '61.84%', y: '53.75%'}};
+  const IDLE = {A: {x: '28.29%', y: '75%'}, B: {x: '73.03%', y: '75%'}};
+  const $ = (sel, root = document) => root.querySelector(sel);
+  const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
+
+  function esc(value) {
+    return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+  }
+
+  let toastTimer = null;
+  function showToast(message, kind) {
+    const toast = $('#toast');
+    if (!toast) return;
+    toast.className = kind === 'erro' ? 'erro' : '';
+    toast.replaceChildren();
+    const icon = document.createElement('span');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.textContent = kind === 'erro' ? '⚠️' : '✅';
+    const text = document.createElement('span');
+    text.textContent = message;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.setAttribute('aria-label', 'Fechar aviso');
+    close.textContent = '✕';
+    close.addEventListener('click', () => { toast.hidden = true; });
+    toast.append(icon, text, close);
+    toast.hidden = false;
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => { toast.hidden = true; }, kind === 'erro' ? 10000 : 6000);
+  }
+
+  function setConn(ok, when) {
+    const status = $('#conn-status');
+    const label = $('#conn-label');
+    const time = $('#last-updated');
+    if (!status) return;
+    status.classList.toggle('offline', !ok);
+    if (label) label.textContent = ok ? 'Ao vivo' : 'Sem conexão';
+    if (time) time.textContent = ok && when ? '· ' + when.toLocaleTimeString('pt-BR', {hour12: false}) : '';
+    if (ok) {
+      try { localStorage.setItem('bt-panel-last-sync', String(Date.now())); } catch (_) {}
+    }
+  }
+
+  document.addEventListener('toggle', event => {
+    const details = event.target;
+    if (!details || !details.matches || !details.matches('details[data-persist-key]')) return;
+    try { sessionStorage.setItem('det:' + details.dataset.persistKey, details.open ? '1' : '0'); } catch (_) {}
+  }, true);
+  function restoreDetails(scope = document) {
+    $$('details[data-persist-key]', scope).forEach(details => {
+      try {
+        if (sessionStorage.getItem('det:' + details.dataset.persistKey) === '1') details.open = true;
+      } catch (_) {}
+    });
+  }
+
+  function askConfirm(message, kind) {
+    return new Promise(resolve => {
+      const dialog = $('#confirm-dialog');
+      if (!dialog || typeof dialog.showModal !== 'function') {
+        resolve(window.confirm(message));
+        return;
+      }
+      const text = $('#confirm-text', dialog);
+      const ok = $('#confirm-ok', dialog);
+      text.textContent = message;
+      ok.className = 'btn ' + (kind === 'danger' ? 'btn-danger' : '');
+      ok.textContent = kind === 'danger' ? 'Confirmar mesmo assim' : 'Confirmar';
+      dialog.returnValue = '';
+      const onClose = () => {
+        dialog.removeEventListener('close', onClose);
+        resolve(dialog.returnValue === 'confirm');
+      };
+      dialog.addEventListener('close', onClose);
+      dialog.showModal();
+      const cancel = dialog.querySelector('button[value="cancel"]');
+      (cancel || ok).focus();
+    });
+  }
+
+  document.addEventListener('submit', async event => {
+    const form = event.target && event.target.closest ? event.target.closest('form[method="post"]') : null;
+    if (!form) return;
+    event.preventDefault();
+    if (form.dataset.submitting === '1') return;
+    let message = form.dataset.confirm || '';
+    if (form.id === 'start-form') {
+      const select = form.querySelector('select[name="item"]');
+      const input = form.querySelector('input[name="item"]');
+      let label = '';
+      if (select && select.selectedOptions && select.selectedOptions[0]) label = select.selectedOptions[0].textContent.trim();
+      else if (input) label = input.value.trim();
+      message = 'Iniciar uma missão para: ' + (label || 'item selecionado') + '?';
+    }
+    if (message) {
+      const confirmed = await askConfirm(message, form.dataset.confirmKind || '');
+      if (!confirmed) return;
+    }
+    const button = form.querySelector('button[type="submit"], button:not([type])');
+    if (button) { button.disabled = true; button.classList.add('busy'); }
+    form.dataset.submitting = '1';
+    try {
+      const formData = new FormData(form);
+      if (document.body.dataset.project && !formData.has('project')) formData.set('project', document.body.dataset.project);
+      const response = await fetch(form.getAttribute('action'), {
+        method: 'POST',
+        body: new URLSearchParams(formData),
+        headers: {'Accept': 'application/json', 'X-Requested-With': 'fetch'}
+      });
+      let data = null;
+      try { data = await response.json(); } catch (_) {}
+      const ok = response.ok && !(data && data.ok === false);
+      const msg = (data && data.message) || (ok ? 'Ação concluída.' : 'Não foi possível concluir a ação.');
+      showToast(msg, ok ? 'ok' : 'erro');
+      if (button) button.blur();
+      if (ok && form.id === 'start-form') { form.reset(); updateBacklogSummary(); }
+      await refreshAll();
+    } catch (_) {
+      showToast('Falha de conexão com o painel. Tente novamente.', 'erro');
+    } finally {
+      delete form.dataset.submitting;
+      if (button && document.body.contains(button)) {
+        button.disabled = false;
+        button.classList.remove('busy');
+      }
+    }
+  });
+
+  function updateBacklogSummary() {
+    const select = $('#start-item');
+    const summary = $('#start-item-summary');
+    if (!select || !summary || select.tagName !== 'SELECT') return;
+    const option = select.selectedOptions && select.selectedOptions[0];
+    if (option) summary.textContent = option.textContent.trim();
+  }
+  document.addEventListener('change', event => {
+    if (!event.target) return;
+    if (event.target.id === 'start-item') updateBacklogSummary();
+    if (event.target.id === 'missions-filter' || event.target.id === 'missions-state') {
+      applyMissionFilters();
+      saveMissionFilters();
+    }
+  });
+  document.addEventListener('input', event => {
+    if (event.target && event.target.id === 'missions-filter') {
+      applyMissionFilters();
+      saveMissionFilters();
+    }
+  });
+
+  function saveMissionFilters() {
+    try {
+      sessionStorage.setItem('missions-filter', ($('#missions-filter') || {}).value || '');
+      sessionStorage.setItem('missions-state', ($('#missions-state') || {}).value || '');
+    } catch (_) {}
+  }
+  function restoreMissionFilters() {
+    try {
+      const q = sessionStorage.getItem('missions-filter');
+      const st = sessionStorage.getItem('missions-state');
+      if (q && $('#missions-filter')) $('#missions-filter').value = q;
+      if (st && $('#missions-state')) $('#missions-state').value = st;
+    } catch (_) {}
+  }
+  function applyMissionFilters() {
+    const region = $('#missions-region');
+    if (!region) return;
+    const query = (($('#missions-filter') || {}).value || '').trim().toLowerCase();
+    const state = ($('#missions-state') || {}).value || '';
+    const rows = $$('tr[data-mission-row]', region);
+    let visible = 0;
+    rows.forEach(row => {
+      const matchText = !query || (row.dataset.search || '').includes(query);
+      const matchState = !state || row.dataset.state === state;
+      const show = matchText && matchState;
+      row.hidden = !show;
+      if (show) visible += 1;
+    });
+    const empty = $('#missions-empty', region);
+    if (empty) empty.hidden = rows.length === 0 || visible > 0;
+    const shown = $('#missions-shown');
+    if (shown) shown.textContent = 'Mostrando ' + visible + ' de ' + rows.length;
+  }
+
+  const ACTIVE_STATES = ['DISPATCHING', 'RUNNING', 'UNKNOWN', 'RESULT_NOT_OBSERVED'];
+  function agentDescription(snapshot, agent) {
+    const missions = (snapshot.missions || []).filter(m => m.agent === agent);
+    const primary = missions.find(m => ACTIVE_STATES.includes(m.state));
+    if (primary) {
+      let verb = 'Executando';
+      if (primary.state === 'DISPATCHING') verb = 'Iniciando';
+      else if (primary.state === 'UNKNOWN' || primary.state === 'RESULT_NOT_OBSERVED') verb = 'Em andamento';
+      return {state: 'working', text: verb + ' ' + primary.mission_id, mission_id: primary.mission_id};
+    }
+    const latest = missions.length ? missions[0] : null;
+    if (latest && latest.state === 'MODEL_LIMITED') {
+      return {state: 'limited', text: 'Limite do modelo · ' + latest.mission_id, mission_id: latest.mission_id};
+    }
+    return {state: 'idle', text: 'Ocioso', mission_id: ''};
+  }
+  function updateScene(scene) {
+    const paused = !!scene.paused;
+    const house = $('#house');
+    if (house) house.classList.toggle('off', paused);
+    const qpill = $('#scene-queue-pill');
+    if (qpill) {
+      qpill.textContent = paused ? 'Fila pausada' : 'Fila ativa';
+      qpill.className = 'pill ' + (paused ? 'warn' : 'ok');
+    }
+    const agents = scene.agents || {};
+    $$('.avatar[data-agent]').forEach(avatar => {
+      const agent = avatar.dataset.agent;
+      const info = agents[agent] || {state: 'idle', text: 'Ocioso', mission_id: ''};
+      let cls = 'avatar idle';
+      let spot = IDLE[agent] || IDLE.A;
+      if (info.state === 'working') { cls = 'avatar desk working'; spot = SPOTS[agent] || SPOTS.A; }
+      else if (info.state === 'limited') { cls = 'avatar desk sleeping limited'; spot = IDLE[agent] || IDLE.A; }
+      avatar.className = cls;
+      avatar.style.left = spot.x;
+      avatar.style.top = spot.y;
+      avatar.dataset.mission = info.mission_id || '';
+      avatar.disabled = !info.mission_id;
+      if (info.mission_id) {
+        avatar.setAttribute('aria-label', 'Abrir sessão ao vivo de ' + info.mission_id);
+        avatar.title = info.mission_id;
+      } else {
+        avatar.setAttribute('aria-label', 'Agente ' + agent + ' ocioso');
+        avatar.title = 'Agente ' + agent + ' ocioso';
+      }
+      const oldBubble = avatar.querySelector('.bubble');
+      if (info.state === 'working' && info.mission_id) {
+        let bubble = oldBubble;
+        if (!bubble) {
+          bubble = document.createElement('span');
+          bubble.className = 'bubble';
+          avatar.prepend(bubble);
+        }
+        bubble.textContent = info.mission_id;
+      } else if (oldBubble) {
+        oldBubble.remove();
+      }
+      const status = document.querySelector('[data-agent-status="' + agent + '"]');
+      if (status) status.textContent = info.text;
+      const dot = document.querySelector('[data-agent-dot="' + agent + '"]');
+      if (dot) dot.className = 'status-dot ' + info.state;
+    });
+  }
+
+  const SEAT_STATE_LABELS = {
+    working: 'Executando', dispatching: 'Iniciando', limited: 'Limite do modelo',
+    idle: 'Ocioso', paused: 'Pausado', blocked: 'Bloqueado', error: 'Erro',
+    asking: 'Pergunta'
+  };
+  function formatDuration(seconds) {
+    if (seconds == null) return '';
+    const total = Math.max(0, Math.trunc(Number(seconds) || 0));
+    if (total < 60) return total + 's';
+    const minutes = Math.floor(total / 60);
+    const sec = total % 60;
+    if (minutes < 60) return minutes + 'm ' + String(sec).padStart(2, '0') + 's';
+    const hours = Math.floor(minutes / 60);
+    const rest = minutes % 60;
+    return hours + 'h ' + String(rest).padStart(2, '0') + 'm';
+  }
+  function seatMeta(seat) {
+    const parts = [];
+    if (seat.model) parts.push(String(seat.model));
+    if (seat.attempt != null) parts.push('tent. ' + seat.attempt);
+    if (seat.elapsed_seconds != null) parts.push(formatDuration(seat.elapsed_seconds));
+    return parts.join(' · ');
+  }
+  function updateSeatCards(seats) {
+    if (!Array.isArray(seats)) return;
+    const cards = $$('.seat-card[data-seat-id]');
+    if (!cards.length) return;
+    const byKey = new Map(seats.map(s => [String(s.project_id) + '|' + String(s.id), s]));
+    cards.forEach(card => {
+      const seat = byKey.get(card.dataset.projectId + '|' + card.dataset.seatId);
+      if (!seat) return;
+      const state = SEAT_STATE_LABELS[seat.state] ? seat.state : 'idle';
+      const label = SEAT_STATE_LABELS[state];
+      const missionId = seat.mission_id || '';
+      card.className = 'seat-card state-' + state;
+      if (seat.project_color) card.style.setProperty('--project-color', seat.project_color);
+      card.dataset.mission = missionId;
+      if (seat.live_available && missionId) {
+        card.dataset.liveMission = missionId;
+        card.disabled = false;
+        card.setAttribute('aria-label', 'Abrir sessão ao vivo de ' + missionId);
+        card.title = missionId;
+      } else {
+        delete card.dataset.liveMission;
+        card.disabled = true;
+        const base = seat.label || card.dataset.seatId;
+        card.setAttribute('aria-label', base + ' — ' + label);
+        card.title = label;
+      }
+      const stateEl = card.querySelector('[data-seat-state]');
+      if (stateEl) stateEl.textContent = label;
+      const missionEl = card.querySelector('[data-seat-mission]');
+      if (missionEl) missionEl.textContent = missionId || 'sem missão ativa';
+      const metaEl = card.querySelector('[data-seat-meta]');
+      if (metaEl) {
+        const metaText = seatMeta(seat);
+        metaEl.textContent = metaText;
+        metaEl.hidden = !metaText;
+      }
+      const activityEl = card.querySelector('[data-seat-activity]');
+      if (activityEl) activityEl.textContent = seat.text || label;
+    });
+  }
+
+  function swapRegion(name, freshDoc) {
+    const current = document.querySelector('[data-region="' + name + '"]');
+    const fresh = freshDoc.querySelector('[data-region="' + name + '"]');
+    if (!current || !fresh) return false;
+    if (current.contains(document.activeElement)) return false;
+    if (current.innerHTML === fresh.innerHTML) return false;
+    const openStates = $$('details', current).map((d, i) => ({key: d.dataset.persistKey || '', index: i, open: d.open}));
+    current.innerHTML = fresh.innerHTML;
+    restoreDetails(current);
+    $$('details', current).forEach((d, i) => {
+      const saved = openStates.find(s => (s.key && s.key === d.dataset.persistKey) || (!s.key && s.index === i && s.open));
+      if (saved && saved.open && !d.dataset.persistKey) d.open = true;
+    });
+    return true;
+  }
+  let refreshing = false;
+  let agentsRefreshing = false;
+  function agentsUrl() {
+    const projectId = document.body.dataset.project || '';
+    return '/api/agents?all=1' + (projectId ? '&project=' + encodeURIComponent(projectId) : '');
+  }
+  async function refreshAgents() {
+    if (agentsRefreshing || document.hidden) return;
+    agentsRefreshing = true;
+    try {
+      const response = await fetch(agentsUrl(), {cache: 'no-store'});
+      if (!response.ok) throw new Error('http');
+      const scene = await response.json();
+      updateScene(scene);
+      updateSeatCards(scene.all_seats || []);
+    } catch (_) {
+      /* a próxima rodada tenta de novo; o status de conexão vem do refreshAll */
+    } finally {
+      agentsRefreshing = false;
+    }
+  }
+  async function refreshAll() {
+    if (refreshing) return;
+    refreshing = true;
+    const refreshButton = $('#refresh-now');
+    if (refreshButton) { refreshButton.disabled = true; refreshButton.classList.add('busy'); }
+    try {
+      const htmlUrl = location.pathname + location.search;
+      const [htmlResponse, agentsResponse] = await Promise.all([
+        fetch(htmlUrl, {cache: 'no-store', headers: {'Accept': 'text/html'}}),
+        fetch(agentsUrl(), {cache: 'no-store'})
+      ]);
+      if (!htmlResponse.ok || !agentsResponse.ok) throw new Error('http');
+      const [html, scene] = await Promise.all([htmlResponse.text(), agentsResponse.json()]);
+      const freshDoc = new DOMParser().parseFromString(html, 'text/html');
+      const regions = $$('[data-region]').map(el => el.dataset.region);
+      regions.forEach(name => swapRegion(name, freshDoc));
+      ['missions-count', 'results-count'].forEach(id => {
+        const current = document.getElementById(id);
+        const fresh = freshDoc.getElementById(id);
+        if (current && fresh && current.textContent !== fresh.textContent) current.textContent = fresh.textContent;
+      });
+      const freshBadge = freshDoc.querySelector('[data-nav-attention]');
+      if (freshBadge) {
+        const badgeText = freshBadge.textContent.trim();
+        const zero = freshBadge.classList.contains('zero');
+        $$('[data-nav-attention]').forEach(el => {
+          el.textContent = badgeText;
+          el.classList.toggle('zero', zero);
+        });
+      }
+      updateScene(scene);
+      updateSeatCards(scene.all_seats || []);
+      applyMissionFilters();
+      setConn(true, new Date());
+    } catch (_) {
+      setConn(false);
+    } finally {
+      refreshing = false;
+      if (refreshButton) { refreshButton.disabled = false; refreshButton.classList.remove('busy'); }
+    }
+  }
+
+  const live = {mission: null, project: null, timer: null, loading: false, lastHtml: '', lastStatsHtml: '', opener: null};
+  function liveSetConn(ok, text) {
+    const conn = $('#live-conn');
+    const label = $('#live-conn-label');
+    if (conn) conn.classList.toggle('offline', !ok);
+    if (label) label.textContent = text || (ok ? 'ao vivo' : 'reconectando…');
+  }
+  function toolStatusInfo(status) {
+    const s = String(status || '').toLowerCase();
+    if (s === 'completed' || s === 'success' || s === 'done') return {cls: '', label: 'concluída'};
+    if (s === 'error' || s === 'failed' || s === 'cancelled') return {cls: 'failed', label: 'falhou'};
+    if (s === 'running' || s === 'pending') return {cls: 'running', label: s === 'pending' ? 'pendente' : 'em andamento'};
+    return {cls: '', label: status || '—'};
+  }
+  function formatMessage(text) {
+    let out = esc(text);
+    out = out.replace(/^#{1,6}\s+(.+)$/gm, '<strong>$1</strong>');
+    out = out.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>');
+    out = out.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+    return out;
+  }
+  function renderLiveStats(stats) {
+    const target = $('#live-stats');
+    if (!target) return;
+    const model = (stats && stats.modelo) || {};
+    const items = [];
+    if (typeof model === 'string') items.push(['Modelo', model]);
+    else {
+      if (model.model_id) items.push(['Modelo', model.model_id]);
+      if (model.provider_id) items.push(['Provedor', model.provider_id]);
+      if (model.variant) items.push(['Variante', model.variant]);
+      if (!model.model_id && model.ref) items.push(['Modelo', model.ref]);
+    }
+    if (stats && stats.ferramentas != null) items.push(['Ferramentas', String(stats.ferramentas)]);
+    const html = items.map(([k, v]) => '<span class="chip"><span class="chip-label">' + esc(k) + '</span> <b title="' + esc(v) + '">' + esc(v) + '</b></span>').join('');
+    if (html !== live.lastStatsHtml) {
+      target.innerHTML = html;
+      live.lastStatsHtml = html;
+    }
+  }
+  function renderLivePayload(payload) {
+    const body = $('#live-body');
+    if (!body) return;
+    renderLiveStats(payload.stats);
+    const parts = Array.isArray(payload.parts) ? payload.parts.slice().reverse() : [];
+    let html = '';
+    if (!payload.ok) {
+      html = '<div class="live-error">' + esc(payload.error || 'Não foi possível ler a sessão.') + ' <button type="button" class="btn btn-sm" data-live-retry>Tentar de novo</button></div>';
+    } else if (!parts.length) {
+      html = '<div class="live-empty">Nada na sessão ainda. Os eventos aparecerão aqui conforme o agente trabalhar.</div>';
+    } else {
+      html = parts.map((part, idx) => {
+        const key = 'p' + idx;
+        if (part.type === 'tool') {
+          const status = toolStatusInfo(part.status);
+          const input = JSON.stringify(part.input || {}, null, 2);
+          return '<details class="tool-card" data-live-key="' + key + '"><summary><span>🔧 <b>' + esc(part.name || 'ferramenta') + '</b></span><span class="tool-status ' + status.cls + '">' + esc(status.label) + '</span></summary><pre>' + esc(input) + '</pre></details>';
+        }
+        if (part.type === 'reasoning') {
+          if (!part.text) return '';
+          return '<details class="thinking" data-live-key="' + key + '"><summary>💭 Raciocínio</summary><div class="thinking-text">' + esc(part.text) + '</div></details>';
+        }
+        return '<div class="live-msg" data-type="' + esc(part.type || 'text') + '">' + formatMessage(part.text || '') + '</div>';
+      }).join('');
+    }
+    if (html === live.lastHtml) return;
+    const openKeys = new Set($$('details[open]', body).map(d => d.dataset.liveKey).filter(Boolean));
+    live.lastHtml = html;
+    body.innerHTML = html;
+    if (openKeys.size) {
+      $$('details', body).forEach(d => { if (openKeys.has(d.dataset.liveKey)) d.open = true; });
+    }
+    if (window._seguindo !== false) body.scrollTop = body.scrollHeight;
+    updateJump();
+  }
+  async function loadLive() {
+    if (!live.mission || live.loading) return;
+    live.loading = true;
+    try {
+      const liveUrl = '/api/session?mission=' + encodeURIComponent(live.mission)
+        + (live.project ? '&project=' + encodeURIComponent(live.project) : '');
+      const response = await fetch(liveUrl, {cache: 'no-store'});
+      if (!response.ok) throw new Error('http');
+      const payload = await response.json();
+      renderLivePayload(payload);
+      liveSetConn(payload.ok !== false, payload.ok === false ? 'erro na sessão' : 'ao vivo');
+    } catch (_) {
+      liveSetConn(false, 'reconectando…');
+      const body = $('#live-body');
+      if (body && !body.children.length) {
+        body.innerHTML = '<div class="live-error">Não foi possível conectar à sessão. <button type="button" class="btn btn-sm" data-live-retry>Tentar de novo</button></div>';
+      }
+    } finally {
+      live.loading = false;
+    }
+  }
+  function updateJump() {
+    const button = $('#live-down');
+    if (!button) return;
+    const box = $('#live');
+    button.hidden = !box || box.hidden || window._seguindo !== false;
+  }
+  function openLive(missionId, opener, projectId) {
+    if (!missionId) return;
+    const box = $('#live');
+    const backdrop = $('#live-backdrop');
+    if (!box) return;
+    live.mission = missionId;
+    live.project = projectId || document.body.dataset.project || '';
+    live.opener = opener || document.activeElement;
+    live.lastHtml = '';
+    live.lastStatsHtml = '';
+    window._seguindo = true;
+    $('#live-title').textContent = missionId;
+    $('#live-stats').innerHTML = '';
+    $('#live-body').innerHTML = '<div class="live-empty">Carregando sessão…</div>';
+    liveSetConn(true, 'conectando…');
+    box.hidden = false;
+    if (backdrop) backdrop.hidden = false;
+    syncModalBody();
+    try { sessionStorage.setItem('live', JSON.stringify({mission: missionId, project: live.project})); } catch (_) {}
+    $('#live-close').focus();
+    loadLive();
+    clearInterval(live.timer);
+    live.timer = setInterval(() => { if (!document.hidden) loadLive(); }, LIVE_MS);
+    updateJump();
+  }
+  function syncModalBody() {
+    const liveBox = $('#live');
+    const resultBox = $('#result-panel');
+    const open = (liveBox && !liveBox.hidden) || (resultBox && !resultBox.hidden);
+    document.body.classList.toggle('live-open', !!open);
+  }
+  function closeLive() {
+    const box = $('#live');
+    const backdrop = $('#live-backdrop');
+    if (!box || box.hidden) return;
+    box.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+    syncModalBody();
+    clearInterval(live.timer);
+    live.timer = null;
+    live.mission = null;
+    try { sessionStorage.removeItem('live'); } catch (_) {}
+    if (live.opener && document.body.contains(live.opener) && typeof live.opener.focus === 'function') live.opener.focus();
+    live.opener = null;
+  }
+  const result = {file: null, opener: null, project: null};
+  async function openResult(file, opener, projectId) {
+    if (!file) return;
+    const box = $('#result-panel');
+    const backdrop = $('#result-backdrop');
+    const body = $('#result-body');
+    if (!box || !body) return;
+    result.file = file;
+    result.project = projectId || document.body.dataset.project || '';
+    result.opener = opener || document.activeElement;
+    $('#result-file').textContent = file;
+    body.innerHTML = '<div class="live-empty">Carregando resultado…</div>';
+    box.hidden = false;
+    if (backdrop) backdrop.hidden = false;
+    syncModalBody();
+    $('#result-close').focus();
+    try {
+      const resultUrl = '/api/result?file=' + encodeURIComponent(file)
+        + (result.project ? '&project=' + encodeURIComponent(result.project) : '');
+      const response = await fetch(resultUrl, {cache: 'no-store'});
+      const payload = await response.json();
+      if (!response.ok || !payload.ok) throw new Error(payload.error || 'erro ao abrir resultado');
+      let html = '<div class="live-msg result-text">' + formatMessage(payload.text || '') + '</div>';
+      if (payload.truncated) html += '<p class="hint">Resultado muito longo; exibindo os primeiros 200 mil caracteres.</p>';
+      body.innerHTML = html;
+      body.scrollTop = 0;
+    } catch (err) {
+      body.innerHTML = '<div class="live-error">Não foi possível abrir o resultado: ' + esc(err && err.message ? err.message : 'erro') + ' <button type="button" class="btn btn-sm" data-result-retry>Tentar de novo</button></div>';
+    }
+  }
+  function closeResult() {
+    const box = $('#result-panel');
+    const backdrop = $('#result-backdrop');
+    if (!box || box.hidden) return;
+    box.hidden = true;
+    if (backdrop) backdrop.hidden = true;
+    syncModalBody();
+    const opener = result.opener;
+    result.opener = null;
+    if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
+  }
+
+  document.addEventListener('click', event => {
+    if (!event.target || !event.target.closest) return;
+    const resultTarget = event.target.closest('[data-result-file]');
+    if (resultTarget) {
+      openResult(resultTarget.dataset.resultFile || '', resultTarget,
+                 resultTarget.dataset.resultProject || '');
+      return;
+    }
+    if (event.target.closest('[data-result-retry]')) {
+      openResult(result.file, result.opener, result.project);
+      return;
+    }
+    const target = event.target.closest('[data-live-mission], .avatar[data-mission]');
+    if (target) {
+      const missionId = target.dataset.liveMission || target.dataset.mission || '';
+      const projectId = target.dataset.projectId || document.body.dataset.project || '';
+      if (missionId && !target.disabled) openLive(missionId, target, projectId);
+      return;
+    }
+    if (event.target.closest('[data-live-retry]')) loadLive();
+  });
+  const resultCloseButton = $('#result-close');
+  if (resultCloseButton) resultCloseButton.addEventListener('click', closeResult);
+  const resultBackdrop = $('#result-backdrop');
+  if (resultBackdrop) resultBackdrop.addEventListener('click', closeResult);
+  const liveCloseButton = $('#live-close');
+  if (liveCloseButton) liveCloseButton.addEventListener('click', closeLive);
+  const liveBackdrop = $('#live-backdrop');
+  if (liveBackdrop) liveBackdrop.addEventListener('click', closeLive);
+  const liveBody = $('#live-body');
+  if (liveBody) {
+    liveBody.addEventListener('scroll', () => {
+      const near = liveBody.scrollHeight - liveBody.scrollTop - liveBody.clientHeight < 120;
+      window._seguindo = near;
+      updateJump();
+    }, {passive: true});
+  }
+  const liveDown = $('#live-down');
+  if (liveDown) {
+    liveDown.addEventListener('click', () => {
+      window._seguindo = true;
+      const body = $('#live-body');
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      body.scrollTo({top: body.scrollHeight, behavior: reduce ? 'auto' : 'smooth'});
+      updateJump();
+    });
+  }
+  document.addEventListener('keydown', event => {
+    const liveBox = $('#live');
+    const resultBox = $('#result-panel');
+    const activeBox = resultBox && !resultBox.hidden ? resultBox : (liveBox && !liveBox.hidden ? liveBox : null);
+    if (!activeBox) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (activeBox === resultBox) closeResult(); else closeLive();
+      return;
+    }
+    if (event.key === 'Tab') {
+      const focusable = $$('button:not([disabled]), summary, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])', activeBox).filter(el => el.offsetParent !== null);
+      if (!focusable.length) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+      else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+    }
+  });
+
+  const refreshNow = $('#refresh-now');
+  if (refreshNow) refreshNow.addEventListener('click', () => refreshAll());
+  const projectSwitcher = $('#project-switcher');
+  if (projectSwitcher) projectSwitcher.addEventListener('change', () => {
+    if (projectSwitcher.value) location.href = '/projetos/' + encodeURIComponent(projectSwitcher.value);
+  });
+  const officeLink = $('[data-office-link]');
+  if (officeLink && officeLink.dataset.defaultOffice === '1') {
+    try { officeLink.href = location.protocol + '//' + location.hostname + ':4747'; } catch (_) {}
+  }
+  restoreDetails(document);
+  restoreMissionFilters();
+  updateBacklogSummary();
+  applyMissionFilters();
+  refreshAll();
+  setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
+  setInterval(refreshAgents, 3000);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { refreshAll(); refreshAgents(); }
+  });
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+  try {
+    const savedLive = sessionStorage.getItem('live');
+    if (savedLive) {
+      try {
+        const parsed = JSON.parse(savedLive);
+        if (parsed && parsed.mission) openLive(parsed.mission, null, parsed.project || '');
+        else openLive(savedLive, null, '');
+      } catch (_) {
+        openLive(savedLive, null, '');
+      }
+    }
+  } catch (_) {}
+})();
+"""
+
+
+SHELL_CSS = r"""
+/* casca multi-projeto */
+.app-shell{display:grid;grid-template-columns:14rem minmax(0,1fr);min-height:100vh}
+.sidebar{position:sticky;top:0;align-self:start;height:100vh;padding:1rem .7rem;
+ background:#0b131e;border-right:1px solid var(--line);display:flex;
+ flex-direction:column;gap:1rem;z-index:20;overflow-y:auto}
+.brand{display:flex;align-items:center;gap:.55rem;text-decoration:none;
+ color:var(--text);font-weight:800;padding:.2rem .35rem;line-height:1.15}
+.brand-mark{display:inline-flex;width:2rem;height:2rem;border-radius:10px;
+ background:linear-gradient(135deg,#2563eb,#10b981);align-items:center;
+ justify-content:center;font-size:.72rem;color:#fff;flex:none}
+.brand small{display:block;color:var(--muted);font-weight:500;font-size:.7rem;
+ letter-spacing:.02em}
+.sidebar-label{font-size:.68rem;text-transform:uppercase;letter-spacing:.08em;
+ color:var(--muted);padding:0 .45rem;margin-top:.2rem}
+.nav-links{display:flex;flex-direction:column;gap:.2rem}
+.nav-link{display:flex;align-items:center;gap:.55rem;min-height:2.5rem;
+ padding:.5rem .65rem;border-radius:10px;color:var(--muted);text-decoration:none;
+ font-size:.88rem;font-weight:600}
+.nav-link:hover{background:var(--bg-hover);color:var(--text)}
+.nav-link.active{background:#1b2d42;color:#fff}
+.nav-icon{width:1.15rem;text-align:center;flex:none;font-size:.95rem}
+.nav-badge{margin-left:auto;font-size:.72rem;font-weight:800;border-radius:999px;
+ padding:.08rem .45rem;background:var(--warn);color:#fff;min-width:1.35rem;
+ text-align:center}
+.nav-badge.zero{background:#33475e}
+.sidebar-foot{margin-top:auto;padding:.5rem .35rem;font-size:.74rem;
+ color:var(--muted);line-height:1.4}
+.app-main{min-width:0;padding:0 1rem 2rem}
+.app-main .topbar{margin:.75rem 0 1rem}
+.topbar-title-label{font-size:1.05rem;margin:0;color:var(--muted);font-weight:600}
+.project-switcher{display:flex;align-items:center;gap:.4rem;font-size:.82rem;
+ color:var(--muted)}
+.project-switcher select{width:auto;min-width:11rem;max-width:16rem;
+ padding:.4rem .6rem;border-radius:999px;min-height:2.5rem}
+.bottom-nav{display:none}
+.page-header{display:flex;flex-wrap:wrap;gap:.75rem 1rem;align-items:flex-start;
+ justify-content:space-between;margin-bottom:.85rem}
+.page-header h1{font-size:clamp(1.25rem,2vw,1.5rem);margin:0}
+.page-header .eyebrow{text-transform:uppercase;letter-spacing:.08em;
+ font-size:.7rem;color:var(--muted);margin:0 0 .15rem}
+.page-header .sub{margin:.25rem 0 0}
+.project-accent{width:.65rem;height:.65rem;border-radius:50%;
+ background:var(--project-color,var(--accent));display:inline-block;flex:none}
+.overview-grid{display:grid;gap:.85rem}
+.project-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));
+ gap:.75rem}
+.project-card{display:flex;flex-direction:column;gap:.55rem;text-decoration:none;
+ color:inherit;background:var(--bg-elev-2);border:1px solid var(--line);
+ border-left:4px solid var(--project-color,var(--accent));
+ border-radius:var(--radius-sm);padding:.85rem;min-width:0;
+ transition:background .15s ease,border-color .15s ease}
+.project-card:hover{background:var(--bg-hover);border-color:var(--line-strong);
+ border-left-color:var(--project-color,var(--accent))}
+.project-card-top{display:flex;gap:.6rem;align-items:center;min-width:0}
+.project-monogram{display:inline-flex;align-items:center;justify-content:center;
+ width:2.35rem;height:2.35rem;border-radius:10px;background:#0c1420;
+ border:1px solid var(--project-color,var(--accent));
+ color:var(--project-color,var(--accent));font-weight:800;font-size:.82rem;
+ flex:none}
+.project-name{font-weight:700;font-size:.98rem;margin:0;overflow-wrap:anywhere}
+.project-card .repo-line{font-size:.78rem;color:var(--muted);display:flex;
+ flex-wrap:wrap;gap:.35rem .55rem;align-items:center}
+.project-card .project-stats{display:flex;flex-wrap:wrap;gap:.35rem;margin-top:auto}
+.project-card .status-note{font-size:.78rem;color:var(--muted);margin:0}
+.project-card .status-note.warn{color:var(--warn-text)}
+.seat-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr));
+ gap:.7rem}
+.seat-card{display:flex;gap:.7rem;align-items:flex-start;text-align:left;
+ background:var(--bg-elev-2);border:1px solid var(--line);
+ border-radius:var(--radius-sm);padding:.75rem;color:var(--text);
+ cursor:pointer;white-space:normal;min-height:0;font:inherit;width:100%}
+.seat-card:hover:not(:disabled){background:var(--bg-hover)}
+.seat-card:disabled{cursor:default;opacity:1}
+.seat-avatar{width:2.55rem;height:2.55rem;border-radius:12px;display:inline-flex;
+ align-items:center;justify-content:center;font-weight:800;background:#0c1420;
+ border:2px solid var(--project-color,var(--accent));
+ color:var(--project-color,var(--accent));flex:none}
+.seat-card.state-working .seat-avatar{animation:bob .5s infinite alternate;
+ box-shadow:0 0 18px #4ade8055}
+.seat-card.state-limited .seat-avatar{border-color:#fbbf24;color:#fbbf24;
+ animation:pulse 1.8s ease-in-out infinite alternate}
+.seat-card.state-idle .seat-avatar{opacity:.72}
+.seat-card.state-error .seat-avatar,.seat-card.state-blocked .seat-avatar{
+ border-color:var(--danger);color:var(--danger-text)}
+.seat-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:.2rem}
+.seat-top{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+.seat-top b{font-size:.9rem}
+.seat-project{font-size:.7rem;border:1px solid var(--project-color,var(--line-strong));
+ color:var(--project-color,var(--muted));border-radius:999px;
+ padding:.05rem .4rem;font-weight:700}
+.seat-state{font-size:.72rem;font-weight:700;border-radius:999px;
+ padding:.08rem .45rem;background:#33475e;color:#e8eef5;white-space:nowrap}
+.seat-card.state-working .seat-state{background:var(--success)}
+.seat-card.state-limited .seat-state{background:var(--warn)}
+.seat-card.state-idle .seat-state{background:#475569}
+.seat-card.state-error .seat-state,.seat-card.state-blocked .seat-state{
+ background:#991b1b}
+.seat-mission{font-family:var(--mono);font-size:.78rem;color:var(--accent-soft);
+ overflow-wrap:anywhere}
+.seat-meta,.seat-activity{font-size:.78rem;color:var(--muted);
+ overflow-wrap:anywhere}
+.seat-activity{display:-webkit-box;-webkit-line-clamp:2;
+ -webkit-box-orient:vertical;overflow:hidden}
+.global-budget-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));
+ gap:.65rem .9rem;margin-bottom:.7rem}
+.attention-global-list{display:flex;flex-direction:column;gap:.55rem;margin:0;
+ padding:0;list-style:none}
+.attention-global-card{display:flex;flex-wrap:wrap;gap:.55rem .8rem;
+ align-items:flex-start;justify-content:space-between;background:var(--bg-elev-2);
+ border:1px solid var(--line);border-left:3px solid var(--project-color,var(--accent));
+ border-radius:var(--radius-sm);padding:.65rem .75rem}
+.attention-global-main{min-width:0;flex:1 1 18rem}
+.attention-global-top{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;
+ margin-bottom:.2rem}
+.attention-global-card .title{font-weight:700;font-size:.9rem;margin:.1rem 0;
+ overflow-wrap:anywhere}
+.attention-global-card .summary{margin:.1rem 0;color:var(--muted);
+ font-size:.82rem;overflow-wrap:anywhere}
+.attention-global-card .actions{display:flex;flex-wrap:wrap;gap:.4rem;
+ align-items:center}
+.read-only-note{font-size:.76rem;color:var(--muted);font-style:italic}
+@media(max-width:900px){
+ .app-shell{display:block}
+ .sidebar{display:none}
+ .app-main{padding:0 .75rem 5.25rem}
+ .bottom-nav{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:55;
+  background:#0b131e;border-top:1px solid var(--line);
+  padding:.3rem .25rem calc(.3rem + env(safe-area-inset-bottom));
+  justify-content:space-around;gap:.15rem}
+ .bottom-link{flex:1;display:flex;flex-direction:column;align-items:center;
+  justify-content:center;gap:.1rem;min-height:3.1rem;padding:.2rem .1rem;
+  border-radius:10px;color:var(--muted);text-decoration:none;font-size:.66rem;
+  font-weight:600;text-align:center;position:relative}
+ .bottom-link.active{color:#fff;background:#1b2d42}
+ .bottom-icon{font-size:1rem;line-height:1}
+ .bottom-badge{position:absolute;top:.15rem;right:calc(50% - 1.45rem);
+  font-size:.6rem;font-weight:800;background:var(--warn);color:#fff;
+  border-radius:999px;padding:.02rem .3rem}
+ .bottom-badge.zero{display:none}
+ .topbar{gap:.55rem}
+ .header-actions{width:100%;justify-content:space-between}
+ .project-switcher{width:100%}
+ .project-switcher select{flex:1;max-width:none;min-width:0}
+}
+"""
+
+
+_SEAT_STATE_LABELS = {
+    "working": "Executando",
+    "dispatching": "Iniciando",
+    "limited": "Limite do modelo",
+    "idle": "Ocioso",
+    "paused": "Pausado",
+    "blocked": "Bloqueado",
+    "error": "Erro",
+    "asking": "Pergunta",
+}
+
+
+def _format_duration(seconds) -> str:
+    try:
+        total = int(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if total < 60:
+        return f"{total}s"
+    minutes, sec = divmod(total, 60)
+    if minutes < 60:
+        return f"{minutes}m {sec:02d}s"
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours}h {minutes:02d}m"
+
+
+def _format_age(seconds) -> str:
+    if seconds is None:
+        return ""
+    try:
+        total = int(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if total < 60:
+        return "agora"
+    if total < 3600:
+        return f"há {total // 60} min"
+    if total < 86400:
+        return f"há {total // 3600} h"
+    return f"há {total // 86400} d"
+
+
+def _seat_meta_text(seat: dict) -> str:
+    parts = []
+    if seat.get("model"):
+        parts.append(str(seat["model"]))
+    if seat.get("attempt") is not None:
+        parts.append(f"tent. {seat['attempt']}")
+    if seat.get("elapsed_seconds") is not None:
+        parts.append(_format_duration(seat["elapsed_seconds"]))
+    return " · ".join(parts)
+
+
+def _seat_card_html(seat: dict) -> str:
+    state = str(seat.get("state") or "idle")
+    state = state if state in _SEAT_STATE_LABELS else "idle"
+    state_label = _SEAT_STATE_LABELS[state]
+    pid = str(seat.get("project_id") or "")
+    sid = str(seat.get("id") or "")
+    color = str(seat.get("project_color") or "#3b82f6")
+    mission_id = str(seat.get("mission_id") or "")
+    live = bool(seat.get("live_available") and mission_id)
+    disabled = "" if live else " disabled"
+    live_attr = (f' data-live-mission="{_esc(mission_id)}"'
+                 if live else "")
+    if live:
+        aria = f' aria-label="Abrir sessão ao vivo de {_esc(mission_id)}"'
+        title = f' title="{_esc(mission_id)}"'
+    else:
+        aria = f' aria-label="{_esc(seat.get("label") or sid)} — {_esc(state_label)}"'
+        title = f' title="{_esc(state_label)}"'
+    meta = _seat_meta_text(seat)
+    activity = str(seat.get("text") or state_label)
+    meta_hidden = "" if meta else " hidden"
+    return (
+        f'<button type="button" class="seat-card state-{state}" '
+        f'data-seat-id="{_esc(sid)}" data-project-id="{_esc(pid)}" '
+        f'data-mission="{_esc(mission_id)}" style="--project-color:{_esc(color)}"'
+        f'{live_attr}{aria}{title}{disabled}>'
+        f'<span class="seat-avatar" data-seat-avatar aria-hidden="true">{_esc(sid[7:] if sid.startswith("worker-") else sid)}</span>'
+        f'<span class="seat-info"><span class="seat-top">'
+        f'<b data-seat-name>{_esc(seat.get("label") or sid)}</b>'
+        f'<span class="seat-project" data-seat-project>'
+        f'{_esc(seat.get("project_monogram") or pid)}</span>'
+        f'<span class="seat-state" data-seat-state>{_esc(state_label)}</span>'
+        f'</span><span class="seat-mission mono" data-seat-mission>'
+        f'{_esc(mission_id or "sem missão ativa")}</span>'
+        f'<span class="seat-meta" data-seat-meta{meta_hidden}>{_esc(meta)}</span>'
+        f'<span class="seat-activity" data-seat-activity>{_esc(activity)}</span>'
+        f'</span></button>')
+
+
+def _seat_grid_html(seats: list[dict], empty_text: str = "Nenhum assento configurado.") -> str:
+    if not seats:
+        return f'<p class="empty">{_esc(empty_text)}</p>'
+    return '<div class="seat-grid" id="seat-grid">' + "".join(
+        _seat_card_html(seat) for seat in seats) + "</div>"
+
+
+def _project_card_html(summary: dict) -> str:
+    repo = summary.get("repo") or {}
+    auto = summary.get("automation") or {}
+    availability = summary.get("availability") or {}
+    color = summary.get("color") or "#3b82f6"
+    repo_bits = []
+    if repo.get("branch"):
+        repo_bits.append(f'<span class="mono">{_esc(repo["branch"])}</span>')
+    if repo.get("dirty") is not None:
+        dirty = repo.get("dirty")
+        repo_bits.append("árvore limpa" if dirty == 0 else f"{dirty} alteração(ões)")
+    if repo.get("last_commit"):
+        commit = repo["last_commit"]
+        sha = str(commit.get("sha") or "")
+        date = str(commit.get("date") or "")[:10]
+        repo_bits.append(f'<span class="mono">{_esc(sha)}</span> {_esc(date)}')
+    stats = []
+    if not auto.get("configured"):
+        stats.append('<span class="pill">somente leitura</span>')
+    else:
+        paused = bool(auto.get("paused"))
+        stats.append(f'<span class="pill {"warn" if paused else "ok"}">'
+                     f'{"Fila pausada" if paused else "Fila ativa"}</span>')
+        stats.append(f'<span class="pill">{int(auto.get("active_seats") or 0)} ativo(s)</span>')
+        pending = int(auto.get("pending_attention") or 0)
+        if pending:
+            stats.append(f'<span class="pill warn">{pending} atenção</span>')
+    if repo.get("open_prs") is not None:
+        stats.append(f'<span class="pill">{int(repo["open_prs"])} PR(s)</span>')
+    if repo.get("open_issues") is not None:
+        stats.append(f'<span class="pill">{int(repo["open_issues"])} issue(s)</span>')
+    note = ""
+    if not availability.get("ok"):
+        note = (f'<p class="status-note warn">⚠️ '
+                f'{_esc(availability.get("reason") or "indisponível")}</p>')
+    elif not auto.get("configured"):
+        note = (f'<p class="status-note">ℹ️ '
+                f'{_esc(availability.get("reason") or "automação não configurada")}</p>')
+    return (
+        f'<a class="project-card" href="/projetos/{_esc(summary["id"])}" '
+        f'style="--project-color:{_esc(color)}">'
+        f'<div class="project-card-top"><span class="project-monogram">'
+        f'{_esc(summary.get("monogram") or "P")}</span>'
+        f'<div><p class="project-name">{_esc(summary["name"])}</p>'
+        f'<div class="repo-line">{"".join(f"<span>{b}</span>" for b in repo_bits)}</div>'
+        f'</div></div>{note}'
+        f'<div class="project-stats">{"".join(stats)}</div></a>')
+
+
+def _attention_global_card(item: dict) -> str:
+    color = item.get("project_color") or "#3b82f6"
+    pid = item.get("project_id") or ""
+    kind = item.get("kind") or ""
+    kind_class = ("model_limited" if kind in ("model_limited", "escalation")
+                  else "running")
+    target = item.get("target") or {}
+    actions = item.get("actions") or []
+    action_html = []
+    if "approve" in actions and target.get("file"):
+        confirm = (f"Aprovar a proposta {item.get('mission_id') or ''} "
+                   f"({item.get('title') or ''}) e enfileirar a missão?")
+        action_html.append(
+            f'<form method="post" action="/approve" '
+            f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+            f'<input type="hidden" name="project" value="{_esc(pid)}">'
+            f'<input type="hidden" name="file" value="{_esc(target["file"])}">'
+            f'<button type="submit" class="btn btn-sm">Aprovar</button></form>')
+    if "merge" in actions and target.get("pr_url"):
+        pr_url = str(target["pr_url"])
+        action_html.append(
+            f'<a class="btn btn-sm btn-secondary" href="{_esc(pr_url)}" '
+            f'target="_blank" rel="noopener">Abrir PR</a>')
+        confirm = f"Fazer merge do PR {pr_url}?"
+        action_html.append(
+            f'<form method="post" action="/merge" '
+            f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+            f'<input type="hidden" name="project" value="{_esc(pid)}">'
+            f'<input type="hidden" name="pr_url" value="{_esc(pr_url)}">'
+            f'<button type="submit" class="btn btn-sm btn-success">Fazer merge</button>'
+            f'</form>')
+    if "resume" in actions and target.get("mission_id"):
+        mid = str(target["mission_id"])
+        confirm = (f"Retomar a missão {mid}? "
+                   "Uma nova tentativa será enfileirada.")
+        action_html.append(
+            f'<form method="post" action="/resume-mission" '
+            f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+            f'<input type="hidden" name="project" value="{_esc(pid)}">'
+            f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
+            f'<button type="submit" class="btn btn-sm btn-warn">Retomar</button>'
+            f'</form>')
+    if "discard" in actions and target.get("mission_id"):
+        mid = str(target["mission_id"])
+        confirm = (f"Descartar a missão {mid}? Ela será encerrada sem "
+                   "resultado e não será reexecutada.")
+        action_html.append(
+            f'<form method="post" action="/discard-mission" '
+            f'data-confirm="{_esc(confirm)}" data-confirm-kind="danger">'
+            f'<input type="hidden" name="project" value="{_esc(pid)}">'
+            f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
+            f'<button type="submit" class="btn btn-sm btn-danger fechar">Descartar</button>'
+            f'</form>')
+    if not action_html:
+        reason = item.get("summary") or "ação indisponível"
+        action_html.append(
+            f'<span class="read-only-note">Somente leitura — {_esc(reason)}</span>')
+    age = _format_age(item.get("age_seconds"))
+    age_html = f'<span class="hint">{_esc(age)}</span>' if age else ""
+    summary = str(item.get("summary") or "")
+    summary_html = f'<p class="summary">{_esc(summary)}</p>' if summary else ""
+    return (
+        f'<li class="attention-global-card" style="--project-color:{_esc(color)}">'
+        f'<div class="attention-global-main"><div class="attention-global-top">'
+        f'<a class="seat-project" href="/projetos/{_esc(pid)}">'
+        f'{_esc(item.get("project_monogram") or pid)} · {_esc(item.get("project_name") or pid)}</a>'
+        f'<span class="badge {kind_class}">{_esc(item.get("kind_label") or kind)}</span>'
+        f'{age_html}'
+        f'</div><p class="title">{_esc(item.get("title") or "")}</p>'
+        f'{summary_html}'
+        f'</div><div class="actions">{"".join(action_html)}</div></li>')
+
+
+def _attention_global_list_html(items: list[dict], limit: int | None = None) -> str:
+    shown = items if limit is None else items[:limit]
+    if not shown:
+        return '<p class="empty">Nada aguardando decisão agora.</p>'
+    return ('<ul class="attention-global-list">' +
+            "".join(_attention_global_card(item) for item in shown) + "</ul>")
+
+
+def _global_budget_html(budget: dict) -> str:
+    usage = budget.get("usage") if isinstance(budget, dict) else None
+    limits = (budget.get("limits") if isinstance(budget, dict) else None) or {}
+    cycle = (budget.get("cycle") if isinstance(budget, dict) else None) or {}
+    if not usage:
+        return ('<section class="panel"><div class="section-head">'
+                '<h2>Orçamento compartilhado</h2></div>'
+                '<p class="empty">Sem dados de orçamento disponíveis.</p></section>')
+    missions_value = usage.get("missions") or 0
+    missions_limit = limits.get("missions") or 0
+    tokens_value = usage.get("tokens") or 0
+    tokens_limit = limits.get("tokens") or 0
+    paid_value = usage.get("paid_cost") or 0
+    paid_limit = limits.get("paid_cost") or 0
+    meters = [
+        _meter("Missões hoje", missions_value, missions_limit,
+               f"{_fmt_int_br(missions_value)} / {_fmt_int_br(missions_limit) if missions_limit else '—'}",
+               f"{_fmt_int_br(missions_value)} de {_fmt_int_br(missions_limit)} missões hoje"),
+        _meter("Tokens", tokens_value, tokens_limit,
+               f"{_compact_tokens(tokens_value)} / {_compact_tokens(tokens_limit) if tokens_limit else '—'}",
+               f"{_fmt_int_br(tokens_value)} de {_fmt_int_br(tokens_limit)} tokens"),
+        _meter("Pago", paid_value, paid_limit,
+               f"{_fmt_brl(paid_value)} / {_fmt_brl(paid_limit) if paid_limit else '—'}",
+               f"{_fmt_brl(paid_value)} de {_fmt_brl(paid_limit)} pagos"),
+    ]
+    chips = []
+    if cycle.get("missions"):
+        chips.append(f'<span class="chip">ciclo <b>{_esc(cycle["missions"])} missões</b></span>')
+    if cycle.get("tokens"):
+        chips.append(f'<span class="chip">tokens/ciclo <b>{_compact_tokens(cycle["tokens"])}</b></span>')
+    for project in budget.get("projects") or []:
+        if project.get("configured"):
+            chips.append(
+                f'<span class="chip"><span class="project-accent" '
+                f'style="--project-color:{_esc(project.get("color") or "#3b82f6")}"></span> '
+                f'<b>{_esc(project.get("name") or project.get("id"))}</b> com automação</span>')
+        else:
+            chips.append(
+                f'<span class="chip"><span class="project-accent" '
+                f'style="--project-color:{_esc(project.get("color") or "#3b82f6")}"></span> '
+                f'<b>{_esc(project.get("name") or project.get("id"))}</b> —</span>')
+    source = budget.get("source")
+    note = (f'<p class="hint">Orçamento compartilhado; valores atuais de '
+            f'{_esc(source)}. Projetos sem automação aparecem como —.</p>'
+            if source else "")
+    return (
+        '<section class="panel" aria-labelledby="global-budget-title">'
+        '<div class="section-head"><h2 id="global-budget-title">Orçamento compartilhado</h2>'
+        '<span class="pill">global</span></div>'
+        f'<div class="global-budget-grid">{"".join(meters)}</div>'
+        f'<div class="budget-foot">{"".join(chips)}</div>{note}</section>')
+
+
+def _project_header_html(project: dict, summary: dict | None = None) -> str:
+    color = project.get("color") or "#3b82f6"
+    bits = []
+    if summary:
+        repo = summary.get("repo") or {}
+        if repo.get("branch"):
+            bits.append(f'<span class="mono">{_esc(repo["branch"])}</span>')
+        if repo.get("dirty") is not None:
+            dirty = repo.get("dirty")
+            bits.append(_esc("árvore limpa" if dirty == 0
+                             else f"{dirty} alteração(ões)"))
+        if repo.get("last_commit"):
+            commit = repo["last_commit"]
+            bits.append(f'<span class="mono">{_esc(commit.get("sha") or "")}</span>')
+    subtitle_html = (" · ".join(bits) if bits else
+                     _esc(project.get("github") or project.get("repo_path") or ""))
+    office = ""
+    if project.get("id") == "better-talker":
+        office_url = OFFICE_URL or "http://localhost:4747"
+        default_office = "0" if OFFICE_URL else "1"
+        office = (f'<a class="btn btn-ghost btn-sm office" data-office-link '
+                  f'data-default-office="{default_office}" href="{_esc(office_url)}" '
+                  f'target="_blank" rel="noopener">🏢 Abrir o escritório</a>')
+    return (
+        f'<div class="page-header"><div>'
+        f'<p class="eyebrow"><span class="project-accent" '
+        f'style="--project-color:{_esc(color)}"></span> Projeto</p>'
+        f'<h1>{_esc(project["name"])} — painel de aprovação</h1>'
+        f'<p class="sub">{subtitle_html}</p></div>'
+        f'<div class="header-actions">{office}</div></div>')
+
+
+def _project_body_content(snap: dict, project: dict) -> str:
+    scene = _agent_scene(snap)
+    budget = _budget_html(snap)
+    backlog = _backlog_html(Path(project["repo_path"]))
+    attention = _attention_html(snap)
+    prs = _prs_html(snap)
+    missions = _missions_html(snap)
+    missions_tools = _missions_tools(snap)
+    results = _results_html(snap, project.get("id") or "")
+    mission_count = len(snap.get("missions") or [])
+    results_count = len(snap.get("results") or [])
+    return f"""
+ <div id="attention-region" data-region="attention">{attention}</div>
+ <div class="grid">
+  {scene}
+  <div class="side-col">
+   <div id="budget-region" data-region="budget">{budget}</div>
+   {backlog}
+  </div>
+ </div>
+ <div id="prs-region" data-region="prs">{prs}</div>
+ <section class="panel history-panel">
+  <details data-persist-key="missions">
+   <summary>Missões <span class="pill" id="missions-count">{mission_count}</span></summary>
+   {missions_tools}
+   <div id="missions-region" data-region="missions">{missions}</div>
+  </details>
+ </section>
+ <section class="panel history-panel">
+  <details data-persist-key="results">
+   <summary>Resultados recentes <span class="pill" id="results-count">{results_count}</span></summary>
+   <div id="results-region" data-region="results">{results}</div>
+  </details>
+ </section>"""
+
+
+def _inject_project_field(html_text: str, project_id: str) -> str:
+    if not project_id:
+        return html_text
+    field = f'<input type="hidden" name="project" value="{_esc(project_id)}">'
+    return html_text.replace("</form>", field + "</form>")
+
+
+def _nav_link(href: str, icon: str, label: str, key: str, active: str,
+              badge: int | None = None) -> str:
+    cls = "nav-link active" if key == active else "nav-link"
+    badge_html = ""
+    if badge is not None:
+        zero = " zero" if badge == 0 else ""
+        badge_html = (f'<span class="nav-badge{zero}" '
+                      f'data-nav-attention>{badge}</span>')
+    return (f'<a class="{cls}" href="{href}">'
+            f'<span class="nav-icon" aria-hidden="true">{icon}</span>'
+            f'<span>{_esc(label)}</span>{badge_html}</a>')
+
+
+def _bottom_link(href: str, icon: str, label: str, key: str, active: str,
+                 badge: int | None = None) -> str:
+    cls = "bottom-link active" if key == active else "bottom-link"
+    badge_html = ""
+    if badge is not None:
+        zero = " zero" if badge == 0 else ""
+        badge_html = (f'<span class="bottom-badge{zero}" '
+                      f'data-nav-attention>{badge}</span>')
+    return (f'<a class="{cls}" href="{href}">'
+            f'<span class="bottom-icon" aria-hidden="true">{icon}</span>'
+            f'<span>{_esc(label)}</span>{badge_html}</a>')
+
+
+def _drawers_html() -> str:
+    return """
+<div id="live-backdrop" hidden></div>
+<aside id="live" role="dialog" aria-modal="true" aria-labelledby="live-title" hidden>
+ <div class="live-head">
+  <div>
+   <h2 id="live-title"></h2>
+   <div class="live-sub"><span id="live-conn" class="live-conn"><span class="dot" aria-hidden="true"></span><span id="live-conn-label">ao vivo</span></span></div>
+   <div id="live-stats"></div>
+  </div>
+  <button type="button" id="live-close" class="btn-icon" aria-label="Fechar sessão ao vivo">✕</button>
+ </div>
+ <div id="live-body" tabindex="0" aria-label="Transcrição da sessão"></div>
+ <button type="button" id="live-down" class="btn btn-secondary" hidden>↓ Ir para o fim</button>
+</aside>
+<div id="result-backdrop" hidden></div>
+<aside id="result-panel" role="dialog" aria-modal="true" aria-labelledby="result-title" hidden>
+ <div class="live-head">
+  <div>
+   <h2 id="result-title">Resultado</h2>
+   <div class="live-sub"><span id="result-file" class="mono"></span></div>
+  </div>
+  <button type="button" id="result-close" class="btn-icon" aria-label="Fechar resultado">✕</button>
+ </div>
+ <div id="result-body" class="result-body" tabindex="0" aria-label="Conteúdo do resultado"><div class="live-empty">Carregando resultado…</div></div>
+</aside>
+<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+ <form method="dialog" class="dialog-card">
+  <h2 id="confirm-title">Confirmar ação</h2>
+  <p id="confirm-text"></p>
+  <div class="dialog-actions">
+   <button type="submit" value="cancel" class="btn btn-secondary">Cancelar</button>
+   <button type="submit" value="confirm" id="confirm-ok" class="btn">Confirmar</button>
+  </div>
+ </form>
+</dialog>"""
+
+
+def _asset_version() -> str:
+    import hashlib
+    return hashlib.sha256(
+        (PAGE_CSS + SHELL_CSS + PAGE_JS).encode()).hexdigest()[:12]
+
+
+def _service_worker_js() -> str:
+    version = _asset_version()
+    template = r"""
+const CACHE = 'bt-panel-shell-__VERSION__';
+const SHELL = [
+  '/static/panel.css?v=__VERSION__',
+  '/static/panel.js?v=__VERSION__',
+  '/manifest.webmanifest',
+  '/icon.svg',
+  '/offline'
+];
+self.addEventListener('install', event => {
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+});
+self.addEventListener('activate', event => {
+  event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))).then(() => self.clients.claim()));
+});
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  if (request.method !== 'GET') return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.startsWith('/static/') || url.pathname === '/manifest.webmanifest' || url.pathname === '/icon.svg') {
+    event.respondWith(caches.match(request).then(cached => cached || fetch(request)));
+    return;
+  }
+  if (request.mode === 'navigate') {
+    event.respondWith(fetch(request).catch(() => caches.match('/offline')));
+  }
+});
+"""
+    return template.replace("__VERSION__", version)
+
+
+def _render_shell(*, title: str, page: str, active: str,
+                  project: dict | None, content: str,
+                  registry: dict, attention_count: int) -> str:
+    projects = registry.get("projects") or []
+    current_id = project.get("id") if project else ""
+    options = ['<option value="">Escolher projeto…</option>']
+    for item in projects:
+        selected = " selected" if item.get("id") == current_id else ""
+        options.append(
+            f'<option value="{_esc(item["id"])}"{selected}>'
+            f'{_esc(item["monogram"])} · {_esc(item["name"])}</option>')
+    switcher = (
+        '<label class="project-switcher">Projeto '
+        f'<select id="project-switcher" aria-label="Trocar de projeto">'
+        f'{"".join(options)}</select></label>')
+    nav_links = "".join([
+        _nav_link("/", "🏠", "Hoje", "overview", active),
+        _nav_link("/projetos", "📁", "Projetos", "projects", active),
+        _nav_link("/agentes", "🤖", "Agentes", "agents", active),
+        _nav_link("/atencao", "⚠️", "Atenção", "attention", active, attention_count),
+        _nav_link("/historico", "🕘", "Histórico", "history", active),
+    ])
+    bottom_links = "".join([
+        _bottom_link("/", "🏠", "Hoje", "overview", active),
+        _bottom_link("/projetos", "📁", "Projetos", "projects", active),
+        _bottom_link("/agentes", "🤖", "Agentes", "agents", active),
+        _bottom_link("/atencao", "⚠️", "Atenção", "attention", active, attention_count),
+        _bottom_link("/historico", "🕘", "Histórico", "history", active),
+    ])
+    body_project = current_id or ""
+    version = _asset_version()
+    return f"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0f1722">
+<title>{_esc(title)}</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/static/panel.css?v={version}">
+</head><body data-page="{_esc(page)}" data-project="{_esc(body_project)}">
+<a class="skip-link" href="#main">Pular para o conteúdo</a>
+<div class="app-shell">
+ <aside class="sidebar" aria-label="Navegação principal">
+  <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">BT</span>
+   <span>Central<small>operações &amp; agentes</small></span></a>
+  <div class="sidebar-label">Navegação</div>
+  <nav class="nav-links" aria-label="Seções">{nav_links}</nav>
+  <div class="sidebar-foot">Painel local · dados reais dos projetos registrados.</div>
+ </aside>
+ <div class="app-main">
+  <header class="topbar">
+   <div class="topbar-title"><div class="topbar-title-label">Central de operações</div></div>
+   <div class="header-actions">
+    {switcher}
+    <span id="conn-status" class="conn" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="conn-label">Ao vivo</span><span id="last-updated" class="conn-time" aria-hidden="true"></span></span>
+    <button type="button" id="refresh-now" class="btn btn-secondary btn-sm" title="Atualizar dados agora">↻ Atualizar</button>
+   </div>
+  </header>
+  <main id="main">{content}</main>
+ </div>
 </div>
-</div>
-<section><h2>PRs abertos ({len(snap.get("open_prs", []))})</h2>
-{prs_html}</section>
-<section><details><summary>Missões ({len(snap["missions"])})</summary>
-{missions}</details></section>
-<section><details><summary>Resultados recentes</summary>
-{results}</details></section>
+<nav class="bottom-nav" aria-label="Navegação principal">{bottom_links}</nav>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+{_drawers_html()}
+<script src="/static/panel.js?v={version}" defer></script>
 </body></html>"""
+
+
+def _attention_count_snap(snap: dict) -> int:
+    return (len(snap.get("pending_proposals") or [])
+            + len(snap.get("escalations") or [])
+            + sum(1 for m in (snap.get("missions") or [])
+                  if m.get("state") == "MODEL_LIMITED"))
+
+
+def _render_overview_page(registry: dict, overview: dict) -> str:
+    attention = overview["attention"]
+    projects = overview["projects"]
+    seats = overview["seats"]
+    top_attention = _attention_global_list_html(attention, limit=3)
+    more = ""
+    if len(attention) > 3:
+        more = (f'<p class="hint"><a href="/atencao">Ver todas as '
+                f'{len(attention)} pendências</a></p>')
+    attention_section = (
+        '<section class="panel" aria-labelledby="overview-attention-title">'
+        '<div class="section-head"><h2 id="overview-attention-title">Precisa de atenção</h2>'
+        f'<span class="pill {"warn" if attention else "ok"}">{len(attention)}</span></div>'
+        f'{top_attention}{more}</section>')
+    project_cards = "".join(_project_card_html(p) for p in projects)
+    projects_section = (
+        '<section class="panel" aria-labelledby="overview-projects-title">'
+        '<div class="section-head"><h2 id="overview-projects-title">Projetos</h2>'
+        '<a class="btn btn-ghost btn-sm" href="/projetos">Ver todos</a></div>'
+        f'<div class="project-grid">{project_cards}</div></section>')
+    seats_section = (
+        '<section class="panel" aria-labelledby="overview-seats-title">'
+        '<div class="section-head"><h2 id="overview-seats-title">Piso de assentos</h2>'
+        f'<span class="pill">{len(seats)}</span></div>'
+        f'{_seat_grid_html(seats, "Nenhum assento ativo. Registre um projeto com automação para acompanhar agentes aqui.")}'
+        '</section>')
+    content = f"""
+ <div class="page-header"><div><p class="eyebrow">Visão geral</p>
+  <h1>Hoje</h1>
+  <p class="sub">Todos os projetos, assentos e decisões que precisam de você.</p></div>
+  <div class="header-actions"><a class="btn btn-secondary btn-sm" href="/atencao">Abrir atenção</a></div>
+ </div>
+ <div class="overview-grid">
+  <div id="overview-attention-region" data-region="overview-attention">{attention_section}</div>
+  <div id="overview-projects-region" data-region="overview-projects">{projects_section}</div>
+  <div id="overview-seats-region">{seats_section}</div>
+  <div id="overview-budget-region" data-region="overview-budget">{_global_budget_html(overview["budget"])}</div>
+ </div>"""
+    return _render_shell(
+        title="Hoje — Central Better Talker", page="overview",
+        active="overview", project=None, content=content,
+        registry=registry, attention_count=len(attention))
+
+
+def _render_projects_page(registry: dict, overview: dict) -> str:
+    cards = "".join(_project_card_html(p) for p in overview["projects"])
+    content = f"""
+ <div class="page-header"><div><p class="eyebrow">Workspace</p><h1>Projetos</h1>
+  <p class="sub">Cada projeto mantém seu próprio repositório, estado e limites.</p></div></div>
+ <div id="projects-grid-region" data-region="projects-grid">
+  <section class="panel"><div class="project-grid">{cards}</div></section>
+ </div>"""
+    return _render_shell(
+        title="Projetos — Central Better Talker", page="projects",
+        active="projects", project=None, content=content,
+        registry=registry, attention_count=len(overview["attention"]))
+
+
+def _render_agents_page(registry: dict, overview: dict) -> str:
+    seats = overview["seats"]
+    content = f"""
+ <div class="page-header"><div><p class="eyebrow">Execução</p><h1>Agentes</h1>
+  <p class="sub">Assentos reais configurados nos projetos. Estados e animações seguem a atividade atual.</p></div></div>
+ <section class="panel" aria-labelledby="agents-title">
+  <div class="section-head"><h2 id="agents-title">Piso de assentos</h2>
+   <span class="pill">{len(seats)}</span></div>
+  {_seat_grid_html(seats, "Nenhum assento configurado nos projetos registrados.")}
+ </section>"""
+    return _render_shell(
+        title="Agentes — Central Better Talker", page="agents",
+        active="agents", project=None, content=content,
+        registry=registry, attention_count=len(overview["attention"]))
+
+
+def _render_attention_page(registry: dict, overview: dict) -> str:
+    items = overview["attention"]
+    section = (
+        '<section class="panel" aria-labelledby="global-attention-title">'
+        '<div class="section-head"><h2 id="global-attention-title">Precisa de atenção</h2>'
+        f'<span class="pill {"warn" if items else "ok"}">{len(items)}</span></div>'
+        f'{_attention_global_list_html(items)}</section>')
+    content = f"""
+ <div class="page-header"><div><p class="eyebrow">Decisões</p><h1>Atenção</h1>
+  <p class="sub">Propostas, escalações e missões limitadas de todos os projetos.</p></div></div>
+ <div id="global-attention-region" data-region="global-attention">{section}</div>"""
+    return _render_shell(
+        title="Atenção — Central Better Talker", page="attention",
+        active="attention", project=None, content=content,
+        registry=registry, attention_count=len(items))
+
+
+def _render_history_page(registry: dict, overview: dict) -> str:
+    rows = []
+    for entry in overview["entries"]:
+        snap = entry["snapshot"]
+        if not snap:
+            continue
+        project = entry["project"]
+        for result in snap.get("results") or []:
+            rows.append(
+                f'<tr><td><span class="project-accent" '
+                f'style="--project-color:{_esc(project["color"])}"></span> '
+                f'<a href="/projetos/{_esc(project["id"])}">{_esc(project["name"])}</a></td>'
+                f'<td><button type="button" class="link-btn mono" '
+                f'data-result-file="{_esc(result.get("file") or "")}" '
+                f'data-result-project="{_esc(project["id"])}" '
+                f'title="Abrir resultado">{_esc(result.get("file") or "")}</button></td>'
+                f'<td>{_verdict_badge(result.get("verdict_line"))} '
+                f'<span>{_esc(result.get("verdict_line") or "—")}</span></td></tr>')
+    if rows:
+        body = ('<div class="table-wrap"><table class="results-table">'
+                '<caption class="sr-only">Resultados dos projetos</caption>'
+                '<thead><tr><th scope="col">Projeto</th>'
+                '<th scope="col">Resultado</th><th scope="col">Veredito</th></tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div>')
+    else:
+        body = '<p class="empty">Nenhum resultado registrado ainda.</p>'
+    content = f"""
+ <div class="page-header"><div><p class="eyebrow">Memória</p><h1>Histórico</h1>
+  <p class="sub">Resultados recentes dos projetos com automação.</p></div></div>
+ <div id="global-history-region" data-region="global-history">
+  <section class="panel">{body}</section>
+ </div>"""
+    return _render_shell(
+        title="Histórico — Central Better Talker", page="history",
+        active="history", project=None, content=content,
+        registry=registry, attention_count=len(overview["attention"]))
+
+
+def _render_project_page(registry: dict, project: dict, snap: dict | None,
+                         summary: dict | None) -> str:
+    if snap is None:
+        repo = (summary or {}).get("repo") or {}
+        bits = []
+        if repo.get("branch"):
+            bits.append(f'<span class="mono">{_esc(repo["branch"])}</span>')
+        if repo.get("dirty") is not None:
+            bits.append("árvore limpa" if repo.get("dirty") == 0
+                        else f'{repo.get("dirty")} alteração(ões)')
+        if repo.get("last_commit"):
+            commit = repo["last_commit"]
+            bits.append(f'<span class="mono">{_esc(commit.get("sha") or "")}</span> '
+                        f'{_esc(str(commit.get("date") or "")[:10])}')
+        reason = ((summary or {}).get("availability") or {}).get("reason") \
+            or project.get("unavailable_reason") or "automação não configurada"
+        content = (
+            _project_header_html(project, summary) +
+            '<section class="panel"><div class="section-head">'
+            '<h2>Automação não configurada</h2>'
+            '<span class="pill">somente leitura</span></div>'
+            f'<p class="empty">{_esc(reason)}</p>'
+            f'<p class="sub">Repositório: <span class="mono">{_esc(project.get("repo_path") or "")}</span></p>'
+            f'<p class="sub">{" · ".join(bits) if bits else "Sem dados de git disponíveis."}</p>'
+            '</section>')
+    else:
+        body = _project_body_content(snap, project)
+        body = _inject_project_field(body, project["id"])
+        content = _project_header_html(project, summary) + body
+    return _render_shell(
+        title=f'{project["name"]} — Central Better Talker', page="project",
+        active="projects", project=project, content=content,
+        registry=registry, attention_count=_attention_count_snap(snap or {}))
+
+
+def render(snap: dict) -> str:
+    """Compatível com chamadas antigas: renderiza o projeto default."""
+    registry = safe_load_projects()
+    project = get_project(registry, None) or _fallback_registry()["projects"][0]
+    body = _project_body_content(snap, project)
+    body = _inject_project_field(body, project["id"])
+    content = _project_header_html(project, None) + body
+    return _render_shell(
+        title=f'{project["name"]} — painel de aprovação', page="project",
+        active="projects", project=project, content=content,
+        registry=registry, attention_count=_attention_count_snap(snap))
+
+
+def result_content(filename: str, state_dir: Path = STATE_DIR) -> dict:
+    """Lê um resultado .md da pasta de resultados, sem permitir path traversal."""
+    import re
+    name = str(filename or "")
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.md", name):
+        return {"ok": False, "error": "resultado inválido"}
+    results_dir = (state_dir / "results").resolve()
+    path = (results_dir / name).resolve()
+    if results_dir not in path.parents:
+        return {"ok": False, "error": "resultado inválido"}
+    try:
+        if not path.is_file():
+            return {"ok": False, "error": "resultado não encontrado"}
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return {"ok": False, "error": "não foi possível ler o resultado"}
+    limit = 200_000
+    return {"ok": True, "file": name, "text": text[:limit],
+            "truncated": len(text) > limit}
 
 
 def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
@@ -626,18 +3604,32 @@ def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
                     "status": state_part.get("status"),
                     "input": state_part.get("input"),
                 })
-    return {"ok": True, "mission_id": mission_id, "parts": parts}
+    stats = {
+        "modelo": mission.get("model") or mission.get("model_id"),
+        "tokens": mission.get("tokens") or mission.get("usage"),
+        "ferramentas": sum(1 for x in parts if x["type"] == "tool"),
+        "sessao": session_id,
+    }
+    return {"ok": True, "mission_id": mission_id, "parts": parts,
+            "stats": stats}
 
 
 MANIFEST = {
-    "name": "Better Talker — painel",
+    "name": "Better Talker — central de operações",
     "short_name": "Painel BT",
     "start_url": "/",
+    "scope": "/",
     "display": "standalone",
-    "background_color": "#1d2733",
-    "theme_color": "#1d2733",
+    "background_color": "#0f1722",
+    "theme_color": "#0f1722",
     "icons": [{"src": "/icon.svg", "sizes": "any",
-               "type": "image/svg+xml", "purpose": "any"}],
+               "type": "image/svg+xml", "purpose": "any maskable"}],
+    "shortcuts": [
+        {"name": "Hoje", "short_name": "Hoje", "url": "/"},
+        {"name": "Atenção", "short_name": "Atenção", "url": "/atencao"},
+        {"name": "Projetos", "short_name": "Projetos", "url": "/projetos"},
+        {"name": "Agentes", "short_name": "Agentes", "url": "/agentes"},
+    ],
 }
 
 ICON_SVG = (
@@ -649,12 +3641,29 @@ ICON_SVG = (
     "<rect x='30' y='63' width='6' height='18' fill='#8a5a2b'/>"
     "<rect x='64' y='63' width='6' height='18' fill='#8a5a2b'/></svg>")
 
-SERVICE_WORKER = (
-    "self.addEventListener('fetch',e=>{"
-    "if(e.request.url.includes('/api/'))return;"
-    "e.respondWith(fetch(e.request).catch(()=>caches.match('/')))});"
-    "self.addEventListener('install',e=>{e.waitUntil("
-    "caches.open('painel-v1').then(c=>c.add('/')))});")
+OFFLINE_HTML = """<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sem conexão — Painel Better Talker</title>
+<style>
+body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+ padding:1.5rem;background:#0f1722;color:#e8eef5;font-family:system-ui,sans-serif;line-height:1.5}
+main{max-width:28rem;background:#172433;border:1px solid #ffffff22;border-radius:14px;
+ padding:1.4rem}
+h1{font-size:1.25rem;margin:0 0 .6rem}
+p{color:#a8b8ca;margin:.5rem 0}
+button{margin-top:.8rem;min-height:2.75rem;padding:.6rem 1rem;border:0;border-radius:999px;
+ background:#2563eb;color:#fff;font-weight:700;cursor:pointer}
+</style></head><body><main>
+<h1>Sem conexão com o painel</h1>
+<p>O painel precisa do servidor local para mostrar dados atuais. As ações estão desabilitadas neste modo offline.</p>
+<p id="last-sync">Ainda não há sincronização registrada neste navegador.</p>
+<button type="button" onclick="location.reload()">Tentar novamente</button>
+</main><script>
+try{const t=localStorage.getItem('bt-panel-last-sync');
+if(t){const d=new Date(Number(t));if(!isNaN(d.getTime())){
+document.getElementById('last-sync').textContent='Última sincronização: '+d.toLocaleString('pt-BR');}}}catch(e){}
+</script></body></html>"""
 
 REPO = Path(os.environ.get(
     "BETTER_TALKER_REPO",
@@ -688,6 +3697,12 @@ def set_paused(paused: bool, state_dir: Path = STATE_DIR) -> dict:
 
 def resume_mission(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
     """AUTO-7 mínimo: reenfileira a missão pausada com sufixo novo."""
+    state = _read_json(state_dir / "dispatcher" / "state.json") or {}
+    current = (state.get("missions") or {}).get(mission_id) or {}
+    if current.get("state") in ("DISCARDED", "CLOSED_UNKNOWN", "COMPLETED"):
+        return {"ok": False,
+                "error": f"missão {mission_id} já está "
+                         f"{current.get('state')}; não pode ser retomada"}
     queue_dir = state_dir / "queue"
     source = None
     for path in sorted(queue_dir.glob("*.json")):
@@ -713,7 +3728,37 @@ def resume_mission(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
     return {"ok": True, "mission_id": new_id, "queue_file": str(target)}
 
 
-def merge_pr(pr_url, runner=subprocess.run):
+def discard_mission(mission_id: str, reason: str | None = None,
+                    state_dir: Path = STATE_DIR,
+                    repo: Path = REPO) -> dict:
+    """Descarta missão pelo despachante (sem rede, com auditoria)."""
+    state_file = Path(state_dir) / "dispatcher" / "state.json"
+    script = Path(repo) / ".opencode/scripts/coord_dispatcher.py"
+    cmd = ["python3", str(script), "--state", str(state_file),
+           "--discard-mission", str(mission_id)]
+    if reason:
+        cmd += ["--discard-reason", str(reason)]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except Exception as exc:
+        return {"ok": False, "error": f"falha ao chamar despachante: {exc}"}
+    try:
+        data = json.loads(out.stdout or "{}")
+    except ValueError:
+        data = {}
+    if out.returncode != 0 or data.get("blocked") or not data.get("state"):
+        detail = (data.get("reason") or out.stderr or out.stdout
+                  or "falha ao descartar")
+        return {"ok": False, "error": str(detail).strip()[-300:]}
+    return {"ok": True, "mission_id": mission_id,
+            "state": data.get("state"),
+            "previous_state": data.get("previous_state"),
+            "closure": data.get("closure")}
+
+
+def merge_pr(pr_url, runner=subprocess.run,
+             repo_slug: str = DEFAULT_GITHUB_REPO,
+             state_dir: Path = STATE_DIR):
     """Merge autorizado no painel: só PR aberto com checks verdes."""
     import re
     m = re.search(r"/pull/(\d+)", pr_url or "")
@@ -721,8 +3766,7 @@ def merge_pr(pr_url, runner=subprocess.run):
         return {"ok": False, "error": "PR não identificado"}
     number = m.group(1)
     view = runner(
-        ["gh", "pr", "view", number, "--repo",
-         "guilhermemellojw/better-talker", "--json",
+        ["gh", "pr", "view", number, "--repo", repo_slug, "--json",
          "state,mergeable,statusCheckRollup,title"],
         capture_output=True, text=True, timeout=60)
     if view.returncode != 0:
@@ -737,47 +3781,47 @@ def merge_pr(pr_url, runner=subprocess.run):
     if bad:
         return {"ok": False, "error": "checks não estão verdes"}
     done = runner(
-        ["gh", "pr", "merge", number, "--repo",
-         "guilhermemellojw/better-talker", "--merge"],
+        ["gh", "pr", "merge", number, "--repo", repo_slug, "--merge"],
         capture_output=True, text=True, timeout=120)
     if done.returncode != 0:
         return {"ok": False, "error": (done.stderr or "merge falhou")[:300]}
     record = {"pr": int(number), "title": data.get("title"),
               "authorized_by": "painel",
               "at": datetime.datetime.now().isoformat(timespec="seconds")}
-    STATE_DIR.mkdir(parents=True, exist_ok=True)
-    _PR_LIST_CACHE[0] = 0
-    log = STATE_DIR / "approvals.jsonl"
+    state_dir.mkdir(parents=True, exist_ok=True)
+    _PR_LIST_CACHE.pop(repo_slug, None)
+    log = state_dir / "approvals.jsonl"
     with log.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")
     return {"ok": True, "merged": int(number), "title": data.get("title")}
 
 
-def close_pr(pr_url, runner=subprocess.run):
+def close_pr(pr_url, runner=subprocess.run,
+             repo_slug: str = DEFAULT_GITHUB_REPO):
     import re
     m = re.search(r"/pull/(\d+)", pr_url or "")
     if not m:
         return {"ok": False, "error": "PR não identificado"}
     done = runner(
-        ["gh", "pr", "close", m.group(1), "--repo",
-         "guilhermemellojw/better-talker", "--comment",
-         "Fechado pelo painel por decisão do mantenedor."],
+        ["gh", "pr", "close", m.group(1), "--repo", repo_slug,
+         "--comment", "Fechado pelo painel por decisão do mantenedor."],
         capture_output=True, text=True, timeout=60)
     if done.returncode != 0:
         return {"ok": False, "error": (done.stderr or "falhou")[:300]}
-    _PR_LIST_CACHE[0] = 0
+    _PR_LIST_CACHE.pop(repo_slug, None)
     return {"ok": True, "closed": int(m.group(1))}
 
 
-def start_item(item, paths_text):
+def start_item(item, paths_text, repo: Path = REPO):
     """Começa um item do backlog pelo painel, sem terminal."""
     import re
     if not re.fullmatch(r"(BL|AUTO)-\d+", item or ""):
         return {"ok": False, "error": "item inválido"}
-    repo = Path.home() / "Documentos/better-talker/repo"
+    repo = Path(repo)
     cmd = ["python3", str(repo / ".opencode/scripts/coord_coordinator.py"),
            "--backlog", str(repo / "docs/operations/BACKLOG.md"),
-           "--item", item, "--worktree", str(repo)]
+           "--item", item, "--worktree", str(repo),
+           "--seat-worktrees"]
     paths = [p for p in (paths_text or "").split() if p]
     if paths:
         cmd += ["--paths", *paths]
@@ -786,78 +3830,321 @@ def start_item(item, paths_text):
     return {"ok": ok, "item": item,
             "error": None if ok else (out.stdout or out.stderr)[-300:]}
 
+def backlog_items(repo: Path = REPO):
+    """Itens do backlog para o seletor do painel."""
+    import re
+    repo = Path(repo)
+    try:
+        text = (repo / "docs/operations/BACKLOG.md").read_text(
+            encoding="utf-8")
+    except OSError:
+        return []
+    items = []
+    for m in re.finditer(r"^### ((?:BL|AUTO)-\d+) — (.+)$", text, re.M):
+        items.append((m.group(1), m.group(2).strip()))
+    return items
+
+
+def _brief(value, limit: int = 300) -> str:
+    text = " ".join(str(value or "").split())
+    return text if len(text) <= limit else text[: max(1, limit - 1)] + "…"
+
+
+def action_message(path: str, result, form: dict) -> str:
+    """Mensagem humana e específica para o resultado de uma ação POST."""
+    data = result if isinstance(result, dict) else {}
+    ok = bool(data.get("ok"))
+    if ok:
+        if path == "/approve":
+            name = Path((form.get("file") or [""])[0]).name
+            return (f"Proposta {name} aprovada." if name
+                    else "Proposta aprovada.")
+        if path == "/pause":
+            return "Fila pausada."
+        if path == "/resume":
+            return "Fila retomada."
+        if path == "/resume-mission":
+            mid = (data.get("mission_id") or
+                   (form.get("mission_id") or [""])[0])
+            return f"Missão retomada como {mid}."
+        if path == "/discard-mission":
+            mid = (data.get("mission_id") or
+                   (form.get("mission_id") or [""])[0])
+            return f"Missão {mid} descartada."
+        if path == "/start-item":
+            item = data.get("item") or (form.get("item") or [""])[0]
+            return f"Missão iniciada para {item}."
+        if path == "/close-pr":
+            return f"PR #{data.get('closed')} fechado sem merge."
+        if path == "/merge":
+            return f"PR #{data.get('merged')} mergeado."
+        return "Ação concluída."
+    prefix = {
+        "/approve": "Não foi possível aprovar a proposta",
+        "/pause": "Não foi possível pausar a fila",
+        "/resume": "Não foi possível retomar a fila",
+        "/resume-mission": "Não foi possível retomar a missão",
+        "/discard-mission": "Não foi possível descartar a missão",
+        "/start-item": "Não foi possível iniciar a missão",
+        "/close-pr": "Não foi possível fechar o PR",
+        "/merge": "Não foi possível fazer merge",
+    }.get(path, "Não foi possível concluir a ação")
+    detail = _brief(data.get("error") or data.get("output") or "")
+    return f"{prefix}: {detail}" if detail else f"{prefix}."
+
 
 class Handler(BaseHTTPRequestHandler):
+    def _write(self, body: bytes, content_type: str,
+               status: int = 200,
+               cache_control: str = "no-store") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", cache_control)
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def _json(self, payload, status: int = 200) -> None:
+        self._write(json.dumps(payload, ensure_ascii=False).encode(),
+                    "application/json; charset=utf-8", status)
+
+    def _html_error(self, message: str, status: int = 404) -> None:
+        body = (f"<!doctype html><html lang=pt-BR><meta charset=utf-8>"
+                f"<meta name=viewport content='width=device-width,initial-scale=1'>"
+                f"<body style='font-family:system-ui;background:#0f1722;"
+                f"color:#e8eef5;padding:2rem;line-height:1.5'>"
+                f"<p>{_esc(message)}</p><p><a style='color:#93c5fd' href='/'>"
+                f"Voltar ao painel</a></p></body></html>").encode()
+        self._write(body, "text/html; charset=utf-8", status)
+
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         form = urllib.parse.parse_qs(
             self.rfile.read(length).decode("utf-8", "replace"))
-        value = (form.get("file") or form.get("mission_id") or [""])[0]
-        if self.path == "/approve":
-            result = approve_proposal(value)
-        elif self.path == "/pause":
-            result = set_paused(True)
-        elif self.path == "/resume":
-            result = set_paused(False)
-        elif self.path == "/resume-mission":
-            result = resume_mission(value)
-        elif self.path == "/start-item":
-            result = start_item((form.get("item") or [""])[0],
-                                (form.get("paths") or [""])[0])
-        elif self.path == "/close-pr":
-            result = close_pr((form.get("pr_url") or [""])[0])
-        elif self.path == "/merge":
-            result = merge_pr((form.get("pr_url") or [""])[0])
-        else:
+        allowed_paths = {
+            "/approve", "/pause", "/resume", "/resume-mission",
+            "/discard-mission", "/start-item", "/close-pr", "/merge",
+        }
+        if self.path not in allowed_paths:
             self.send_response(404)
             self.end_headers()
             return
+        registry = safe_load_projects()
+        project = get_project(
+            registry, (form.get("project") or [""])[0] or None)
+        if project is None:
+            result = {"ok": False, "error": "projeto desconhecido"}
+        elif not (project.get("capabilities") or {}).get("actions"):
+            result = {
+                "ok": False,
+                "error": (f"projeto {project['name']} é somente leitura "
+                          "(ações desabilitadas)"),
+            }
+        else:
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else STATE_DIR)
+            repo = Path(project["repo_path"]) if project.get("repo_path") else REPO
+            repo_slug = project.get("github") or ""
+            value = (form.get("file") or form.get("mission_id") or [""])[0]
+            if self.path == "/approve":
+                result = approve_proposal(value, state_dir=state_dir, repo=repo)
+            elif self.path == "/pause":
+                result = set_paused(True, state_dir=state_dir)
+            elif self.path == "/resume":
+                result = set_paused(False, state_dir=state_dir)
+            elif self.path == "/resume-mission":
+                result = resume_mission(value, state_dir=state_dir)
+            elif self.path == "/discard-mission":
+                result = discard_mission(
+                    value, (form.get("reason") or [None])[0],
+                    state_dir=state_dir, repo=repo)
+            elif self.path == "/start-item":
+                result = start_item((form.get("item") or [""])[0],
+                                    (form.get("paths") or [""])[0],
+                                    repo=repo)
+            elif self.path == "/close-pr":
+                if not repo_slug:
+                    result = {"ok": False,
+                              "error": "projeto sem repositório GitHub configurado"}
+                else:
+                    result = close_pr((form.get("pr_url") or [""])[0],
+                                      repo_slug=repo_slug)
+            else:  # /merge
+                if not repo_slug:
+                    result = {"ok": False,
+                              "error": "projeto sem repositório GitHub configurado"}
+                else:
+                    result = merge_pr((form.get("pr_url") or [""])[0],
+                                      repo_slug=repo_slug,
+                                      state_dir=state_dir)
         ok = bool(result.get("ok")) if isinstance(result, dict) else False
-        msg = ("✅ feito" if ok else
-               "⚠️ " + str(result.get("error") or result))
-        body = (f"<!doctype html><meta charset=utf-8>"
+        msg = action_message(self.path, result, form)
+        wants_json = (
+            "application/json" in (self.headers.get("Accept") or "")
+            or self.headers.get("X-Requested-With") == "fetch")
+        if wants_json:
+            self._json({"ok": ok, "message": msg})
+            return
+        body = (f"<!doctype html><html lang=pt-BR><meta charset=utf-8>"
+                f"<meta name=viewport content='width=device-width,initial-scale=1'>"
                 f"<meta http-equiv=refresh content='1;url=/'>"
                 f"<body style='font-family:system-ui;background:#0f1722;"
-                f"color:#e8eef5;padding:2rem'><p>{_esc(msg)}</p>"
-                f"<p>voltando ao painel…</p></body>").encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+                f"color:#e8eef5;padding:2rem;line-height:1.5'>"
+                f"<p>{_esc(('✅ ' if ok else '⚠️ ') + msg)}</p>"
+                f"<p>voltando ao painel…</p></body></html>").encode()
+        self._write(body, "text/html; charset=utf-8")
 
     def do_GET(self):  # noqa: N802
-        if self.path.startswith("/api/session"):
-            query = urllib.parse.parse_qs(
-                urllib.parse.urlparse(self.path).query)
-            body = json.dumps(
-                session_messages((query.get("mission") or [""])[0]),
-                ensure_ascii=False).encode()
-            content_type = "application/json; charset=utf-8"
-        elif self.path == "/manifest.webmanifest":
-            body = json.dumps(MANIFEST).encode()
-            content_type = "application/manifest+json"
-        elif self.path == "/icon.svg":
-            body = ICON_SVG.encode()
-            content_type = "image/svg+xml"
-        elif self.path == "/sw.js":
-            body = SERVICE_WORKER.encode()
-            content_type = "text/javascript"
-        elif self.path == "/api/snapshot":
-            body = json.dumps(snapshot(), ensure_ascii=False).encode()
-            content_type = "application/json; charset=utf-8"
-        elif self.path in ("/", "/index.html"):
-            body = render(snapshot()).encode()
-            content_type = "text/html; charset=utf-8"
-        else:
-            self.send_response(404)
-            self.end_headers()
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        if path == "/manifest.webmanifest":
+            self._write(json.dumps(MANIFEST).encode(),
+                        "application/manifest+json")
             return
-        self.send_response(200)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
+        if path == "/icon.svg":
+            self._write(ICON_SVG.encode(), "image/svg+xml")
+            return
+        if path == "/sw.js":
+            self._write(_service_worker_js().encode(), "text/javascript")
+            return
+        if path == "/offline":
+            self._write(OFFLINE_HTML.encode(), "text/html; charset=utf-8")
+            return
+        if path == "/static/panel.css":
+            self._write((PAGE_CSS + SHELL_CSS).encode(), "text/css; charset=utf-8",
+                        cache_control="public, max-age=31536000, immutable")
+            return
+        if path == "/static/panel.js":
+            self._write(PAGE_JS.encode(), "text/javascript; charset=utf-8",
+                        cache_control="public, max-age=31536000, immutable")
+            return
+        if path == "/api/projects":
+            self._json(projects_api())
+            return
+        if path.startswith("/api/projects/") and path.endswith("/snapshot"):
+            project_id = path[len("/api/projects/"):-len("/snapshot")].strip("/")
+            registry = safe_load_projects()
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            snap = _project_snapshot(project)
+            self._json({
+                "project": {
+                    "id": project["id"],
+                    "name": project["name"],
+                    "monogram": project["monogram"],
+                    "color": project["color"],
+                    "capabilities": project["capabilities"],
+                },
+                "configured": snap is not None,
+                "snapshot": snap,
+            })
+            return
+        if path == "/api/attention":
+            self._json(attention_api())
+            return
+        if path == "/api/agents":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            if project_id and get_project(registry, project_id) is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            self._json(agents_api(project_id, registry))
+            return
+        if path.startswith("/api/session"):
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else None)
+            if not state_dir or not (project.get("capabilities") or {}).get("automation"):
+                self._json({"ok": False, "error": "projeto sem sessão configurada"})
+                return
+            self._json(session_messages(
+                (query.get("mission") or [""])[0], state_dir=state_dir))
+            return
+        if path.startswith("/api/result"):
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else None)
+            if not state_dir or not (project.get("capabilities") or {}).get("automation"):
+                self._json({"ok": False, "error": "projeto sem resultados configurados"})
+                return
+            self._json(result_content(
+                (query.get("file") or [""])[0], state_dir=state_dir))
+            return
+        if path == "/api/snapshot":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            snap = _project_snapshot(project)
+            if snap is None:
+                self._json({"ok": False, "error": "projeto sem automação configurada"})
+                return
+            self._json(snap)
+            return
+        if path in ("/", "/index.html"):
+            registry = safe_load_projects()
+            overview = collect_overview(registry)
+            page = _render_overview_page(registry, overview)
+            self._write(page.encode(), "text/html; charset=utf-8")
+            return
+        if path in ("/projetos", "/projetos/"):
+            registry = safe_load_projects()
+            overview = collect_overview(registry)
+            page = _render_projects_page(registry, overview)
+            self._write(page.encode(), "text/html; charset=utf-8")
+            return
+        if path.startswith("/projetos/"):
+            project_id = urllib.parse.unquote(path[len("/projetos/"):].strip("/"))
+            registry = safe_load_projects()
+            project = get_project(registry, project_id)
+            if project is None:
+                self._html_error("Projeto não encontrado.", 404)
+                return
+            overview = collect_overview(registry)
+            entry = next((e for e in overview["entries"]
+                          if e["project"]["id"] == project["id"]), None)
+            snap = entry["snapshot"] if entry else None
+            summary = entry["summary"] if entry else None
+            page = _render_project_page(registry, project, snap, summary)
+            self._write(page.encode(), "text/html; charset=utf-8")
+            return
+        if path == "/agentes":
+            registry = safe_load_projects()
+            overview = collect_overview(registry)
+            page = _render_agents_page(registry, overview)
+            self._write(page.encode(), "text/html; charset=utf-8")
+            return
+        if path == "/atencao":
+            registry = safe_load_projects()
+            overview = collect_overview(registry)
+            page = _render_attention_page(registry, overview)
+            self._write(page.encode(), "text/html; charset=utf-8")
+            return
+        if path == "/historico":
+            registry = safe_load_projects()
+            overview = collect_overview(registry)
+            page = _render_history_page(registry, overview)
+            self._write(page.encode(), "text/html; charset=utf-8")
+            return
+        self._html_error("Página não encontrada.", 404)
 
     def log_message(self, *args):  # silêncio: sem log de acesso
         pass

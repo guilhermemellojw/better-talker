@@ -573,7 +573,7 @@ def publish_from_proposals(*, state_path: str,
                 if not (declared & set(staged + other)) and \
                         head == existing.get("head_sha"):
                     continue
-        results.append(publish(
+        record = publish(
             state_path=state_path, worktree=worktree,
             item_id=proposal["item_id"],
             title=proposal.get("title")
@@ -586,7 +586,19 @@ def publish_from_proposals(*, state_path: str,
             config_file=config_file, token_file=token_file,
             git=git_factory(worktree) if git_factory else None,
             github=github,
-            source_mission_id=proposal.get("source_mission_id")))
+            source_mission_id=proposal.get("source_mission_id"))
+        if record.get("action") == "published" and proposal.get("cycle_id"):
+            try:
+                import coord_seat_worktrees as seat_worktrees
+                seat_worktrees.release_cycle_seat(
+                    state_path, proposal.get("cycle_id"))
+            except Exception as exc:
+                print(json.dumps({
+                    "mode": "pr_publisher", "lease_release_error":
+                    f"{type(exc).__name__}: {exc}",
+                    "cycle_id": proposal.get("cycle_id")},
+                    ensure_ascii=False), flush=True)
+        results.append(record)
         processed.add(branch)
         state = load_pr_state(state_path)
     return results

@@ -132,12 +132,32 @@ class CoordinatorTest(unittest.TestCase):
 
     # --- receita ---
 
-    def test_first_mission_is_diagnosis_read_only(self):
+    def test_new_cycle_increments_cycle_suffix(self):
+        self.record("MISS-BL098-DIAGNOSTICO-001", stage="diagnostico")
+        proposal = self.propose()
+        self.assertEqual(proposal["action"], "propose")
+        self.assertEqual(proposal["cycle_id"], "BL-098-ciclo-2")
+
+    def test_first_mission_is_diagnosis_compile_without_edit(self):
         proposal = self.propose()
         self.assertEqual(proposal["action"], "propose")
         self.assertEqual(proposal["stage"], "diagnostico")
         mission = proposal["mission"]
-        self.assertEqual(mission["permission_profile"], "read_only")
+        # diagnóstico pode compilar (bash/shell gradlew), mas não editar
+        self.assertEqual(mission["permission_profile"], "declared")
+        writes = [rule for rule in (mission.get("permissions") or [])
+                  if rule.get("effect") == "allow"
+                  and rule.get("action") in ("edit", "write")]
+        self.assertEqual(writes, [])
+        build_rules = [
+            rule for rule in (mission.get("permissions") or [])
+            if rule.get("action") in ("bash", "shell")]
+        self.assertEqual(len(build_rules), 2)
+        for rule in build_rules:
+            resource = str(rule.get("resource"))
+            self.assertIn("coord_build_gate.py", resource)
+            self.assertIn(mission["worktree"], resource)
+            self.assertNotIn("*", resource)
         self.assertEqual(mission["paths"], ["src/Leitura.kt"])
         self.assertFalse(proposal["enqueued"])
         self.assertEqual(os.listdir(self.queue), [])

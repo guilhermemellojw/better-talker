@@ -424,7 +424,9 @@ class LimitSwapTest(DispatcherTest):
         second = self.dispatch(FakeClient())
         self.assertNotEqual(first["model"]["ref"], second["model"]["ref"])
 
-    def test_evaluation_failures_escalate_to_paid(self):
+    def test_evaluation_failures_do_not_escalate_to_paid(self):
+        # 30/12/2026: avaliação histórica não escala mais direto ao pago;
+        # o pool gratuito disponível continua sendo preferido.
         state = {"missions": {}, "model_limits": {}, "evaluations": [
             {"mission_id": f"MISS-ANTIGA-{i}", "task_type": "docs",
              "cost_category": "free", "outcome": "failure",
@@ -434,10 +436,8 @@ class LimitSwapTest(DispatcherTest):
         self.enqueue()
         result = disp.dry_run(FakeClient(), queue_dir=self.queue,
                               state_path=self.state, sleep=lambda s: None)
-        self.assertEqual(result["model"]["selection"],
-                         "paid_included:avaliacao")
-        self.assertIn("MISS-ANTIGA-1",
-                      result["model"]["paid_justification"])
+        self.assertEqual(result["model"]["selection"], "pool_free_first")
+        self.assertEqual(result["model"]["cost_category"], "free")
 
     def test_evaluation_escalation_with_zero_paid_cap_uses_free_pool(self):
         # Campo 29/12/2026 (BL-093): teto pago zero + falhas históricas
@@ -827,6 +827,83 @@ class FieldFailureTest(DispatcherTest):
             disp.dispatch_next(
                 FakeClient(), queue_dir=self.queue,
                 state_path=self.state, timeout_seconds=0)
+
+
+class DiscardMissionTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.state = os.path.join(self.tmp.name, "state.json")
+
+    def write(self, missions):
+        state = {"missions": missions, "evaluations": [
+            {"mission_id": "M-LIM", "attempt": 2, "outcome": "failure",
+             "tokens": {"input": 1}, "cost": 0}
+        ], "model_limits": {}}
+        disp._write_state(self.state, state)
+
+    def test_discard_limited_and_blocked_with_audit(self):
+        self.write({
+            "M-LIM": {"mission_id": "M-LIM", "agent": "B",
+                      "state": "MODEL_LIMITED", "attempt": 2,
+                      "block_reason": "limite"},
+            "M-BLOCK": {"mission_id": "M-BLOCK", "agent": "A",
+                        "state": "BLOCKED_LIMIT", "attempt": 1},
+            "M-RUN": {"mission_id": "M-RUN", "agent": "A",
+                      "state": "RUNNING", "attempt": 1},
+            "M-UNK": {"mission_id": "M-UNK", "agent": "B",
+                      "state": "UNKNOWN", "attempt": 1},
+        })
+        result = disp.discard_mission(
+            state_path=self.state, mission_id="M-LIM",
+            reason="não interessa mais")
+        self.assertEqual(result["state"], "DISCARDED")
+        self.assertEqual(result["previous_state"], "MODEL_LIMITED")
+        self.assertEqual(result["posts"], 0)
+        state = disp.load_state(self.state)
+        record = state["missions"]["M-LIM"]
+        self.assertEqual(record["state"], "DISCARDED")
+        self.assertEqual(record["closure"]["action"], "discard")
+        self.assertIn("não interessa mais", record["block_reason"])
+        self.assertEqual(len(state["evaluations"]), 1)
+        self.assertEqual(state["evaluations"][0]["discard_reason"],
+                         "não interessa mais")
+        self.assertEqual(state["evaluations"][0]["discarded_from_state"],
+                         "MODEL_LIMITED")
+        # descarte de BLOCKED_LIMIT também impede redespacho
+        ok = disp.discard_mission(
+            state_path=self.state, mission_id="M-BLOCK")
+        self.assertTrue(ok["state"] == "DISCARDED")
+        self.assertIn("descartada", disp.load_state(
+            self.state)["missions"]["M-BLOCK"]["block_reason"])
+        # já descartada, ativa ou ambígua não podem ser descartadas
+        with self.assertRaises(disp.DispatchError):
+            disp.discard_mission(state_path=self.state, mission_id="M-LIM")
+        with self.assertRaises(disp.DispatchError):
+            disp.discard_mission(state_path=self.state, mission_id="M-RUN")
+        with self.assertRaises(disp.DispatchError):
+            disp.discard_mission(state_path=self.state, mission_id="M-UNK")
+        with self.assertRaises(disp.DispatchError):
+            disp.discard_mission(state_path=self.state, mission_id="NAO")
+        # CLI sem endpoint/rede
+        import contextlib, io
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = disp.main(["--state", self.state,
+                              "--discard-mission", "M-BLOCK",
+                              "--discard-reason", "teste"])
+        self.assertEqual(code, 2)  # já descartada acima
+        self.assertIn("blocked", out.getvalue())
+        # limpa estado e testa CLI de sucesso sem endpoint
+        self.write({"M-LIM": {"mission_id": "M-LIM", "agent": "B",
+                              "state": "MODEL_LIMITED", "attempt": 1}})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = disp.main(["--state", self.state,
+                              "--discard-mission", "M-LIM",
+                              "--discard-reason", "cli"])
+        self.assertEqual(code, 0)
+        self.assertIn('"DISCARDED"', out.getvalue())
 
 
 if __name__ == "__main__":

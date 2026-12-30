@@ -75,6 +75,8 @@ de sessão travada/vazia.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -571,19 +573,8 @@ def select_model(mission: dict[str, Any], catalog: Any,
             "aguardar cooldown ou registrar model_ref")
 
     if wanted is None:
-        failures = [] if ignore_evaluation else _evaluation_failures(
-            state, mission["task_type"])
-        # Com teto pago zero, a escalação por avaliação não pode pausar
-        # trabalho que o pool gratuito ainda faz: teto zero significa
-        # "só gratuito", não "para tudo" (campo 29/12/2026, BL-093).
-        if allow_paid and len(failures) >= EVALUATION_FAILURE_THRESHOLD:
-            cited = ", ".join(
-                f"{e['mission_id']} ({e.get('model_ref')}, "
-                f"{e.get('outcome')})" for e in failures)
-            return paid_fallback(
-                "avaliacao",
-                f"avaliação integrada: {len(failures)} falhas do "
-                f"gratuito em '{mission['task_type']}': {cited}")
+        # 30/12/2026: falhas históricas do gratuito não escalam mais
+        # direto ao pago; o pool gratuito disponível continua preferido.
         if not available:
             return paid_fallback(
                 "pool_esgotado",
@@ -678,7 +669,7 @@ def load_state(state_path: str) -> dict[str, Any]:
     return state
 
 
-def _write_state(state_path: str, state: dict[str, Any]) -> None:
+def _write_state_raw(state_path: str, state: dict[str, Any]) -> None:
     directory = os.path.dirname(os.path.abspath(state_path))
     os.makedirs(directory, mode=0o700, exist_ok=True)
     tmp = state_path + ".tmp"
@@ -689,6 +680,51 @@ def _write_state(state_path: str, state: dict[str, Any]) -> None:
         handle.flush()
         os.fsync(handle.fileno())
     os.replace(tmp, state_path)
+
+
+@contextlib.contextmanager
+def _state_lock(state_path: str):
+    directory = os.path.dirname(os.path.abspath(state_path))
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    lock_path = state_path + ".lock"
+    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def _write_state(state_path: str, state: dict[str, Any]) -> None:
+    with _state_lock(state_path):
+        _write_state_raw(state_path, state)
+
+
+def _save_dispatch_state(state_path: str, state: dict[str, Any],
+                         mission_id: str) -> None:
+    """Grava apenas o que este despacho mudou, mesclando com o estado
+    atual sob lock de arquivo (pool de assentos concorrente)."""
+    with _state_lock(state_path):
+        fresh = load_state(state_path)
+        record = state.get("missions", {}).get(mission_id)
+        if record is not None:
+            fresh["missions"][mission_id] = record
+        keys = {(e.get("mission_id"), e.get("attempt", 1))
+                for e in fresh.get("evaluations", [])}
+        for evaluation in state.get("evaluations", []):
+            key = (evaluation.get("mission_id"),
+                   evaluation.get("attempt", 1))
+            if key not in keys:
+                fresh["evaluations"].append(evaluation)
+                keys.add(key)
+        for ref, info in (state.get("model_limits") or {}).items():
+            current = fresh["model_limits"].get(ref)
+            if current is None or \
+                    str((info or {}).get("cooldown_until") or "") >= \
+                    str((current or {}).get("cooldown_until") or ""):
+                fresh["model_limits"][ref] = info
+        _write_state_raw(state_path, fresh)
 
 
 def results_dir_for_state(state_path: str,
@@ -1135,6 +1171,19 @@ def prompt_request_id(mission_id: str, attempt: int = 1) -> str:
 
 # ------------------------------------------------------------ despacho
 
+def eligible_missions(queue: list[dict[str, Any]],
+                      state: dict[str, Any]) -> list[dict[str, Any]]:
+    """Missões pendentes validadas, na ordem da fila (sem despachar)."""
+    result = []
+    for raw in queue:
+        mission = validate_mission(raw)
+        existing = state["missions"].get(mission["mission_id"])
+        if existing is not None and existing.get("state") != "BLOCKED_LIMIT":
+            continue
+        result.append(mission)
+    return result
+
+
 def _pick_mission(queue: list[dict[str, Any]], state: dict[str, Any],
                   mission_id: Optional[str]) -> dict[str, Any]:
     if not queue:
@@ -1161,14 +1210,108 @@ def _pick_mission(queue: list[dict[str, Any]], state: dict[str, Any],
     return validated[0]
 
 
-def _check_wip(state: dict[str, Any], role: str) -> None:
-    for record in state["missions"].values():
-        if record.get("agent") == role and \
-                record.get("state") in ACTIVE_STATES:
-            raise DispatchError(
-                f"WIP 1: agente {role} já tem missão "
-                f"{record['mission_id']} em {record['state']}; "
-                "nada enviado")
+def seat_key_for_worktree(worktree: Any) -> Optional[str]:
+    try:
+        base = os.path.basename(os.path.abspath(str(worktree or "")))
+    except Exception:
+        return None
+    return base if re.fullmatch(r"worker-\d+", base) else None
+
+
+def mission_is_writer(mission: dict[str, Any]) -> bool:
+    """Missão pode escrever? read_only nunca; declared só com edit/write."""
+    if mission.get("permission_profile", "read_only") == "read_only":
+        return False
+    for rule in mission.get("permissions") or []:
+        if isinstance(rule, dict) and rule.get("effect") == "allow" and \
+                rule.get("action") in ("edit", "write"):
+            return True
+    return False
+
+
+def _norm_rel_path(path: Any) -> str:
+    text = str(path or "").strip().replace("\\", "/")
+    while text.startswith("./"):
+        text = text[2:]
+    return text.strip("/")
+
+
+def paths_overlap(left: Sequence[str], right: Sequence[str]) -> bool:
+    for a in left or []:
+        na = _norm_rel_path(a)
+        if not na:
+            continue
+        for b in right or []:
+            nb = _norm_rel_path(b)
+            if not nb:
+                continue
+            if na == nb or na.startswith(nb + "/") or \
+                    nb.startswith(na + "/"):
+                return True
+    return False
+
+
+def wip_conflict(state: dict[str, Any], mission: dict[str, Any],
+                 extra_active: Sequence[dict[str, Any]] = ()) -> Optional[str]:
+    active = [r for r in state.get("missions", {}).values()
+              if r.get("state") in ACTIVE_STATES]
+    active.extend(extra_active)
+    seat = seat_key_for_worktree(mission.get("worktree"))
+    if seat:
+        for record in active:
+            if record.get("mission_id") == mission.get("mission_id"):
+                continue
+            if seat_key_for_worktree(record.get("worktree")) == seat:
+                return (f"WIP 1: assento {seat} já tem missão "
+                        f"{record.get('mission_id')} em "
+                        f"{record.get('state')}; nada enviado")
+        return None
+    role = mission.get("agent")
+    for record in active:
+        if record.get("mission_id") == mission.get("mission_id"):
+            continue
+        if record.get("agent") == role:
+            return (f"WIP 1: agente {role} já tem missão "
+                    f"{record.get('mission_id')} em "
+                    f"{record.get('state')}; nada enviado")
+    return None
+
+
+def path_lock_conflict(state: dict[str, Any], mission: dict[str, Any],
+                       extra_active: Sequence[dict[str, Any]] = ()) -> Optional[str]:
+    paths = list(mission.get("paths") or [])
+    if not paths:
+        return None
+    active = [r for r in state.get("missions", {}).values()
+              if r.get("state") in ACTIVE_STATES]
+    active.extend(extra_active)
+    writer = mission_is_writer(mission)
+    for record in active:
+        if record.get("mission_id") == mission.get("mission_id"):
+            continue
+        rpaths = list(record.get("paths") or [])
+        if not rpaths or not paths_overlap(paths, rpaths):
+            continue
+        if writer or mission_is_writer(record):
+            common = [p for p in paths
+                      if paths_overlap([p], rpaths)]
+            return (f"trava por paths: {common} conflita com missão "
+                    f"{record.get('mission_id')} em "
+                    f"{record.get('state')}; aguardando sem consumir "
+                    "tentativa")
+    return None
+
+
+def _check_wip(state: dict[str, Any], mission: dict[str, Any]) -> None:
+    reason = wip_conflict(state, mission)
+    if reason:
+        raise DispatchError(reason)
+
+
+def _check_path_lock(state: dict[str, Any], mission: dict[str, Any]) -> None:
+    reason = path_lock_conflict(state, mission)
+    if reason:
+        raise DispatchError(reason)
 
 
 def _prepare(client: Any, *, queue_dir: str, state_path: str,
@@ -1176,7 +1319,8 @@ def _prepare(client: Any, *, queue_dir: str, state_path: str,
              sleep: Callable[[float], None] = time.sleep,
              catalog_retries: int = 2,
              catalog_retry_seconds: float = 2.0,
-             allow_paid: bool = True) -> dict[str, Any]:
+             allow_paid: bool = True,
+             claim: bool = False) -> dict[str, Any]:
     """Caminho único de seleção do dry-run e do despacho.
 
     Evidência de 26/12/2026: logo após restart da instância, o dry-run
@@ -1186,7 +1330,8 @@ def _prepare(client: Any, *, queue_dir: str, state_path: str,
     """
     state = load_state(state_path)
     mission = _pick_mission(load_queue(queue_dir), state, mission_id)
-    _check_wip(state, mission["agent"])
+    _check_wip(state, mission)
+    _check_path_lock(state, mission)
     info = _get(client, pilot.INFO_PATH)
     catalog = _get(client, "/api/model")
     reads = 1
@@ -1195,7 +1340,45 @@ def _prepare(client: Any, *, queue_dir: str, state_path: str,
         sleep(catalog_retry_seconds)
         catalog = _get(client, "/api/model")
         reads += 1
-    model = select_model(mission, catalog, state, allow_paid=allow_paid)
+    if not claim:
+        model = select_model(mission, catalog, state, allow_paid=allow_paid)
+        return {"state": state, "mission": mission, "info": info,
+                "catalog": catalog, "catalog_reads": reads, "model": model}
+    # Claim atômico sob lock: revalida fila, WIP e trava por paths com
+    # o estado mais novo antes de qualquer POST; outro processo que
+    # tente a mesma missão/assento/path vê o claim DISPATCHING.
+    with _state_lock(state_path):
+        fresh = load_state(state_path)
+        existing = fresh["missions"].get(mission["mission_id"])
+        if existing is not None and \
+                existing.get("state") != "BLOCKED_LIMIT":
+            raise DispatchError(
+                f"missão {mission['mission_id']!r} já foi reivindicada/"
+                f"registrada em {existing.get('state')}; nada enviado")
+        conflict = (wip_conflict(fresh, mission) or
+                    path_lock_conflict(fresh, mission))
+        if conflict:
+            raise DispatchError(conflict)
+        model = select_model(mission, catalog, fresh,
+                             allow_paid=allow_paid)
+        claim_record = dict(existing) if isinstance(existing, dict) else {}
+        claim_record.update({
+            "mission_id": mission["mission_id"],
+            "agent": mission["agent"],
+            "worktree": mission["worktree"],
+            "paths": mission.get("paths"),
+            "permission_profile": mission.get("permission_profile"),
+            "permissions": mission.get("permissions"),
+            "task_type": mission.get("task_type"),
+            "state": "DISPATCHING",
+            "claim": True,
+            "claim_previous_state": (existing or {}).get("state"),
+            "attempt": int((existing or {}).get("attempt", 0)),
+            "dispatched_at": (existing or {}).get("dispatched_at") or _now(),
+        })
+        fresh["missions"][mission["mission_id"]] = claim_record
+        _write_state_raw(state_path, fresh)
+        state = fresh
     return {"state": state, "mission": mission, "info": info,
             "catalog": catalog, "catalog_reads": reads, "model": model}
 
@@ -1208,7 +1391,7 @@ def dry_run(client: Any, *, queue_dir: str, state_path: str,
     """Somente leitura: valida fila, WIP e modelo; nenhum POST."""
     prepared = _prepare(client, queue_dir=queue_dir,
                         state_path=state_path, mission_id=mission_id,
-                        sleep=sleep, allow_paid=allow_paid)
+                        sleep=sleep, allow_paid=allow_paid, claim=False)
     mission = prepared["mission"]
     return {"mode": "dry_run", "read_only": True, "posts": 0,
             "endpoint": pilot.client_endpoint(client),
@@ -1239,6 +1422,9 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                             prepared["info"])
     model = model_override or prepared["model"]
     previous = state["missions"].get(mission["mission_id"]) or {}
+    if previous.get("claim") and int(previous.get("attempt", 0)) == 0 \
+            and not previous.get("previous_attempts"):
+        previous = {}
     attempt = int(previous.get("attempt", 0)) + 1
     with open(os.path.join(mission["worktree"], KERNEL_REL),
               encoding="utf-8") as handle:
@@ -1267,16 +1453,18 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         "resumed_from_checkpoint": bool(continuation_checkpoint),
         "worktree_status_before": _worktree_status(mission["worktree"]),
         "previous_attempts": previous.get("previous_attempts", []) + (
-            [{k: previous.get(k) for k in (
-                "attempt", "state", "block_reason", "session_id",
-                "dispatched_at")}
+            [{k: (previous.get("claim_previous_state")
+                  if k == "state" and previous.get("claim")
+                  else previous.get(k))
+              for k in ("attempt", "state", "block_reason", "session_id",
+                        "dispatched_at")}
              | {"model_ref": (previous.get("model") or {}).get("ref")}]
             if previous else []),
         "catalog_reads": prepared["catalog_reads"],
         "dispatched_at": _now(),
     }
     state["missions"][mission["mission_id"]] = record
-    _write_state(state_path, state)
+    _save_dispatch_state(state_path, state, mission["mission_id"])
 
     def block(reason: str, outcome: str = "blocked",
               evidence: Optional[dict] = None,
@@ -1286,7 +1474,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         record["block_reason"] = reason
         _record_evaluation(state, record, outcome=outcome,
                            evidence=evidence, reason=reason)
-        _write_state(state_path, state)
+        _save_dispatch_state(state_path, state, mission["mission_id"])
         return DispatchError(reason)
 
     def block_limit(evidence_text: str, *, phase: str,
@@ -1314,7 +1502,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         "permissions": policy,
     }
     record["state"] = "DISPATCHING"
-    _write_state(state_path, state)
+    _save_dispatch_state(state_path, state, mission["mission_id"])
     try:
         status, response = client.request("POST", "/api/session", payload)
     except Exception as exc:
@@ -1335,11 +1523,11 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
                     "UNKNOWN, não repetir", outcome="unknown")
     record["session_id"] = session_id
     record["state"] = "RUNNING"
-    _write_state(state_path, state)
+    _save_dispatch_state(state_path, state, mission["mission_id"])
 
     evidence = _session_evidence(client, session_id)
     record["evidence_after_create"] = evidence
-    _write_state(state_path, state)
+    _save_dispatch_state(state_path, state, mission["mission_id"])
     if evidence["model_observed"] != model["ref"] or \
             evidence["agent_id"] != AGENT_ID or \
             evidence["location"] != mission["worktree"]:
@@ -1355,7 +1543,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             "metadata": {"mission_id": mission["mission_id"],
                          "agent": mission["agent"]}}
     record["prompt_request_id"] = request_id
-    _write_state(state_path, state)
+    _save_dispatch_state(state_path, state, mission["mission_id"])
     try:
         status, response = client.request(
             "POST", f"/api/session/{session_id}/prompt", body)
@@ -1435,7 +1623,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         record["interrupted_by_operator"] = True
         _record_evaluation(state, record, outcome="unknown",
                            evidence=evidence, reason=reason)
-        _write_state(state_path, state)
+        _save_dispatch_state(state_path, state, mission["mission_id"])
         raise DispatchError(reason) from None
     if interruption_kind == "empty_response":
         final = last_evidence  # reler não faz tokens aparecerem
@@ -1548,7 +1736,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             "se confirmado")
         _record_evaluation(state, record, outcome="unknown",
                            evidence=final, reason=record["block_reason"])
-    _write_state(state_path, state)
+    _save_dispatch_state(state_path, state, mission["mission_id"])
     return {"mode": "dispatch", "state": record["state"],
             "mission_id": mission["mission_id"], "agent": mission["agent"],
             "model": model, "session_id": session_id,
@@ -1595,7 +1783,7 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             f"{max_attempts}")
     prepared = _prepare(client, queue_dir=queue_dir,
                         state_path=state_path, mission_id=mission_id,
-                        sleep=sleep, allow_paid=allow_paid)
+                        sleep=sleep, allow_paid=allow_paid, claim=True)
     state, mission = prepared["state"], prepared["mission"]
     model = prepared["model"]
     checkpoint = None
@@ -1621,7 +1809,7 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
                 f"interrupção durante a execução; pausado com checkpoint "
                 f"preservado para decisão do mantenedor "
                 f"(último modelo {model['ref']})")
-            _write_state(state_path, state)
+            _save_dispatch_state(state_path, state, mission["mission_id"])
             outcome["block_reason"] = record["block_reason"]
             outcome["attempts_used"] = attempt_index
             outcome["paused"] = True
@@ -1635,7 +1823,7 @@ def dispatch_next(client: Any, *, queue_dir: str, state_path: str,
             record["block_reason"] = (
                 f"retomada pausada sem enviar: {exc}; checkpoint "
                 "preservado para decisão do mantenedor")
-            _write_state(state_path, state)
+            _save_dispatch_state(state_path, state, mission["mission_id"])
             outcome["block_reason"] = record["block_reason"]
             outcome["attempts_used"] = attempt_index
             outcome["paused"] = True
@@ -1685,6 +1873,55 @@ def status(client: Any, *, state_path: str,
 
 CLOSABLE_STATES = {"UNKNOWN", "RESULT_NOT_OBSERVED", "RUNNING",
                    "DISPATCHING"}
+
+
+DISCARDABLE_STATES = {"MODEL_LIMITED", "BLOCKED_LIMIT", "BLOCKED", "FAILED"}
+
+
+def discard_mission(*, state_path: str, mission_id: str,
+                    reason: Optional[str] = None) -> dict[str, Any]:
+    """Descarta uma missão sem reexecutá-la (decisão do mantenedor)."""
+    state = load_state(state_path)
+    record = state["missions"].get(mission_id)
+    if record is None:
+        raise DispatchError(f"missão {mission_id!r} sem registro no estado")
+    previous_state = record.get("state")
+    if previous_state not in DISCARDABLE_STATES:
+        raise DispatchError(
+            f"missão {mission_id!r} está em {previous_state}; descarte "
+            "só é permitido em MODEL_LIMITED/BLOCKED_LIMIT/BLOCKED/FAILED "
+            "(UNKNOWN/RUNNING exigem reconciliação e --close-unknown)")
+    closure = {
+        "action": "discard",
+        "discarded_at": _now(),
+        "previous_state": previous_state,
+        "reason": reason or "descartada pelo mantenedor no painel",
+        "posts": 0,
+    }
+    record["closure"] = closure
+    record["state"] = "DISCARDED"
+    record["discarded_at"] = closure["discarded_at"]
+    record["block_reason"] = (
+        f"descartada pelo mantenedor de {previous_state}: "
+        f"{closure['reason']}; sem reenvio")
+    for evaluation in state.get("evaluations", []):
+        if evaluation.get("mission_id") == mission_id and \
+                evaluation.get("attempt", 1) == record.get("attempt", 1):
+            evaluation["discarded_at"] = closure["discarded_at"]
+            evaluation["discard_reason"] = closure["reason"]
+            evaluation["discarded_from_state"] = previous_state
+    _write_state(state_path, state)
+    cycle_id = (record.get("coordinator") or {}).get("cycle_id")
+    if cycle_id:
+        try:
+            import coord_seat_worktrees as _seats
+            _seats.release_cycle_seat(state_path, cycle_id)
+        except Exception:
+            pass
+    return {"mode": "discard_mission", "mission_id": mission_id,
+            "agent": record.get("agent"),
+            "previous_state": previous_state, "state": "DISCARDED",
+            "closure": closure, "posts": 0, "state_path": state_path}
 
 
 def close_unknown(client: Any, *, state_path: str, mission_id: str,
@@ -1751,6 +1988,13 @@ def close_unknown(client: Any, *, state_path: str, mission_id: str,
             if result is not None:
                 evaluation["outcome"] = "success"
     _write_state(state_path, state)
+    cycle_id = (record.get("coordinator") or {}).get("cycle_id")
+    if cycle_id:
+        try:
+            import coord_seat_worktrees as _seats
+            _seats.release_cycle_seat(state_path, cycle_id)
+        except Exception:
+            pass
     return {"mode": "close_unknown", "read_only_reconciliation": True,
             "posts": 0, "mission_id": mission_id,
             "agent": record.get("agent"),
@@ -1810,6 +2054,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--close-reason",
                         help="motivo registrado no encerramento "
                              "(--close-unknown)")
+    parser.add_argument("--discard-mission", metavar="MISSION_ID",
+                        help="descarta missão MODEL_LIMITED/BLOCKED/FAILED "
+                             "sem reexecutar (sem rede)")
+    parser.add_argument("--discard-reason",
+                        help="motivo registrado no descarte "
+                             "(--discard-mission)")
     parser.add_argument("--timeout-seconds", type=float,
                         default=DEFAULT_TIMEOUT_SECONDS,
                         help="timeout de polling por tentativa; ao "
@@ -1832,6 +2082,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             result = export_results(args.state, args.results_dir)
         elif args.list:
             result = list_queue(args.queue_dir, args.state)
+        elif args.discard_mission:
+            result = discard_mission(
+                state_path=args.state, mission_id=args.discard_mission,
+                reason=args.discard_reason)
         else:
             if not args.endpoint:
                 raise DispatchError("--endpoint obrigatório fora de --list")
