@@ -181,6 +181,29 @@ class WorkerPoolTest(unittest.TestCase):
         self.assertTrue(disp.mission_is_writer(writer))
         self.assertIsNotNone(disp.path_lock_conflict(state, writer))
 
+    def test_pool_ignores_legacy_queue_missions_in_main_repo(self):
+        legacy = self.root / "legacy-wt"
+        (legacy / "docs" / "operations").mkdir(parents=True)
+        (legacy / disp.KERNEL_REL).write_text("# Kernel\n", encoding="utf-8")
+        self.enqueue("000.json", "MISS-LEGACY",
+                     worktree=str(legacy), paths=["src/A.kt"], agent="A")
+        self.enqueue("001.json", "MISS-POOL-OK",
+                     worktree=self.worktrees["worker-1"],
+                     paths=["src/B.kt"], agent="B")
+        clients = []
+        def factory(endpoint, password):
+            client = FakeClient()
+            client.endpoint = endpoint
+            clients.append(client)
+            return client
+        code, logs = self.run_pool(max_cycles=1, factory=factory)
+        self.assertEqual(code, 0)
+        state = disp.load_state(self.state)
+        self.assertIn("MISS-POOL-OK", state["missions"])
+        self.assertNotIn("MISS-LEGACY", state["missions"])
+        self.assertEqual(len(clients), 1)
+        self.assertEqual(clients[0].location, self.worktrees["worker-1"])
+
     def test_two_independent_cycles_run_concurrently_and_merge_state(self):
         self.enqueue("001.json", "MISS-POOL-1",
                      worktree=self.worktrees["worker-1"],

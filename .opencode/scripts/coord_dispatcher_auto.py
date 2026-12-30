@@ -47,9 +47,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
+from pathlib import Path
 from datetime import date, datetime
 from typing import Any, Callable, Optional, Sequence
 
@@ -338,6 +340,29 @@ def _decision_key(record: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def pool_eligible_missions(queue_dir: str, state: dict[str, Any],
+                            state_path: str) -> list[dict[str, Any]]:
+    """Com pool de assentos, só despacha missões em worktrees worker-N.
+
+    A fila histórica (worktree no repo principal ou em produto-*) fica
+    preservada, mas nunca é despachada pelo pool: AUTO-11 exige que
+    cada missão rode na worktree de um assento.
+    """
+    import coord_seat_worktrees as seat_worktrees
+    root = seat_worktrees.worktree_root(state_path).resolve()
+    selected = []
+    for mission in disp.eligible_missions(disp.load_queue(queue_dir), state):
+        try:
+            worktree = Path(str(mission.get("worktree") or "")).resolve()
+        except Exception:
+            continue
+        if worktree.parent != root or not re.fullmatch(
+                r"worker-\d+", worktree.name):
+            continue
+        selected.append(mission)
+    return selected
+
+
 def _run_pool(*, workers: int, interval_seconds: float,
               max_cycles: Optional[int],
               sleep: Callable[[float], None],
@@ -394,8 +419,8 @@ def _run_pool(*, workers: int, interval_seconds: float,
                 pass
             try:
                 state = disp.load_state(state_path)
-                pending = disp.eligible_missions(
-                    disp.load_queue(queue_dir), state)
+                pending = pool_eligible_missions(
+                    queue_dir, state, state_path)
             except (disp.DispatchError, OSError, ValueError) as exc:
                 pending = []
                 state = {"missions": {}, "evaluations": [],
