@@ -45,6 +45,8 @@ def cleanup_backlog():
     text = show.stdout
     removed = []
     for title in titles:
+        if title.lower().startswith(("docs", "backlog")):
+            continue
         for item in re.findall(r"\b(BL-\d+)\b", title):
             pattern = re.compile(
                 r"^### " + item + r" — .*?(?=^### |\Z)", re.M | re.S)
