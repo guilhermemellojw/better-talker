@@ -166,7 +166,6 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 |---|---|---|---|---|
 | 1 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
 | 2 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
-| 5 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
 | 7 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | pronto |
 | 8 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
 | 9 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
@@ -181,28 +180,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 ## Itens
 
 
-
-### BL-090 — ProviderSource: seam de testabilidade (PR #90)
-
-- **Tipo/prioridade:** correção (testabilidade) · P1
-- **Valor:** seam mínima de injeção (44 call sites, fake só em teste,
-  nenhum fake na distribuição); pré-requisito limpo para testes
-  instrumentados sem tocar em TRUST. Destrava BL-091 se ele for
-  recriado menor.
-- **Risco:** médio — intersecta `GlobalAssistantViewModel.kt`
-  (alterado pelo #136) e `CopilotViewModel.kt`; equivalência com
-  `ProviderFactory` precisa ser reconferida no HEAD atual. Delta:
-  +237/−44, 5 arquivos, base main antiga.
-- **Dependências:** nenhuma.
-- **Paths prováveis:** `data/llm/ProviderSource.kt`,
-  `ui/assistant/GlobalAssistantViewModel.kt`,
-  `ui/copilot/CopilotViewModel.kt`, `ProviderSourceTest`.
-- **Critério de aceite:** comportamento idêntico com provider real;
-  fake impossível em build de distribuição; testes existentes verdes.
-- **Evidência:** diagnóstico de equivalência, revisão independente,
-  CI verde.
-- **Estado/próxima ação:** `pronto` — diagnóstico de equivalência
-  contra a main atual.
 
 ### BL-115 — Feedback do ensaio em blocos acionáveis (PR #115)
 
@@ -474,7 +451,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Valor:** hoje só existem os papéis A e B com WIP 1 por papel e todos
   na mesma árvore de arquivos; na prática, um ciclo por vez. Com pool
   de trabalhadores e worktree isolada por assento, itens independentes
-  (ex.: BL-102, BL-090, BL-109) rodam ao mesmo tempo, cada um no seu
   ciclo, e o repo principal do mantenedor sai do caminho dos agentes.
 - **Risco:** conflito de arquivo entre ciclos, gasto multiplicado sem
   teto global, revisão pelo próprio autor se a regra ficar presa aos
@@ -508,7 +484,6 @@ Guilherme e executado: PRs #91, #112, #113, #116, #119, #73 e #123
 fechados sem perda (branches preservadas); #99 renumerado para D-017
 (DEBUG FIRST) e #111 para D-018 (continuidade mensal), mergeados
 nesta passada, com D-018 reconciliada com D-013/D-014. Testes físicos
-do antigo #91 serão recriados menores sobre o BL-090 quando ele for
 retomado; eficiência do mentor será remedida após o BL-109; P56 fica
 adiada até as fases da visão do aprovador estarem provadas. O
 desligamento do workflow de status (`.github/workflows/roadmap-status.yml`)
