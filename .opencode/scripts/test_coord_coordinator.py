@@ -365,6 +365,50 @@ class CoordinatorTest(unittest.TestCase):
         with self.assertRaises(disp.DispatchError):
             self.propose()
 
+    # --- AUTO-10: política de perguntas ----------------------------------
+
+    def test_question_policy_forbid_removes_allow_and_appends_deny(self):
+        declared = coord._declared_permissions(
+            self.worktree, ["src/Leitura.kt"], question_policy="forbid")
+        self.assertFalse(any(rule["action"] == "question"
+                             and rule["effect"] == "allow"
+                             for rule in declared))
+        self.assertEqual(declared[-1], {
+            "action": "question", "resource": "*", "effect": "deny"})
+        diagnosis = coord._diagnosis_permissions(
+            self.worktree, ["src/Leitura.kt"], question_policy="forbid")
+        self.assertFalse(any(rule["action"] == "question"
+                             and rule["effect"] == "allow"
+                             for rule in diagnosis))
+        self.assertEqual(diagnosis[-1], {
+            "action": "question", "resource": "*", "effect": "deny"})
+        default = coord._declared_permissions(
+            self.worktree, ["src/Leitura.kt"])
+        self.assertTrue(any(rule["action"] == "question"
+                            and rule["effect"] == "allow"
+                            for rule in default))
+
+    def test_build_mission_forbid_question_policy(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        mission = coord.build_mission(
+            item=item, stage="diagnostico", agent="A",
+            worktree=self.worktree, paths=["src/Leitura.kt"],
+            source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+            step=1, state={"missions": {}}, queue_dir=self.queue,
+            question_policy="forbid")
+        self.assertEqual(mission["question_policy"], "forbid")
+        self.assertIn("question_policy=forbid", mission["instructions"])
+        self.assertIn("não use a ferramenta question",
+                      mission["instructions"])
+        permissions = mission["permissions"]
+        self.assertFalse(any(rule["action"] == "question"
+                             and rule["effect"] == "allow"
+                             for rule in permissions))
+        self.assertEqual(permissions[-1], {
+            "action": "question", "resource": "*", "effect": "deny"})
+        validated = disp.validate_mission(mission)
+        self.assertEqual(validated["question_policy"], "forbid")
+
 
 if __name__ == "__main__":
     unittest.main()

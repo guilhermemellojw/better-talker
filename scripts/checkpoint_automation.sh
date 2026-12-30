@@ -18,7 +18,9 @@ tar -czf "$OUT" \
   .opencode/scripts/coord_pr_publisher.py \
   .opencode/scripts/coord_seat_worktrees.py \
   .opencode/scripts/coord_build_gate.py \
+  .opencode/scripts/coord_question_bridge.py \
   .opencode/scripts/test_coord_panel.py \
+  .opencode/scripts/test_coord_question_bridge.py \
   .opencode/scripts/test_coord_dispatcher.py \
   .opencode/scripts/test_coord_dispatcher_auto.py \
   .opencode/scripts/test_coord_coordinator.py \

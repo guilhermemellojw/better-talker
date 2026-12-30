@@ -286,11 +286,15 @@ def _build_permission_rules(worktree: str) -> list[dict[str, str]]:
 
 
 def _declared_permissions(worktree: str,
-                          paths: Sequence[str]) -> list[dict[str, str]]:
+                          paths: Sequence[str],
+                          question_policy: str = "allow"
+                          ) -> list[dict[str, str]]:
     """Escrita só nos paths declarados; deny total primeiro."""
+    forbid_question = question_policy == "forbid"
     policy = [
         {"action": "*", "resource": "*", "effect": "deny"},
-        {"action": "question", "resource": "*", "effect": "allow"},
+        *([] if forbid_question else [
+            {"action": "question", "resource": "*", "effect": "allow"}]),
         *_build_permission_rules(worktree),
     ]
     for path in paths:
@@ -313,15 +317,22 @@ def _declared_permissions(worktree: str,
         {"action": "external_directory", "resource": "*",
          "effect": "deny"},
     ]
+    if forbid_question:
+        policy.append({"action": "question", "resource": "*",
+                       "effect": "deny"})
     return policy
 
 
 def _diagnosis_permissions(worktree: str,
-                           paths: Sequence[str]) -> list[dict[str, str]]:
+                           paths: Sequence[str],
+                           question_policy: str = "allow"
+                           ) -> list[dict[str, str]]:
     """Diagnóstico: leitura + compilação, sem edit/write nos paths."""
+    forbid_question = question_policy == "forbid"
     policy = [
         {"action": "*", "resource": "*", "effect": "deny"},
-        {"action": "question", "resource": "*", "effect": "allow"},
+        *([] if forbid_question else [
+            {"action": "question", "resource": "*", "effect": "allow"}]),
         *_build_permission_rules(worktree),
     ]
     for path in paths:
@@ -344,6 +355,9 @@ def _diagnosis_permissions(worktree: str,
         {"action": "external_directory", "resource": "*",
          "effect": "deny"},
     ]
+    if forbid_question:
+        policy.append({"action": "question", "resource": "*",
+                       "effect": "deny"})
     return policy
 
 
@@ -378,8 +392,13 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                   result_text: Optional[str], cycle_id: str, step: int,
                   state: dict[str, Any],
                   queue_dir: Optional[str],
-                  default_model_ref: Optional[str] = None
+                  default_model_ref: Optional[str] = None,
+                  question_policy: str = "allow"
                   ) -> dict[str, Any]:
+    if question_policy not in ("allow", "forbid"):
+        raise disp.DispatchError(
+            "question_policy deve ser 'allow' ou 'forbid'")
+    forbid_question = question_policy == "forbid"
     mission_id = _mission_id(item["id"], stage, state, queue_dir)
     excerpt = (result_text or "").strip()
     if len(excerpt) > 6000:
@@ -411,7 +430,8 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             "delta mínimo sugerido.")
         scope = f"compilação; diagnóstico do {item['id']}"
         profile = "declared"
-        permissions = _diagnosis_permissions(worktree, paths)
+        permissions = _diagnosis_permissions(
+            worktree, paths, question_policy=question_policy)
     elif stage == "implementacao":
         instructions = common + (
             "Implementação a partir do diagnóstico anterior (abaixo): "
@@ -421,7 +441,8 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             f"Diagnóstico anterior:\n{excerpt}")
         scope = f"escrita somente em {paths_text}; sem commit/PR/merge"
         profile = "declared"
-        permissions = _declared_permissions(worktree, paths)
+        permissions = _declared_permissions(
+            worktree, paths, question_policy=question_policy)
     elif stage == "revisao":
         instructions = common + (
             "Revisão independente (autor diferente do revisor): "
@@ -447,7 +468,13 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             f"outro agente.\n\nRevisão anterior:\n{excerpt}")
         scope = f"escrita somente em {paths_text}; correção agrupada"
         profile = "declared"
-        permissions = _declared_permissions(worktree, paths)
+        permissions = _declared_permissions(
+            worktree, paths, question_policy=question_policy)
+    if forbid_question:
+        instructions += (
+            "\n\nPolítica desta missão: question_policy=forbid — não use "
+            "a ferramenta question nem faça perguntas; decida com o contexto "
+            "e o escopo declarados.")
     if stage == "revisao":
         instructions += (
             f"\n\nAo concluir, a primeira linha da resposta deve "
@@ -472,6 +499,7 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         "instructions": instructions,
         "task_type": f"{stage}-produto",
         "paths": paths,
+        "question_policy": question_policy,
         "permission_profile": profile,
         "authorization_reference":
             f"fase3-{item['id'].lower()}-{stage}",

@@ -228,6 +228,62 @@ def model_catalog(state_dir: Path = STATE_DIR) -> dict:
     return payload
 
 
+_QUESTIONS_CACHE = {}
+QUESTIONS_TTL_SECONDS = 8.0
+
+
+def _load_pending_questions(state_dir: Path) -> list[dict]:
+    try:
+        import coord_question_bridge as bridge
+        return bridge.collect_pending_questions(Path(state_dir))
+    except Exception:
+        return []
+
+
+def pending_questions(state_dir: Path = STATE_DIR) -> list[dict]:
+    """Perguntas pendentes dos agentes (cache curto em segundo plano)."""
+    state_dir = Path(state_dir)
+    key = str(state_dir)
+    value = _bg_cached(
+        _QUESTIONS_CACHE, key, QUESTIONS_TTL_SECONDS,
+        lambda: _load_pending_questions(state_dir))
+    return value if isinstance(value, list) else []
+
+
+def _drop_question_from_cache(state_dir: Path, session_id: str,
+                              form_id: str) -> None:
+    key = str(Path(state_dir))
+    entry = _QUESTIONS_CACHE.get(key)
+    if entry is None:
+        return
+    _ts, value, _refreshing = entry
+    if isinstance(value, list):
+        filtered = [
+            item for item in value
+            if not (isinstance(item, dict)
+                    and item.get("session_id") == session_id
+                    and item.get("form_id") == form_id)]
+        _QUESTIONS_CACHE[key] = (time.time(), filtered, False)
+
+
+def _state_paused(state_dir: Path) -> bool:
+    state_dir = Path(state_dir)
+    return ((state_dir / "PAUSED").exists()
+            or (state_dir / "dispatcher" / "PAUSED").exists())
+
+
+def _audit_append(state_dir: Path, record: dict) -> str | None:
+    try:
+        state_dir = Path(state_dir)
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with (state_dir / "approvals.jsonl").open(
+                "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+        return None
+    except OSError as exc:
+        return str(exc)
+
+
 DEFAULT_GITHUB_REPO = "guilhermemellojw/better-talker"
 _PR_STATE_CACHE = {}
 
@@ -416,6 +472,7 @@ def snapshot(state_dir: Path = STATE_DIR,
         "missions": missions,
         "proposals": proposals,
         "escalations": escalations,
+        "pending_questions": pending_questions(state_dir),
         "open_prs": _open_prs(repo_slug),
         "results": results,
     }
@@ -986,6 +1043,154 @@ def _escalation_block(snap: dict) -> str:
             f'<span class="pill">{count}</span></h3>{body}</div>')
 
 
+def _question_option_pair(raw) -> tuple[str, str]:
+    if isinstance(raw, dict):
+        value = raw.get("value")
+        if value is None:
+            value = raw.get("id")
+        if value is None:
+            value = raw.get("label")
+        label = raw.get("label")
+        if label is None:
+            label = raw.get("text")
+        if label is None:
+            label = value
+        return str(value if value is not None else ""), str(
+            label if label is not None else "")
+    return str(raw), str(raw)
+
+
+def _question_fields_html(fields, prefix: str) -> str:
+    blocks = []
+    for index, field in enumerate(fields or []):
+        if not isinstance(field, dict):
+            continue
+        key = str(field.get("id") or field.get("name") or f"q{index}")
+        kind = str(field.get("type") or "string")
+        if "multi" in kind and "select" in kind:
+            kind = "multiselect"
+        label = str(field.get("label") or field.get("title")
+                    or field.get("question") or key)
+        description = str(field.get("description") or "")
+        safe = "".join(ch if ch.isalnum() or ch in "-_" else "-"
+                       for ch in f"{prefix}-{index}-{key}")
+        options = field.get("options") or []
+        if kind == "multiselect" and options:
+            option_rows = []
+            for opt_index, raw in enumerate(options):
+                value, text = _question_option_pair(raw)
+                option_id = f"{safe}-opt-{opt_index}"
+                option_rows.append(
+                    f'<label class="question-option" for="{_esc(option_id)}">'
+                    f'<input id="{_esc(option_id)}" type="checkbox" '
+                    f'name="{_esc(key)}" value="{_esc(value)}"> '
+                    f'{_esc(text or value)}</label>')
+            control = (
+                f'<fieldset class="question-options">'
+                f'<legend>{_esc(label)}</legend>'
+                f'{"".join(option_rows)}</fieldset>')
+            if field.get("custom"):
+                control += (
+                    f'<input type="text" name="{_esc(key)}__custom" '
+                    f'aria-label="Outra resposta para {_esc(key)}" '
+                    f'placeholder="Outra resposta (opcional)" '
+                    f'autocomplete="off">')
+        elif kind == "multiselect":
+            control = (
+                f'<label for="{_esc(safe)}">{_esc(label)}</label>'
+                f'<input id="{_esc(safe)}" type="text" '
+                f'name="{_esc(key)}" autocomplete="off">')
+        elif kind == "boolean":
+            control = (
+                f'<label for="{_esc(safe)}">{_esc(label)}</label>'
+                f'<select id="{_esc(safe)}" name="{_esc(key)}">'
+                f'<option value="">Selecione…</option>'
+                f'<option value="true">Sim</option>'
+                f'<option value="false">Não</option></select>')
+        elif kind == "number":
+            control = (
+                f'<label for="{_esc(safe)}">{_esc(label)}</label>'
+                f'<input id="{_esc(safe)}" type="number" step="any" '
+                f'name="{_esc(key)}">')
+        else:
+            control = (
+                f'<label for="{_esc(safe)}">{_esc(label)}</label>'
+                f'<input id="{_esc(safe)}" type="text" '
+                f'name="{_esc(key)}" autocomplete="off">')
+        desc_html = (f'<p class="hint">{_esc(description)}</p>'
+                     if description and description != label else "")
+        blocks.append(f'<div class="field question-field">{control}{desc_html}</div>')
+    return "".join(blocks)
+
+
+def _question_card(question: dict, index: int) -> str:
+    mission_id = str(question.get("mission_id") or "")
+    session_id = str(question.get("session_id") or "")
+    form_id = str(question.get("form_id") or "")
+    title = str(question.get("title") or "Pergunta do agente")
+    description = str(question.get("description") or "")
+    fields = question.get("fields") or []
+    age = question.get("age_seconds")
+    meta_bits = []
+    if question.get("agent"):
+        meta_bits.append(f"agente {question['agent']}")
+    if question.get("seat"):
+        meta_bits.append(str(question["seat"]))
+    if age is not None:
+        try:
+            meta_bits.append(_format_duration(float(age)))
+        except Exception:
+            pass
+    meta = " · ".join(meta_bits)
+    safe_prefix = "".join(ch if ch.isalnum() or ch in "-_" else "-"
+                          for ch in f"q{index}-{form_id}")
+    confirm_reply = (f"Enviar resposta para a pergunta {form_id} "
+                     f"da missão {mission_id}?")
+    confirm_interrupt = (
+        f"Interromper a sessão {session_id} e escalar? A missão "
+        f"{mission_id} será encerrada sem reenvio.")
+    desc_html = (f'<p class="meta">{_esc(description)}</p>'
+                 if description else "")
+    meta_html = (f'<span class="meta">{_esc(meta)}</span>'
+                 if meta else "")
+    return (
+        f'<li class="attention-card question-card">'
+        f'<div class="card-top"><span class="mono">{_esc(mission_id)}</span>'
+        f'<span class="badge warn" title="Pergunta do agente">Pergunta</span>'
+        f'{meta_html}</div>'
+        f'<p class="card-title">{_esc(title)}</p>'
+        f'{desc_html}'
+        f'<form method="post" action="/reply-question" '
+        f'data-confirm="{_esc(confirm_reply)}" data-confirm-kind="">'
+        f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+        f'<input type="hidden" name="session_id" value="{_esc(session_id)}">'
+        f'<input type="hidden" name="form_id" value="{_esc(form_id)}">'
+        f'{_question_fields_html(fields, safe_prefix)}'
+        f'<div class="card-actions"><button type="submit" '
+        f'class="btn btn-sm">Responder</button></div></form>'
+        f'<form method="post" action="/interrupt-question" '
+        f'data-confirm="{_esc(confirm_interrupt)}" data-confirm-kind="danger">'
+        f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+        f'<input type="hidden" name="session_id" value="{_esc(session_id)}">'
+        f'<input type="hidden" name="form_id" value="{_esc(form_id)}">'
+        f'<div class="card-actions"><button type="submit" '
+        f'class="btn btn-sm btn-danger">Interromper e escalar</button>'
+        f'</div></form></li>')
+
+
+def _question_block(snap: dict) -> str:
+    questions = [q for q in (snap.get("pending_questions") or [])
+                 if isinstance(q, dict)]
+    if not questions:
+        return ""
+    cards = "".join(_question_card(q, i) for i, q in enumerate(questions))
+    return (
+        f'<div class="attention-block question-block">'
+        f'<h3><span>Perguntas dos agentes</span>'
+        f'<span class="pill warn">{len(questions)}</span></h3>'
+        f'<ul class="attention-list">{cards}</ul></div>')
+
+
 def _limited_card(mission: dict) -> str:
     mission_id = str(mission.get("mission_id") or "")
     agent = str(mission.get("agent") or "—")
@@ -1042,12 +1247,15 @@ def _limited_block(snap: dict) -> str:
 
 def _attention_html(snap: dict) -> str:
     proposals = snap.get("pending_proposals") or []
+    questions = snap.get("pending_questions") or []
     escalations = snap.get("escalations") or []
     limited = [m for m in (snap.get("missions") or [])
                if m.get("state") == "MODEL_LIMITED"]
     blocks = []
     if proposals:
         blocks.append(_proposal_block(snap))
+    if questions:
+        blocks.append(_question_block(snap))
     if escalations:
         blocks.append(_escalation_block(snap))
     if limited:
@@ -1058,7 +1266,8 @@ def _attention_html(snap: dict) -> str:
         pill = '<span class="pill ok">0</span>'
     else:
         blocks_html = f'<div class="attention-grid">{"".join(blocks)}</div>'
-        total = len(proposals) + len(escalations) + len(limited)
+        total = (len(proposals) + len(questions) + len(escalations)
+                 + len(limited))
         pill = f'<span class="pill warn">{total} pendente(s)</span>'
     return (
         '<section class="panel attention" aria-labelledby="attention-title">'
@@ -1751,6 +1960,34 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
             "actions": ["approve"] if allowed else [],
             "read_only": not allowed,
         })
+    for question in snap.get("pending_questions") or []:
+        if not isinstance(question, dict):
+            continue
+        mid = str(question.get("mission_id") or "")
+        session_id = str(question.get("session_id") or "")
+        form_id = str(question.get("form_id") or "")
+        title = str(question.get("title") or "Pergunta do agente")
+        summary = str(question.get("description") or title)
+        items.append({
+            **base,
+            "id": f"{project['id']}:question:{session_id}:{form_id}",
+            "kind": "question",
+            "kind_label": "Pergunta do agente",
+            "severity": "warn",
+            "title": _shorten(title, 100),
+            "summary": _shorten(summary, 180),
+            "mission_id": mid,
+            "age_seconds": question.get("age_seconds"),
+            "target": {
+                "mission_id": mid,
+                "session_id": session_id,
+                "form_id": form_id,
+                "fields": question.get("fields") or [],
+            },
+            "actions": (["reply_question", "interrupt_question"]
+                        if allowed else []),
+            "read_only": not allowed,
+        })
     for escalation in snap.get("escalations") or []:
         data = escalation.get("data") or {}
         pr_url = str(data.get("pr_url") or "")
@@ -2329,6 +2566,14 @@ dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
  .link-btn{min-height:1.5rem}
 }
 .badge.manual{background:#7c3aed}
+.badge.warn{background:var(--warn)}
+.question-card .question-field{margin:.4rem 0}
+.question-card .question-options{border:1px solid var(--line);
+ border-radius:8px;padding:.35rem .5rem;margin:.25rem 0}
+.question-option{display:flex;align-items:center;gap:.45rem;
+ padding:.25rem 0;font-size:.88rem;cursor:pointer}
+.question-option input{width:1.15rem;height:1.15rem;flex:none}
+.question-card form+form{margin-top:.35rem}
 .model-control{margin-top:.45rem;border-top:1px dashed var(--line);
  padding-top:.45rem}
 .model-control .model-form{margin:0}
@@ -3594,6 +3839,10 @@ def _attention_global_card(item: dict) -> str:
             f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
             f'<button type="submit" class="btn btn-sm btn-danger fechar">Descartar</button>'
             f'</form>')
+    if kind == "question":
+        action_html.append(
+            f'<a class="btn btn-sm btn-secondary" '
+            f'href="/projetos/{_esc(pid)}">Responder no projeto</a>')
     if not action_html:
         reason = item.get("summary") or "ação indisponível"
         action_html.append(
@@ -3928,6 +4177,7 @@ def _render_shell(*, title: str, page: str, active: str,
 
 def _attention_count_snap(snap: dict) -> int:
     return (len(snap.get("pending_proposals") or [])
+            + len(snap.get("pending_questions") or [])
             + len(snap.get("escalations") or [])
             + sum(1 for m in (snap.get("missions") or [])
                   if m.get("state") == "MODEL_LIMITED"))
@@ -4664,6 +4914,246 @@ def set_default_model(model_ref: str = "", *,
     return result
 
 
+def _form_first_value(values, default: str = "") -> str:
+    if isinstance(values, (list, tuple)):
+        return str(values[0]) if values else default
+    if values is None:
+        return default
+    return str(values)
+
+
+def _answers_from_form(fields: list[dict], form_values: dict) -> dict:
+    answers: dict = {}
+    for field in fields:
+        key = str(field.get("id") or "")
+        if not key:
+            continue
+        kind = str(field.get("type") or "string")
+        required = field.get("required", True) is not False
+        if kind == "multiselect":
+            raw = form_values.get(key)
+            if raw is None:
+                values = []
+            elif isinstance(raw, (list, tuple)):
+                values = [str(item).strip() for item in raw
+                          if str(item).strip()]
+            else:
+                text = str(raw).strip()
+                values = [text] if text else []
+            custom = _form_first_value(
+                form_values.get(f"{key}__custom"), "").strip()
+            if custom:
+                if not field.get("custom"):
+                    return {"ok": False,
+                            "error": f"campo {key} não aceita resposta "
+                                     "personalizada"}
+                values.append(custom)
+            if not values and not required:
+                continue
+            answers[key] = values
+        elif kind == "string":
+            raw = _form_first_value(form_values.get(key), "")
+            if not raw and not required and key not in form_values:
+                continue
+            answers[key] = raw
+        elif kind == "number":
+            raw = _form_first_value(form_values.get(key), "").strip()
+            if not raw:
+                if not required:
+                    continue
+                return {"ok": False,
+                        "error": f"informe um número em {key}"}
+            try:
+                number = int(raw)
+            except ValueError:
+                try:
+                    number = float(raw)
+                except ValueError:
+                    return {"ok": False,
+                            "error": f"número inválido em {key}: {raw!r}"}
+            answers[key] = number
+        elif kind == "boolean":
+            raw = _form_first_value(form_values.get(key), "").strip().lower()
+            if not raw:
+                if not required:
+                    continue
+                return {"ok": False,
+                        "error": f"selecione sim/não em {key}"}
+            if raw in ("true", "1", "on", "sim", "yes"):
+                answers[key] = True
+            elif raw in ("false", "0", "off", "nao", "não", "no"):
+                answers[key] = False
+            else:
+                return {"ok": False,
+                        "error": f"booleano inválido em {key}"}
+        else:
+            raw = form_values.get(key)
+            if raw is None and not required:
+                continue
+            answers[key] = raw[0] if isinstance(raw, (list, tuple)) and raw \
+                else raw
+    return {"ok": True, "answer": answers}
+
+
+def reply_question(mission_id: str, session_id: str, form_id: str,
+                   form_values: dict, *, state_dir: Path = STATE_DIR) -> dict:
+    """Responde a pergunta pendente pela API do formulário (sem interromper)."""
+    state_dir = Path(state_dir)
+    if _state_paused(state_dir):
+        return {"ok": False,
+                "error": "fila pausada (PAUSED); retome a fila para "
+                         "responder perguntas"}
+    mission_id = str(mission_id or "").strip()
+    session_id = str(session_id or "").strip()
+    form_id = str(form_id or "").strip()
+    if not mission_id or not session_id or not form_id:
+        return {"ok": False,
+                "error": "mission_id, session_id e form_id são obrigatórios"}
+    state = _read_json(state_dir / "dispatcher" / "state.json") or {}
+    record = (state.get("missions") or {}).get(mission_id)
+    if not isinstance(record, dict):
+        return {"ok": False, "error": f"missão {mission_id} não registrada"}
+    if record.get("state") not in ("RUNNING", "DISPATCHING"):
+        return {"ok": False,
+                "error": f"missão {mission_id} está {record.get('state')}; "
+                         "não há pergunta ativa"}
+    if str(record.get("session_id") or "") != session_id:
+        return {"ok": False,
+                "error": "session_id não corresponde à missão"}
+    import coord_question_bridge as bridge
+    try:
+        detail = bridge.session_form_detail(state_dir, session_id, form_id)
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"não consegui ler o formulário: {exc}"}
+    status = bridge.form_status(detail)
+    if status is not None and status != "pending":
+        bridge.forget_question_wait(state_dir, session_id, form_id)
+        _drop_question_from_cache(state_dir, session_id, form_id)
+        return {"ok": False,
+                "error": f"formulário {form_id} não está pendente "
+                         f"(status: {status})"}
+    fields = bridge.normalized_fields(detail.get("fields"))
+    built = _answers_from_form(fields, form_values or {})
+    if not built.get("ok"):
+        return {"ok": False,
+                "error": built.get("error") or "resposta inválida"}
+    validation = bridge.validate_answer(detail, built["answer"])
+    if not validation.get("ok"):
+        return {"ok": False,
+                "error": validation.get("error") or "resposta inválida"}
+    try:
+        bridge.reply_form(state_dir, session_id, form_id,
+                          validation["answer"])
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"não consegui responder: {exc}"}
+    record_audit = {
+        "action": "reply_question",
+        "authorized_by": "painel",
+        "mission_id": mission_id,
+        "session_id": session_id,
+        "form_id": form_id,
+        "answer": validation["answer"],
+        "at": datetime.datetime.now(
+            datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    warning = _audit_append(state_dir, record_audit)
+    bridge.forget_question_wait(state_dir, session_id, form_id)
+    _drop_question_from_cache(state_dir, session_id, form_id)
+    result = {"ok": True, "mission_id": mission_id,
+              "session_id": session_id, "form_id": form_id,
+              "answer": validation["answer"]}
+    if warning:
+        result["warning"] = f"falha ao auditar em approvals.jsonl: {warning}"
+    return result
+
+
+def interrupt_question(mission_id: str, session_id: str, form_id: str, *,
+                       state_dir: Path = STATE_DIR,
+                       close_mission=None, interrupt=None) -> dict:
+    """Interrompe a sessão e encerra a missão sem reenvio (ação manual)."""
+    state_dir = Path(state_dir)
+    if _state_paused(state_dir):
+        return {"ok": False,
+                "error": "fila pausada (PAUSED); retome a fila para "
+                         "interromper perguntas"}
+    mission_id = str(mission_id or "").strip()
+    session_id = str(session_id or "").strip()
+    form_id = str(form_id or "").strip()
+    if not mission_id or not session_id or not form_id:
+        return {"ok": False,
+                "error": "mission_id, session_id e form_id são obrigatórios"}
+    state = _read_json(state_dir / "dispatcher" / "state.json") or {}
+    record = (state.get("missions") or {}).get(mission_id)
+    if not isinstance(record, dict):
+        return {"ok": False, "error": f"missão {mission_id} não registrada"}
+    if record.get("state") not in ("RUNNING", "DISPATCHING"):
+        return {"ok": False,
+                "error": f"missão {mission_id} está {record.get('state')}; "
+                         "não há pergunta ativa"}
+    if str(record.get("session_id") or "") != session_id:
+        return {"ok": False,
+                "error": "session_id não corresponde à missão"}
+    worktree = str(record.get("worktree") or "")
+    question = {
+        "mission_id": mission_id, "session_id": session_id,
+        "form_id": form_id, "agent": record.get("agent"),
+        "worktree": worktree,
+        "seat": Path(worktree).name if worktree else "",
+        "title": "Pergunta do agente", "first_seen": None,
+    }
+    for pending in pending_questions(state_dir):
+        if isinstance(pending, dict) and \
+                pending.get("session_id") == session_id and \
+                pending.get("form_id") == form_id:
+            question.update(pending)
+            break
+    import coord_question_bridge as bridge
+    reason = (
+        f"interrupção manual pelo mantenedor: pergunta {form_id} sem "
+        f"resposta (sessão {session_id}); sessão interrompida e missão "
+        "encerrada sem reenvio")
+    outcome = bridge.interrupt_and_close_question(
+        state_dir, question, reason=reason, action="question-interrupt",
+        interrupt=interrupt, close_mission=close_mission)
+    close_result = outcome.get("close_result")
+    close_state = (close_result or {}).get("state") \
+        if isinstance(close_result, dict) else None
+    record_audit = {
+        "action": "interrupt_question",
+        "authorized_by": "painel",
+        "mission_id": mission_id,
+        "session_id": session_id,
+        "form_id": form_id,
+        "escalation_file": outcome.get("escalation_file"),
+        "interrupted": bool(outcome.get("interrupted")),
+        "state": close_state,
+        "errors": outcome.get("errors") or [],
+        "at": datetime.datetime.now(
+            datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    warning = _audit_append(state_dir, record_audit)
+    bridge.forget_question_wait(state_dir, session_id, form_id)
+    _drop_question_from_cache(state_dir, session_id, form_id)
+    result = {
+        "ok": bool(outcome.get("ok")),
+        "mission_id": mission_id,
+        "session_id": session_id,
+        "form_id": form_id,
+        "escalation_file": outcome.get("escalation_file"),
+        "interrupted": bool(outcome.get("interrupted")),
+        "state": close_state,
+        "errors": outcome.get("errors") or [],
+    }
+    if not result["ok"]:
+        result["error"] = ("; ".join(result["errors"])
+                           or "não foi possível encerrar a missão")
+    if warning:
+        result["warning"] = f"falha ao auditar em approvals.jsonl: {warning}"
+    return result
+
+
 def approve_proposal(filename: str, state_dir: Path = STATE_DIR,
                      repo: Path = REPO) -> dict:
     name = Path(filename).name
@@ -4877,6 +5367,13 @@ def action_message(path: str, result, form: dict) -> str:
                 return "Padrão global voltou à rotação automática."
             return (f"Modelo padrão global definido como "
                     f"{data.get('model_ref')}.")
+        if path == "/reply-question":
+            fid = data.get("form_id") or (form.get("form_id") or [""])[0]
+            return f"Resposta enviada para a pergunta {fid}."
+        if path == "/interrupt-question":
+            mid = (data.get("mission_id") or
+                   (form.get("mission_id") or [""])[0])
+            return f"Sessão interrompida e missão {mid} encerrada."
         if path == "/start-item":
             item = data.get("item") or (form.get("item") or [""])[0]
             return f"Missão iniciada para {item}."
@@ -4893,6 +5390,8 @@ def action_message(path: str, result, form: dict) -> str:
         "/discard-mission": "Não foi possível descartar a missão",
         "/set-mission-model": "Não foi possível definir o modelo da missão",
         "/set-default-model": "Não foi possível definir o modelo padrão",
+        "/reply-question": "Não foi possível responder à pergunta",
+        "/interrupt-question": "Não foi possível interromper a sessão",
         "/start-item": "Não foi possível iniciar a missão",
         "/close-pr": "Não foi possível fechar o PR",
         "/merge": "Não foi possível fazer merge",
@@ -4935,6 +5434,7 @@ class Handler(BaseHTTPRequestHandler):
         allowed_paths = {
             "/approve", "/pause", "/resume", "/resume-mission",
             "/discard-mission", "/set-mission-model", "/set-default-model",
+            "/reply-question", "/interrupt-question",
             "/start-item", "/close-pr", "/merge",
         }
         if self.path not in allowed_paths:
@@ -4980,6 +5480,18 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/set-default-model":
                 result = set_default_model(
                     (form.get("model_ref") or [""])[0],
+                    state_dir=state_dir)
+            elif self.path == "/reply-question":
+                result = reply_question(
+                    (form.get("mission_id") or [""])[0],
+                    (form.get("session_id") or [""])[0],
+                    (form.get("form_id") or [""])[0],
+                    form, state_dir=state_dir)
+            elif self.path == "/interrupt-question":
+                result = interrupt_question(
+                    (form.get("mission_id") or [""])[0],
+                    (form.get("session_id") or [""])[0],
+                    (form.get("form_id") or [""])[0],
                     state_dir=state_dir)
             elif self.path == "/start-item":
                 result = start_item((form.get("item") or [""])[0],

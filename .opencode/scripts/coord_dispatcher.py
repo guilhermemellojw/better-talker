@@ -365,6 +365,10 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
                     set(rule) != {"action", "resource", "effect"} or \
                     rule["effect"] not in ("allow", "deny", "ask"):
                 raise DispatchError(f"regra de permissão inválida: {rule!r}")
+    question_policy = mission.get("question_policy", "allow")
+    if question_policy not in ("allow", "forbid"):
+        raise DispatchError(
+            "question_policy deve ser 'allow' ou 'forbid'")
     model_ref = mission.get("model_ref")
     if model_ref is not None and not isinstance(model_ref, str):
         raise DispatchError("model_ref deve ser texto ou ausente")
@@ -396,6 +400,7 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
         "model_ref": model_ref,
         "paid_criterion": mission.get("paid_criterion"),
         "paid_justification": mission.get("paid_justification"),
+        "question_policy": question_policy,
         "permission_profile": profile,
         "permissions": permissions,
         "paths": paths,
@@ -406,8 +411,16 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
 
 
 def permission_policy(mission: dict[str, Any]) -> list[dict[str, str]]:
+    forbid_question = mission.get("question_policy", "allow") == "forbid"
     if mission["permission_profile"] == "declared":
-        return mission["permissions"]
+        policy = list(mission["permissions"])
+        if forbid_question:
+            policy = [rule for rule in policy
+                      if not (rule.get("action") == "question"
+                              and rule.get("effect") == "allow")]
+            policy.append({"action": "question", "resource": "*",
+                           "effect": "deny"})
+        return policy
     worktree = mission["worktree"]
     # O recurso de `read` para arquivo interno é o caminho RELATIVO à
     # location da sessão (docs/...), não o absoluto — liberar só
@@ -419,7 +432,8 @@ def permission_policy(mission: dict[str, Any]) -> list[dict[str, str]]:
     # edit/shell/subagent.
     policy = [
         {"action": "*", "resource": "*", "effect": "deny"},
-        {"action": "question", "resource": "*", "effect": "allow"},
+        *([] if forbid_question else [
+            {"action": "question", "resource": "*", "effect": "allow"}]),
         {"action": "read", "resource": "*", "effect": "allow"},
         {"action": "glob", "resource": "*", "effect": "allow"},
         {"action": "grep", "resource": "*", "effect": "allow"},
@@ -448,6 +462,9 @@ def permission_policy(mission: dict[str, Any]) -> list[dict[str, str]]:
         {"action": "external_directory", "resource": "*",
          "effect": "deny"},
     ]
+    if forbid_question:
+        policy.append({"action": "question", "resource": "*",
+                       "effect": "deny"})
     return policy
 
 
@@ -1438,8 +1455,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         **{k: mission[k] for k in (
             "mission_id", "agent", "worktree", "scope", "instructions",
             "task_type", "authorization_reference", "permission_profile",
-            "paths", "coordinator", "risk", "qa_required", "risk_reason",
-            "queue_file")},
+            "question_policy", "paths", "coordinator", "risk",
+            "qa_required", "risk_reason", "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
         "instance_id": pilot.instance_identity(info),

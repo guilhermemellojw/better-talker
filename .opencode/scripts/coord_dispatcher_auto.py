@@ -75,6 +75,8 @@ DEFAULT_MAX_TOKENS_PER_DAY = 500_000
 DEFAULT_MAX_PAID_COST_PER_DAY = 0.0
 DEFAULT_WORKERS = 1
 MAX_WORKERS = 8
+DEFAULT_QUESTION_TIMEOUT_SECONDS = 900
+MIN_QUESTION_TIMEOUT_SECONDS = 30
 _COORDINATOR_PROPOSAL_LOCK = threading.Lock()
 
 
@@ -202,6 +204,15 @@ def load_config(state_path: str,
                 "auto.json: 'token_reservation_per_mission' deve ser "
                 "inteiro >= 0; nada despachado")
     config["token_reservation_per_mission"] = reserve
+    question_timeout = raw.get("question_timeout_seconds",
+                                DEFAULT_QUESTION_TIMEOUT_SECONDS)
+    if isinstance(question_timeout, bool) or \
+            not isinstance(question_timeout, int) or \
+            question_timeout < MIN_QUESTION_TIMEOUT_SECONDS:
+        raise disp.DispatchError(
+            "auto.json: 'question_timeout_seconds' deve ser inteiro >= "
+            f"{MIN_QUESTION_TIMEOUT_SECONDS}; nada despachado")
+    config["question_timeout_seconds"] = question_timeout
     config["default_model_ref"] = validate_default_model_ref(
         raw.get("default_model_ref"))
     return config
@@ -382,6 +393,18 @@ def _decision_key(record: dict[str, Any]) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+def expire_questions_safe(state_path: str,
+                          config: dict[str, Any]) -> list[dict[str, Any]]:
+    """Expira perguntas pendentes sem deixar erro de rede derrubar o ciclo."""
+    try:
+        import coord_question_bridge as question_bridge
+        timeout = config.get("question_timeout_seconds",
+                             DEFAULT_QUESTION_TIMEOUT_SECONDS)
+        return question_bridge.expire_questions(state_path, timeout) or []
+    except Exception:
+        return []
+
+
 def pool_eligible_missions(queue_dir: str, state: dict[str, Any],
                             state_path: str) -> list[dict[str, Any]]:
     """Com pool de assentos, só despacha missões em worktrees worker-N.
@@ -453,6 +476,16 @@ def _run_pool(*, workers: int, interval_seconds: float,
                     break
                 sleep(interval_seconds)
                 continue
+            for expired in expire_questions_safe(state_path, config):
+                log({"mode": "auto", "question_expired": True,
+                     "mission_id": expired.get("mission_id"),
+                     "session_id": expired.get("session_id"),
+                     "form_id": expired.get("form_id"),
+                     "state": (expired.get("close_result") or {}).get(
+                         "state") if isinstance(
+                             expired.get("close_result"), dict) else None,
+                     "escalation_file": expired.get("escalation_file"),
+                     "errors": expired.get("errors") or []})
             try:
                 import coord_seat_worktrees as _seat_worktrees
                 _seat_worktrees.reconcile_orphan_leases(
@@ -610,6 +643,22 @@ def run_loop(*, interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
         if should_stop is not None and should_stop():
             log({"mode": "auto", "stopped": True, "posts": 0})
             return 0
+        try:
+            state_path = cycle_kwargs.get("state_path", disp.DEFAULT_STATE)
+            config_now = load_config(
+                state_path, cycle_kwargs.get("config_file"))
+            if config_now.get("enabled") and not os.path.exists(
+                    shadow.paused_path(state_path)):
+                for expired in expire_questions_safe(state_path,
+                                                      config_now):
+                    log({"mode": "auto", "question_expired": True,
+                         "mission_id": expired.get("mission_id"),
+                         "session_id": expired.get("session_id"),
+                         "form_id": expired.get("form_id"),
+                         "escalation_file": expired.get(
+                             "escalation_file")})
+        except Exception:
+            pass
         try:
             record = auto_cycle(**cycle_kwargs)
         except (disp.DispatchError, OSError, ValueError) as exc:

@@ -832,6 +832,167 @@ class ModelControlTest(unittest.TestCase):
         self.assertIn("Salvar modelo", queue_block)
 
 
+class QuestionPanelTest(unittest.TestCase):
+    def setUp(self):
+        from test_coord_question_bridge import (
+            FakeQuestionAPI, write_endpoint, write_state)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.state = self.root / "state"
+        self.api = FakeQuestionAPI().start()
+        self.addCleanup(self.api.stop)
+        write_endpoint(self.state, self.api)
+        self.mission = {
+            "mission_id": "MISS-Q-001", "agent": "B",
+            "state": "RUNNING", "attempt": 1, "session_id": "ses_q1",
+            "worktree": str(self.state / "worktrees" / "worker-1"),
+            "coordinator": {"cycle_id": "BL-096-ciclo-1",
+                            "item_id": "BL-096", "stage": "correcao",
+                            "step": 1},
+            "model": {"ref": "opencode/hy4-flash-free"},
+            "task_type": "correcao-produto",
+        }
+        write_state(self.state, {"MISS-Q-001": self.mission})
+        coord_panel._QUESTIONS_CACHE.clear()
+        self.addCleanup(coord_panel._QUESTIONS_CACHE.clear)
+
+    def wait_pending(self, timeout=3.0):
+        import time
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            pending = coord_panel.pending_questions(self.state)
+            if pending:
+                return pending
+            time.sleep(0.01)
+        return coord_panel.pending_questions(self.state)
+
+    def test_question_appears_as_escalation_with_options_and_actions(self):
+        self.api.add_form("ses_q1")
+        pending = self.wait_pending()
+        self.assertEqual(len(pending), 1)
+        snap = coord_panel.snapshot(self.state)
+        self.assertEqual(len(snap["pending_questions"]), 1)
+        question = snap["pending_questions"][0]
+        self.assertEqual(question["form_id"], "f1")
+        project = {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6",
+            "capabilities": {"automation": True, "actions": True},
+            "state_dir": str(self.state), "repo_path": str(self.root),
+        }
+        items = coord_panel._project_attention_items(project, snap)
+        qitems = [item for item in items if item["kind"] == "question"]
+        self.assertEqual(len(qitems), 1)
+        self.assertIn("ses_q1:f1", qitems[0]["id"])
+        self.assertEqual(qitems[0]["actions"],
+                         ["reply_question", "interrupt_question"])
+        self.assertEqual(qitems[0]["target"]["session_id"], "ses_q1")
+        self.assertEqual(qitems[0]["target"]["form_id"], "f1")
+        self.assertEqual(qitems[0]["target"]["fields"][0]["id"], "q0")
+        block = coord_panel._question_block(snap)
+        self.assertIn("Perguntas dos agentes", block)
+        self.assertIn('action="/reply-question"', block)
+        self.assertIn('action="/interrupt-question"', block)
+        self.assertIn('value="opt_a"', block)
+        self.assertIn('name="q0__custom"', block)
+        self.assertIn("Responder", block)
+        self.assertIn("Interromper e escalar", block)
+        attention = coord_panel._attention_html(snap)
+        self.assertIn("Perguntas dos agentes", attention)
+        self.assertEqual(coord_panel._attention_count_snap(snap), 1)
+
+    def test_reply_question_validates_sends_audits_and_clears_pending(self):
+        self.api.add_form("ses_q1")
+        pending = self.wait_pending()
+        self.assertEqual(len(pending), 1)
+        bad = coord_panel.reply_question(
+            "MISS-Q-001", "ses_q1", "f1", {"q0": ["opt_a"]},
+            state_dir=self.state)
+        self.assertFalse(bad["ok"])
+        self.assertEqual(self.api.replies, [])
+        result = coord_panel.reply_question(
+            "MISS-Q-001", "ses_q1", "f1",
+            {"q0": ["opt_a", "Outra"], "q1": ["detalhe"]},
+            state_dir=self.state)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(self.api.replies[-1]["body"], {
+            "answer": {"q0": ["opt_a", "Outra"], "q1": "detalhe"}})
+        state = json.loads(
+            (self.state / "dispatcher" / "state.json").read_text())
+        self.assertEqual(state["missions"]["MISS-Q-001"]["state"], "RUNNING")
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        self.assertEqual(audit[-1]["action"], "reply_question")
+        self.assertEqual(audit[-1]["mission_id"], "MISS-Q-001")
+        self.assertEqual(audit[-1]["form_id"], "f1")
+        self.assertEqual(audit[-1]["answer"],
+                         {"q0": ["opt_a", "Outra"], "q1": "detalhe"})
+        waits = json.loads(
+            (self.state / "question-waits.json").read_text())
+        self.assertNotIn("ses_q1:f1", waits)
+        self.assertEqual(coord_panel.pending_questions(self.state), [])
+
+    def test_interrupt_question_interrupts_closes_and_audits(self):
+        import coord_dispatcher as disp
+        self.api.add_form("ses_q1")
+        self.wait_pending()
+
+        class _CloseClient:
+            def request(self, method, path, body=None):
+                if path == "/api/session/ses_q1":
+                    return 200, {"data": {
+                        "id": "ses_q1",
+                        "model": {"providerID": "opencode",
+                                  "id": "hy4-flash-free"},
+                        "permissions": [], "time": {}, "tokens": {}}}
+                if path.startswith("/api/session/ses_q1/permission"):
+                    return 200, {"data": []}
+                if path.startswith("/api/session/ses_q1/message"):
+                    return 200, {"data": []}
+                return 404, {"error": "not found"}
+
+        def close_mission(root, mission_id, reason):
+            return disp.close_unknown(
+                _CloseClient(),
+                state_path=str(pathlib.Path(root) / "dispatcher"
+                               / "state.json"),
+                mission_id=mission_id, reason=reason)
+
+        result = coord_panel.interrupt_question(
+            "MISS-Q-001", "ses_q1", "f1", state_dir=self.state,
+            close_mission=close_mission)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue(result["interrupted"])
+        self.assertEqual(self.api.interrupts, ["ses_q1"])
+        self.assertEqual(result["state"], "CLOSED_UNKNOWN")
+        self.assertIn("question-interrupt-", result["escalation_file"])
+        state = json.loads(
+            (self.state / "dispatcher" / "state.json").read_text())
+        self.assertEqual(state["missions"]["MISS-Q-001"]["state"],
+                         "CLOSED_UNKNOWN")
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        self.assertEqual(audit[-1]["action"], "interrupt_question")
+        self.assertEqual(audit[-1]["state"], "CLOSED_UNKNOWN")
+        self.assertEqual(coord_panel.pending_questions(self.state), [])
+
+    def test_paused_blocks_reply_and_interrupt(self):
+        self.api.add_form("ses_q1")
+        (self.state / "PAUSED").write_text("pausado\n", encoding="utf-8")
+        reply = coord_panel.reply_question(
+            "MISS-Q-001", "ses_q1", "f1",
+            {"q0": ["opt_a"], "q1": ["x"]}, state_dir=self.state)
+        self.assertFalse(reply["ok"])
+        self.assertIn("pausada", reply["error"])
+        interrupt = coord_panel.interrupt_question(
+            "MISS-Q-001", "ses_q1", "f1", state_dir=self.state)
+        self.assertFalse(interrupt["ok"])
+        self.assertIn("pausada", interrupt["error"])
+        self.assertEqual(self.api.replies, [])
+        self.assertEqual(self.api.interrupts, [])
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -1135,6 +1296,32 @@ class HandlerHttpTest(unittest.TestCase):
         with mock.patch.object(coord_panel, "set_default_model") as mocked:
             status, data = self.post_json("/set-default-model", {
                 "project": "ha", "model_ref": "opencode/outro-free"})
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
+            mocked.assert_not_called()
+        with mock.patch.object(
+                coord_panel, "reply_question",
+                return_value={"ok": True, "form_id": "f1"}) as mocked:
+            status, data = self.post_json("/reply-question", {
+                "project": "bt", "mission_id": "MISS-Q-001",
+                "session_id": "ses_q1", "form_id": "f1",
+                "q0": "opt_a", "q1": "detalhe"})
+            self.assertTrue(data["ok"])
+            self.assertIn("Resposta enviada", data["message"])
+            mocked.assert_called_once()
+        with mock.patch.object(
+                coord_panel, "interrupt_question",
+                return_value={"ok": True, "mission_id": "MISS-Q-001"}) as mocked:
+            status, data = self.post_json("/interrupt-question", {
+                "project": "bt", "mission_id": "MISS-Q-001",
+                "session_id": "ses_q1", "form_id": "f1"})
+            self.assertTrue(data["ok"])
+            self.assertIn("Sessão interrompida", data["message"])
+            mocked.assert_called_once()
+        with mock.patch.object(coord_panel, "reply_question") as mocked:
+            status, data = self.post_json("/reply-question", {
+                "project": "ha", "mission_id": "MISS-Q-001",
+                "session_id": "ses_q1", "form_id": "f1"})
             self.assertFalse(data["ok"])
             self.assertIn("somente leitura", data["message"])
             mocked.assert_not_called()

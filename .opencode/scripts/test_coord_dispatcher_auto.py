@@ -334,6 +334,7 @@ class AutoTest(unittest.TestCase):
                          auto.DEFAULT_MAX_TOKENS_PER_DAY)
         self.assertEqual(config["max_paid_cost_per_day"], 0.0)
         self.assertIsNone(config["default_model_ref"])
+        self.assertEqual(config["question_timeout_seconds"], 900)
 
     # -- padrão global de modelo (Nível 2) --------------------------------
 
@@ -355,6 +356,46 @@ class AutoTest(unittest.TestCase):
             self.write_config(default_model_ref=bad)
             with self.assertRaises(disp.DispatchError, msg=repr(bad)):
                 auto.load_config(self.state)
+
+    # -- AUTO-10: timeout de pergunta -------------------------------------
+
+    def test_question_timeout_seconds_validation(self):
+        self.write_config(question_timeout_seconds=30)
+        self.assertEqual(auto.load_config(self.state)
+                         ["question_timeout_seconds"], 30)
+        for bad in (29, 0, -1, True, "900", 900.5):
+            self.write_config(question_timeout_seconds=bad)
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                auto.load_config(self.state)
+
+    def test_pool_calls_expire_questions_before_slots(self):
+        from unittest import mock
+        self.write_config(workers=3)
+        calls = []
+
+        def fake_expire(state_path, config):
+            calls.append((state_path, config["question_timeout_seconds"]))
+            return [{
+                "mission_id": "MISS-EXP-001", "session_id": "ses_q1",
+                "form_id": "f1", "close_result": {"state": "CLOSED_UNKNOWN"},
+                "escalation_file": "question-timeout-x.json", "errors": [],
+            }]
+
+        logs = []
+        with mock.patch.object(auto, "expire_questions_safe",
+                               side_effect=fake_expire):
+            auto.run_loop(
+                interval_seconds=0.01, max_cycles=1,
+                sleep=lambda s: None, log=logs.append,
+                queue_dir=self.queue, state_path=self.state,
+                endpoint="http://127.0.0.1:42623",
+                credential_file=self.cred, client_factory=self.factory,
+                dispatch_kwargs={"sleep": lambda s: None,
+                                 "poll_seconds": 0, "timeout_seconds": 5})
+        self.assertEqual(calls, [(self.state, 900)])
+        expired = [entry for entry in logs if entry.get("question_expired")]
+        self.assertEqual(len(expired), 1)
+        self.assertEqual(expired[0]["mission_id"], "MISS-EXP-001")
 
 
 if __name__ == "__main__":
