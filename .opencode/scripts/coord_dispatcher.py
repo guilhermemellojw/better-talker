@@ -1006,6 +1006,109 @@ def _limit_error_in_messages(client: Any,
     return None
 
 
+_QUESTION_DENIED_RE = re.compile(
+    r"permission\s+denied\s*:\s*['\"`]?question\b", re.IGNORECASE)
+
+
+def _question_denied_text(value: Any) -> Optional[str]:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value
+    else:
+        try:
+            text = json.dumps(value, ensure_ascii=False)
+        except Exception:
+            text = str(value)
+    match = _QUESTION_DENIED_RE.search(text)
+    if not match:
+        return None
+    start = max(0, match.start() - 80)
+    end = min(len(text), match.end() + 80)
+    return text[start:end]
+
+
+def _question_denied_in_messages(client: Any,
+                                 session_id: str) -> Optional[dict[str, Any]]:
+    """Negação estruturada de question (Permission denied: question).
+
+    Só considera itens/partes de erro ou resultado de ferramenta ``question``
+    com ``state.status == "error"``; nunca texto livre de assistant. Reforça
+    com ``GET /api/session/{id}/permission`` quando há negação explícita de
+    question com status deny.
+    """
+    try:
+        payload = _get(
+            client, f"/api/session/{session_id}/message?limit=20&order=desc")
+    except Exception:
+        return None
+    messages = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(messages, list):
+        return None
+    for item in messages:
+        if not isinstance(item, dict):
+            continue
+        message_id = item.get("id")
+        if item.get("type") == "error" or item.get("error"):
+            candidate = item.get("error") if item.get("error") is not None \
+                else item
+            evidence = _question_denied_text(candidate)
+            if evidence:
+                return {"source": "message_error",
+                        "message_id": message_id, "part_id": None,
+                        "tool": None, "evidence": evidence}
+        for part in item.get("content", []) or []:
+            if not isinstance(part, dict):
+                continue
+            part_id = part.get("id")
+            if part.get("type") == "error":
+                evidence = _question_denied_text(part)
+                if evidence:
+                    return {"source": "part_error",
+                            "message_id": message_id,
+                            "part_id": part_id, "tool": None,
+                            "evidence": evidence}
+            if part.get("type") != "tool":
+                continue
+            state = part.get("state")
+            if not isinstance(state, dict) or \
+                    str(state.get("status") or "").lower() != "error":
+                continue
+            tool = str(part.get("name") or state.get("tool")
+                       or state.get("name") or "")
+            if tool and "question" not in tool.lower():
+                continue
+            for value in (state.get("error"), state.get("message"),
+                          part.get("error")):
+                evidence = _question_denied_text(value)
+                if evidence:
+                    return {"source": "tool_error",
+                            "message_id": message_id,
+                            "part_id": part_id,
+                            "tool": tool or "question",
+                            "evidence": evidence}
+    try:
+        permission = _get(
+            client, f"/api/session/{session_id}/permission")
+    except Exception:
+        permission = None
+    rows = permission.get("data") if isinstance(permission, dict) else None
+    if isinstance(rows, list):
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            perm = str(row.get("permission") or row.get("action") or "").lower()
+            status = str(row.get("status") or "").lower()
+            if perm == "question" and status == "deny":
+                return {"source": "permission",
+                        "message_id": None,
+                        "part_id": row.get("id"),
+                        "tool": "question",
+                        "evidence": json.dumps(
+                            row, ensure_ascii=False)[:300]}
+    return None
+
+
 def _session_messages(client: Any, session_id: str) -> list[dict[str, Any]]:
     payload = _get(
         client, f"/api/session/{session_id}/message?limit=50&order=desc")
@@ -1607,6 +1710,12 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             if limit_evidence:
                 interruption_kind = "limit"
                 break
+            if mission.get("question_policy") == "forbid":
+                denied = _question_denied_in_messages(client, session_id)
+                if denied:
+                    record["question_denied"] = denied
+                    interruption_kind = "question_denied"
+                    break
             last_evidence = _session_evidence(client, session_id)
             elapsed = clock() - started
             if _tokens_total(last_evidence) > 0 or \
@@ -1663,6 +1772,25 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
     }
     record["evidence_final"] = final
     record["result"] = result
+    if mission.get("question_policy") == "forbid":
+        denied = record.get("question_denied")
+        if not denied:
+            denied = _question_denied_in_messages(client, session_id)
+        if denied:
+            record["question_denied"] = denied
+            reason = (
+                "question_policy=forbid: tentativa de pergunta negada pelo "
+                f"harness ({denied.get('evidence') or 'Permission denied: question'}); "
+                "missão bloqueada sem reenvio")
+            try:
+                import coord_seat_worktrees as _seats
+                cycle_id = (mission.get("coordinator") or {}).get("cycle_id")
+                if cycle_id:
+                    _seats.release_cycle_seat(state_path, cycle_id)
+            except Exception:
+                pass
+            raise block(reason, outcome="blocked", evidence=final,
+                        state_override="BLOCKED")
     if result:
         record["state"] = "COMPLETED"
         _record_result_file(state_path, record, result, results_dir)

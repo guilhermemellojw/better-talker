@@ -55,6 +55,12 @@ Campos opcionais:
   caminho relativo à worktree; caminho absoluto externo, fuga com
   `..` e `.env` negados; escrita negada) ou `declared`, com
   `permissions` explícitas começando obrigatoriamente com `deny *`.
+- `question_policy`: `allow` (default) ou `forbid`. Em `forbid`, a
+  política remove o `allow` de `question` e anexa `deny` final; se o
+  agente ainda tentar a ferramenta e o harness responder
+  `Permission denied: question` (resultado de ferramenta/erro
+  estruturado), a missão fecha `BLOCKED` sem reenvio, com avaliação
+  `blocked` e lease do assento liberado.
 - `coordinator`: metadados simples da Fase 3 (`cycle_id`, `item_id`,
   `stage`, `step`, `author_agent`), preservados no registro para o
   coordenador gerar a próxima missão e aplicar o teto por ciclo.
@@ -79,6 +85,24 @@ estado (`PLANNED` → `DISPATCHING` → `RUNNING` → `COMPLETED` /
 registro da avaliação integrada da D-014 por missão terminal (modelo,
 categoria de custo, seleção/critério, custo e tokens observados,
 sucesso/falha/bloqueio/unknown, retrabalho a preencher na revisão).
+
+### Custo pago real e franquia Go (`cost = 0` em `included`)
+
+O custo registrado em `evaluation.cost` continua sendo o valor real
+informado pela sessão (`GET /api/session/{id}`); não é derivado de
+tabela de preço. Para `cost_category = "included"` (franquia Go, ex.:
+`opencode-go/deepseek-v4.1-flash`), o preço nominal do catálogo
+(`$0,15/$0,60` por 1M) **não é cobrado por sessão** e o campo `cost`
+vem `0`. Portanto:
+
+- `max_paid_cost_per_day` é um teto de custo cobrado de fato; para
+  `included` ele permanece em zero e não representa gasto em USD;
+- o limite operacional efetivo da franquia é **`max_tokens_per_day` +
+  `token_reservation_per_mission` + `allow_paid` + D-014**
+  (`paid_criterion`/`paid_justification` por missão);
+- `evaluation.cost` e `cost_category` permanecem intactos (sem campo
+  novo nem USD fictício por catálogo), e a deduplicação por
+  `(mission_id, attempt)` evita contar a mesma avaliação em retries.
 
 Missão já registrada no estado nunca é reenviada; `UNKNOWN` reconcilia
 com `--status MISSION_ID` (somente leitura). Ctrl+C durante o polling

@@ -977,6 +977,26 @@ class QuestionPanelTest(unittest.TestCase):
         self.assertEqual(audit[-1]["state"], "CLOSED_UNKNOWN")
         self.assertEqual(coord_panel.pending_questions(self.state), [])
 
+    def test_forbid_mission_hides_question_and_rejects_reply(self):
+        self.api.add_form("ses_q1")
+        pending = self.wait_pending()
+        self.assertEqual(len(pending), 1)
+        state_path = self.state / "dispatcher" / "state.json"
+        state = json.loads(state_path.read_text())
+        state["missions"]["MISS-Q-001"]["question_policy"] = "forbid"
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        snap = coord_panel.snapshot(self.state)
+        self.assertEqual(snap["pending_questions"], [])
+        mission = next(m for m in snap["missions"]
+                       if m["mission_id"] == "MISS-Q-001")
+        self.assertEqual(mission["question_policy"], "forbid")
+        reply = coord_panel.reply_question(
+            "MISS-Q-001", "ses_q1", "f1",
+            {"q0": ["opt_a"], "q1": ["x"]}, state_dir=self.state)
+        self.assertFalse(reply["ok"])
+        self.assertIn("forbid", reply["error"])
+        self.assertEqual(self.api.replies, [])
+
     def test_paused_blocks_reply_and_interrupt(self):
         self.api.add_form("ses_q1")
         (self.state / "PAUSED").write_text("pausado\n", encoding="utf-8")

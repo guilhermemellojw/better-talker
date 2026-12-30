@@ -30,6 +30,7 @@ tar -czf "$OUT" \
   .opencode/scripts/test_coord_build_gate.py \
   scripts/checkpoint_automation.sh \
   docs/operations/BACKLOG.md \
+  docs/operations/DISPATCHER.md \
   "$HOME/.local/state/better-talker/dispatcher/auto.json" \
   "$HOME/.local/state/better-talker/dispatcher/coordinator.json" \
   "$HOME/.config/systemd/user/bt-painel.service" \

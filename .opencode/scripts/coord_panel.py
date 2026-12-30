@@ -401,6 +401,7 @@ def _collect_missions(state: dict) -> list[dict]:
             "updated_at": mission.get("updated_at"),
             "finished_at": mission.get("finished_at"),
             "session_id": mission.get("session_id"),
+            "question_policy": mission.get("question_policy", "allow"),
         })
     missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
     return missions
@@ -459,6 +460,15 @@ def snapshot(state_dir: Path = STATE_DIR,
                 and mission_id not in seen_missions:
             seen_missions.add(mission_id)
             pending_proposals.append(proposal)
+    questions = pending_questions(state_dir)
+    forbid_ids = {
+        str(mid) for mid, record in (state.get("missions") or {}).items()
+        if isinstance(record, dict)
+        and record.get("question_policy") == "forbid"}
+    if forbid_ids:
+        questions = [item for item in questions
+                     if isinstance(item, dict)
+                     and item.get("mission_id") not in forbid_ids]
     return {
         "paused": (state_dir / "PAUSED").exists()
         or (dispatcher / "PAUSED").exists(),
@@ -472,7 +482,7 @@ def snapshot(state_dir: Path = STATE_DIR,
         "missions": missions,
         "proposals": proposals,
         "escalations": escalations,
-        "pending_questions": pending_questions(state_dir),
+        "pending_questions": questions,
         "open_prs": _open_prs(repo_slug),
         "results": results,
     }
@@ -5020,6 +5030,10 @@ def reply_question(mission_id: str, session_id: str, form_id: str,
     if str(record.get("session_id") or "") != session_id:
         return {"ok": False,
                 "error": "session_id não corresponde à missão"}
+    if record.get("question_policy") == "forbid":
+        return {"ok": False,
+                "error": "missão com question_policy=forbid não aceita "
+                         "resposta a pergunta"}
     import coord_question_bridge as bridge
     try:
         detail = bridge.session_form_detail(state_dir, session_id, form_id)

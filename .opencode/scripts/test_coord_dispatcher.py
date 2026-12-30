@@ -698,6 +698,101 @@ class MeasurementFixesTest(DispatcherTest):
         self.assertEqual(evaluation["tokens"],
                          {"input": 10, "output": 5})
 
+    def test_forbid_question_denied_blocks_without_resend_and_releases_lease(self):
+        class DeniedClient(FakeClient):
+            def request(self, method, path, body=None):
+                if method == "GET" and "/message" in path and self.prompted:
+                    return 200, {"data": [{
+                        "id": "msg_qerr", "type": "assistant",
+                        "content": [{
+                            "id": "part_qerr", "type": "tool",
+                            "name": "question",
+                            "state": {
+                                "status": "error",
+                                "error": {
+                                    "message": "Permission denied: question",
+                                },
+                            },
+                        }],
+                    }]}
+                return super().request(method, path, body)
+
+        self.enqueue(question_policy="forbid",
+                     coordinator={"cycle_id": "C-forbid"})
+        lease_dir = os.path.join(self.tmp.name, "worktrees")
+        os.makedirs(lease_dir, exist_ok=True)
+        lease_path = os.path.join(lease_dir, "seat-leases.json")
+        with open(lease_path, "w", encoding="utf-8") as fh:
+            json.dump({"worker-2": {
+                "cycle_id": "C-forbid", "worktree": "/tmp/x",
+                "created_at": "2026-12-30T16:00:00Z"}}, fh)
+        client = DeniedClient()
+        with self.assertRaises(disp.DispatchError) as ctx:
+            self.dispatch(client)
+        self.assertIn("question_policy=forbid", str(ctx.exception))
+        state = disp.load_state(self.state)
+        record = state["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["state"], "BLOCKED")
+        self.assertEqual(record["question_denied"]["source"], "tool_error")
+        self.assertEqual(record["question_denied"]["part_id"], "part_qerr")
+        self.assertEqual(record["question_denied"]["tool"], "question")
+        self.assertIn("Permission denied: question",
+                      record["question_denied"]["evidence"])
+        [evaluation] = state["evaluations"]
+        self.assertEqual(evaluation["outcome"], "blocked")
+        self.assertEqual(len(client.posts()), 2)
+        with open(lease_path, encoding="utf-8") as fh:
+            self.assertEqual(json.load(fh), {})
+        # BLOCKED não volta a ser elegível nem é reenviado.
+        self.assertEqual(
+            disp.list_queue(self.queue, self.state)["pending"], [])
+
+    def test_forbid_question_ignores_free_text_and_other_tool_errors(self):
+        class GenericClient(FakeClient):
+            def request(self, method, path, body=None):
+                if method == "GET" and "/message" in path and self.prompted:
+                    return 200, {"data": [
+                        {"id": "msg_ok", "type": "assistant",
+                         "content": [{"type": "text",
+                                      "text": "RESULTADO MISS-TESTE-001\nok"}]},
+                        {"id": "msg_text", "type": "assistant",
+                         "content": [{"type": "text",
+                                      "text": "Permission denied: question"}]},
+                        {"id": "msg_bash", "type": "assistant",
+                         "content": [{
+                             "id": "p1", "type": "tool", "name": "bash",
+                             "state": {
+                                 "status": "error",
+                                 "error": {
+                                     "message": "Permission denied: bash",
+                                 }}}]},
+                    ]}
+                return super().request(method, path, body)
+
+        self.enqueue(question_policy="forbid")
+        result = self.dispatch(GenericClient())
+        self.assertEqual(result["state"], "COMPLETED")
+        state = disp.load_state(self.state)
+        self.assertEqual(state["evaluations"][0]["outcome"], "success")
+        self.assertNotIn("question_denied",
+                         state["missions"]["MISS-TESTE-001"])
+
+    def test_question_denied_detection_reinforces_permission_endpoint(self):
+        class Client:
+            def request(self, method, path, body=None):
+                if "/message" in path:
+                    return 200, {"data": []}
+                if path.endswith("/permission"):
+                    return 200, {"data": [{
+                        "id": "perm_q", "permission": "question",
+                        "status": "deny"}]}
+                return 404, {"error": "not found"}
+
+        evidence = disp._question_denied_in_messages(Client(), "ses_1")
+        self.assertEqual(evidence["source"], "permission")
+        self.assertEqual(evidence["part_id"], "perm_q")
+
+
 class FieldFailureTest(DispatcherTest):
     """Falhas de campo de 26/12/2026: vazio, UNKNOWN preso, timeout."""
 
