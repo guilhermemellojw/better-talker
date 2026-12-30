@@ -433,6 +433,272 @@ class MultiProjectTest(unittest.TestCase):
             self.assertEqual(len(ha["all_seats"]), 2)
 
 
+MODEL_CATALOG = {"data": [
+    {"providerID": "opencode", "modelID": "hy4-flash-free",
+     "cost": [{"input": 0, "output": 0, "cache": {"read": 0, "write": 0}}],
+     "capabilities": {"toolcall": True}, "enabled": True,
+     "status": "active", "limit": {"context": 1048576},
+     "variants": [{"id": "none"}]},
+    {"providerID": "opencode", "modelID": "outro-free",
+     "cost": [{"input": 0, "output": 0}],
+     "capabilities": {"toolcall": True}, "enabled": True,
+     "status": "active", "limit": {"context": 1048576},
+     "variants": [{"id": "none"}]},
+    {"providerID": "opencode-go", "modelID": "deepseek-v4.1-flash",
+     "cost": [{"input": 0.15, "output": 0.60}],
+     "capabilities": {"toolcall": True}, "enabled": True,
+     "status": "active", "limit": {"context": 1048576},
+     "variants": [{"id": "none"}, {"id": "high"}]},
+]}
+
+
+class ModelControlTest(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.state = self.root / "state"
+        (self.state / "dispatcher").mkdir(parents=True)
+        (self.state / "queue").mkdir()
+        (self.state / "proposals").mkdir()
+        (self.state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {}, "evaluations": [], "model_limits": {},
+        }))
+        (self.state / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "max_paid_cost_per_day": 0.5,
+        }))
+        (self.state / "endpoint.json").write_text(json.dumps({
+            "endpoint": "http://127.0.0.1:42623"}))
+        coord_panel._MODEL_CATALOG_CACHE.clear()
+        patcher = mock.patch.object(
+            coord_panel, "_fetch_model_catalog",
+            return_value=MODEL_CATALOG)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(coord_panel._MODEL_CATALOG_CACHE.clear)
+
+    def queue_mission(self, **overrides):
+        mission = {
+            "mission_id": "MISS-X-001", "agent": "A",
+            "worktree": str(self.root / "worker-1"), "scope": "somente leitura",
+            "instructions": "Leia.", "paths": ["a.py"], "task_type": "docs",
+        }
+        mission.update(overrides)
+        (self.state / "queue" / "1.json").write_text(
+            json.dumps(mission), encoding="utf-8")
+        return mission
+
+    def write_proposal(self, mission_id="MISS-P-001"):
+        proposal = {
+            "action": "propose",
+            "coordinator": {"item_id": "BL-1", "stage": "diagnostico"},
+            "mission": {
+                "mission_id": mission_id, "agent": "A",
+                "worktree": str(self.root / "worker-2"), "scope": "ler",
+                "instructions": "Leia.", "paths": ["a.py"],
+                "task_type": "docs",
+            },
+        }
+        path = self.state / "proposals" / f"{mission_id}-abc.json"
+        path.write_text(json.dumps(proposal), encoding="utf-8")
+        return path
+
+    def test_sets_free_override_atomically_with_audit(self):
+        self.queue_mission()
+        result = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode/outro-free", state_dir=self.state)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["model_ref"], "opencode/outro-free")
+        stored = json.loads((self.state / "queue" / "1.json").read_text())
+        self.assertEqual(stored["model_ref"], "opencode/outro-free")
+        self.assertEqual(stored["model_override"]["source"], "painel")
+        self.assertNotIn("paid_criterion", stored)
+        self.assertEqual(
+            list((self.state / "queue").glob("*.tmp")), [])
+        audit = (self.state / "approvals.jsonl").read_text().splitlines()
+        record = json.loads(audit[-1])
+        self.assertEqual(record["action"], "set_mission_model")
+        self.assertEqual(record["model_ref"], "opencode/outro-free")
+        self.assertEqual(record["authorized_by"], "painel")
+
+    def test_paid_override_requires_d014_and_paid_cap(self):
+        self.queue_mission()
+        missing = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode-go/deepseek-v4.1-flash#high",
+            state_dir=self.state)
+        self.assertFalse(missing["ok"])
+        self.assertIn("D-014", missing["error"])
+        no_just = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode-go/deepseek-v4.1-flash#high",
+            criterion="qualidade", state_dir=self.state)
+        self.assertFalse(no_just["ok"])
+        self.assertIn("justificativa", no_just["error"])
+        ok = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode-go/deepseek-v4.1-flash#high",
+            criterion="qualidade",
+            justification="revisão final mais estável", state_dir=self.state)
+        self.assertTrue(ok["ok"], ok)
+        stored = json.loads((self.state / "queue" / "1.json").read_text())
+        self.assertEqual(stored["model_ref"],
+                         "opencode-go/deepseek-v4.1-flash#high")
+        self.assertEqual(stored["paid_criterion"], "qualidade")
+        self.assertEqual(stored["paid_justification"],
+                         "revisão final mais estável")
+
+    def test_paid_override_blocked_by_zero_cap_or_cap_reached(self):
+        self.queue_mission()
+        (self.state / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "max_paid_cost_per_day": 0}))
+        zero = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode-go/deepseek-v4.1-flash#high",
+            criterion="qualidade", justification="teste",
+            state_dir=self.state)
+        self.assertFalse(zero["ok"])
+        self.assertIn("teto de custo pago", zero["error"])
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        state = json.loads(
+            (self.state / "dispatcher" / "state.json").read_text())
+        state["evaluations"] = [{
+            "mission_id": "MISS-Y-001", "cost": 0.5,
+            "cost_category": "included", "finished_at": now,
+        }]
+        (self.state / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "max_paid_cost_per_day": 0.5}))
+        (self.state / "dispatcher" / "state.json").write_text(
+            json.dumps(state))
+        capped = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode-go/deepseek-v4.1-flash#high",
+            criterion="qualidade", justification="teste",
+            state_dir=self.state)
+        self.assertFalse(capped["ok"])
+        self.assertIn("teto de custo pago", capped["error"])
+
+    def test_cooldown_and_unknown_model_rejected(self):
+        import datetime
+        self.queue_mission()
+        future = (datetime.datetime.now(datetime.timezone.utc)
+                  + datetime.timedelta(hours=2)).isoformat()
+        state = json.loads(
+            (self.state / "dispatcher" / "state.json").read_text())
+        state["model_limits"] = {
+            "opencode/outro-free": {"cooldown_until": future}}
+        (self.state / "dispatcher" / "state.json").write_text(
+            json.dumps(state))
+        cooling = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode/outro-free", state_dir=self.state)
+        self.assertFalse(cooling["ok"])
+        self.assertIn("cooldown", cooling["error"])
+        unknown = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode/nao-existe", state_dir=self.state)
+        self.assertFalse(unknown["ok"])
+        self.assertIn("não está no pool gratuito", unknown["error"])
+
+    def test_only_pending_or_proposed_missions(self):
+        state = json.loads(
+            (self.state / "dispatcher" / "state.json").read_text())
+        state["missions"]["MISS-RUN-001"] = {
+            "mission_id": "MISS-RUN-001", "state": "RUNNING"}
+        (self.state / "dispatcher" / "state.json").write_text(
+            json.dumps(state))
+        blocked = coord_panel.set_mission_model(
+            "MISS-RUN-001", "opencode/outro-free", state_dir=self.state)
+        self.assertFalse(blocked["ok"])
+        self.assertIn("só missão pendente/proposta", blocked["error"])
+        missing = coord_panel.set_mission_model(
+            "MISS-NAO-001", "opencode/outro-free", state_dir=self.state)
+        self.assertFalse(missing["ok"])
+        self.assertIn("não encontrada", missing["error"])
+        proposal = self.write_proposal()
+        result = coord_panel.set_mission_model(
+            "MISS-P-001", "opencode/outro-free", state_dir=self.state)
+        self.assertTrue(result["ok"], result)
+        stored = json.loads(proposal.read_text())
+        self.assertEqual(stored["mission"]["model_ref"],
+                         "opencode/outro-free")
+
+    def test_reset_restores_previous_default_or_removes(self):
+        self.queue_mission(model_ref="opencode/hy4-flash-free")
+        set_result = coord_panel.set_mission_model(
+            "MISS-X-001", "opencode/outro-free", state_dir=self.state)
+        self.assertTrue(set_result["ok"], set_result)
+        reset = coord_panel.set_mission_model(
+            "MISS-X-001", "", state_dir=self.state)
+        self.assertTrue(reset["ok"], reset)
+        self.assertTrue(reset["reset"])
+        stored = json.loads((self.state / "queue" / "1.json").read_text())
+        self.assertEqual(stored["model_ref"], "opencode/hy4-flash-free")
+        self.assertNotIn("model_override", stored)
+        # Sem modelo anterior, reset volta para a rotação automática.
+        (self.state / "queue" / "1.json").write_text(json.dumps({
+            "mission_id": "MISS-X-002", "agent": "A",
+            "worktree": str(self.root / "worker-1"), "scope": "x",
+            "instructions": "x", "paths": ["a.py"], "task_type": "docs",
+        }))
+        coord_panel.set_mission_model(
+            "MISS-X-002", "opencode/outro-free", state_dir=self.state)
+        coord_panel.set_mission_model(
+            "MISS-X-002", "__auto__", state_dir=self.state)
+        stored = json.loads((self.state / "queue" / "1.json").read_text())
+        self.assertNotIn("model_ref", stored)
+        self.assertNotIn("model_override", stored)
+        # Padrão global aplicado no build_mission sobrevive ao reset.
+        (self.state / "queue" / "1.json").write_text(json.dumps({
+            "mission_id": "MISS-X-003", "agent": "A",
+            "worktree": str(self.root / "worker-1"), "scope": "x",
+            "instructions": "x", "paths": ["a.py"], "task_type": "docs",
+            "model_ref": "opencode/hy4-flash-free",
+            "coordinator": {"default_model_ref": "opencode/hy4-flash-free"},
+        }))
+        coord_panel.set_mission_model(
+            "MISS-X-003", "", state_dir=self.state)
+        stored = json.loads((self.state / "queue" / "1.json").read_text())
+        self.assertEqual(stored["model_ref"], "opencode/hy4-flash-free")
+
+    def test_curated_catalog_separates_free_and_paid(self):
+        curated = coord_panel._curate_model_catalog(MODEL_CATALOG)
+        free_refs = [entry["ref"] for entry in curated["free"]]
+        paid_refs = [entry["ref"] for entry in curated["paid"]]
+        self.assertIn("opencode/hy4-flash-free", free_refs)
+        self.assertIn("opencode/outro-free", free_refs)
+        self.assertIn("opencode-go/deepseek-v4.1-flash#high", paid_refs)
+        self.assertNotIn("opencode-go/deepseek-v4.1-flash", free_refs)
+
+    def test_model_control_html_has_picker_badge_and_reset(self):
+        mission = {
+            "mission_id": "MISS-X-001",
+            "model_ref": "opencode/outro-free",
+            "model_override": {"source": "painel",
+                               "previous": {"model_ref": None}},
+        }
+        html = coord_panel._model_control_html(mission, "MISS-X-001")
+        self.assertIn('action="/set-mission-model"', html)
+        self.assertIn('data-model-picker', html)
+        self.assertIn('badge manual', html)
+        self.assertIn('Voltar ao automático', html)
+        self.assertIn('data-paid-fields', html)
+        self.assertIn("/api/model", coord_panel.PAGE_JS)
+        self.assertIn("/set-mission-model", coord_panel.PAGE_JS)
+        self.assertIn("data-model-picker", coord_panel.PAGE_JS)
+        self.assertIn(".badge.manual", coord_panel.PAGE_CSS)
+        block = coord_panel._proposal_block({
+            "pending_proposals": [{
+                "file": "p.json",
+                "data": {"action": "propose",
+                         "coordinator": {"item_id": "BL-1",
+                                         "stage": "diagnostico"},
+                         "mission": mission},
+            }]})
+        self.assertIn("badge manual", block)
+        self.assertIn("Voltar ao automático", block)
+        queue_block = coord_panel._queue_block({
+            "pending_queue": [{"file": "1.json", "data": mission}]
+        })
+        self.assertIn("Fila aguardando", queue_block)
+        self.assertIn("Salvar modelo", queue_block)
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -685,6 +951,35 @@ class HandlerHttpTest(unittest.TestCase):
         with mock.patch.object(coord_panel, "discard_mission") as mocked:
             status, data = self.post_json("/discard-mission", {
                 "project": "ha", "mission_id": "MISS-LIM"})
+            self.assertFalse(data["ok"])
+            mocked.assert_not_called()
+        with mock.patch.object(
+                coord_panel, "model_catalog",
+                return_value={"ok": True, "loading": False,
+                              "free": [{"ref": "opencode/hy4-flash-free"}],
+                              "paid": []}) as mocked:
+            status, body = self.get("/api/model?project=bt")
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(body)["ok"])
+            mocked.assert_called_once()
+        status, body = self.get("/api/model?project=ha")
+        self.assertFalse(json.loads(body)["ok"])
+        self.assertEqual(self.get("/api/model?project=nope")[0], 404)
+        with mock.patch.object(
+                coord_panel, "set_mission_model",
+                return_value={"ok": True, "mission_id": "MISS-X-001",
+                              "model_ref": "opencode/outro-free",
+                              "reset": False}) as mocked:
+            status, data = self.post_json("/set-mission-model", {
+                "project": "bt", "mission_id": "MISS-X-001",
+                "model_ref": "opencode/outro-free"})
+            self.assertTrue(data["ok"])
+            self.assertIn("opencode/outro-free", data["message"])
+            mocked.assert_called_once()
+        with mock.patch.object(coord_panel, "set_mission_model") as mocked:
+            status, data = self.post_json("/set-mission-model", {
+                "project": "ha", "mission_id": "MISS-X-001",
+                "model_ref": "opencode/outro-free"})
             self.assertFalse(data["ok"])
             mocked.assert_not_called()
         self.assertEqual(self.post_json("/nao-existe", {})[0], 404)

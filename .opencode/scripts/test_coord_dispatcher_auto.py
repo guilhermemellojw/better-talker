@@ -333,6 +333,28 @@ class AutoTest(unittest.TestCase):
         self.assertEqual(config["max_tokens_per_day"],
                          auto.DEFAULT_MAX_TOKENS_PER_DAY)
         self.assertEqual(config["max_paid_cost_per_day"], 0.0)
+        self.assertIsNone(config["default_model_ref"])
+
+    # -- padrão global de modelo (Nível 2) --------------------------------
+
+    def test_default_model_ref_free_pool_accepted(self):
+        self.write_config(default_model_ref="opencode/hy4-flash-free")
+        config = auto.load_config(self.state)
+        self.assertEqual(config["default_model_ref"],
+                         "opencode/hy4-flash-free")
+
+    def test_default_model_ref_null_is_none(self):
+        self.write_config(default_model_ref=None)
+        self.assertIsNone(auto.load_config(self.state)["default_model_ref"])
+
+    def test_default_model_ref_rejects_paid_and_malformed(self):
+        for bad in ("opencode-go/deepseek-v4.1-flash",
+                    "opencode-go/deepseek-v4.1-flash#high",
+                    "sem-barra", "", " opencode/hy4-flash-free",
+                    "opencode/hy4#", "opencode/hy4#a#b", 123):
+            self.write_config(default_model_ref=bad)
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                auto.load_config(self.state)
 
 
 if __name__ == "__main__":

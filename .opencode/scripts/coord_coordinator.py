@@ -377,7 +377,9 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                   source: Optional[dict[str, Any]],
                   result_text: Optional[str], cycle_id: str, step: int,
                   state: dict[str, Any],
-                  queue_dir: Optional[str]) -> dict[str, Any]:
+                  queue_dir: Optional[str],
+                  default_model_ref: Optional[str] = None
+                  ) -> dict[str, Any]:
     mission_id = _mission_id(item["id"], stage, state, queue_dir)
     excerpt = (result_text or "").strip()
     if len(excerpt) > 6000:
@@ -484,6 +486,12 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
     }
     if permissions is not None:
         mission["permissions"] = permissions
+    # Nível 2: padrão global só entra quando a missão não tem
+    # model_ref próprio; override manual (painel) tem precedência e a
+    # rotação automática continua valendo sem padrão configurado.
+    if default_model_ref and not mission.get("model_ref"):
+        mission["model_ref"] = default_model_ref
+        mission["coordinator"]["default_model_ref"] = default_model_ref
     return mission
 
 
@@ -527,6 +535,12 @@ def _next_cycle_id(item_id: str, state: dict[str, Any]) -> str:
     return f"{prefix}{highest + 1}"
 
 
+def _configured_default_model_ref(state_path: str) -> Optional[str]:
+    """Lê o padrão global do auto.json (Nível 2), já validado."""
+    import coord_dispatcher_auto as auto  # tardio: evita ciclo
+    return auto.load_config(state_path).get("default_model_ref")
+
+
 def propose_next(*, backlog_path: str, state_path: str,
                  queue_dir: Optional[str] = None,
                  results_dir: Optional[str] = None,
@@ -539,6 +553,7 @@ def propose_next(*, backlog_path: str, state_path: str,
                  workers: Optional[int] = None) -> dict[str, Any]:
     """Propõe a próxima missão da receita; não enfileira nada."""
     config = load_config(state_path, config_file)
+    default_model_ref = _configured_default_model_ref(state_path)
     items = load_backlog(backlog_path)
     state = disp.load_state(state_path)
     source = None
@@ -720,7 +735,8 @@ def propose_next(*, backlog_path: str, state_path: str,
         mission = build_mission(
             item=item, stage=stage, agent=agent, worktree=cycle_worktree,
             paths=list(paths), source=source, result_text=result_text,
-            cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir)
+            cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir,
+            default_model_ref=default_model_ref)
         if stage in ("implementacao", "correcao"):
             mission["coordinator"]["author_agent"] = agent
         elif source is not None:

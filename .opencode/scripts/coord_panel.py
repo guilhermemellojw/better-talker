@@ -13,12 +13,15 @@ Uso:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
+import fcntl
 import html
 import json
 import os
 import base64
 import subprocess
+import time
 import urllib.request
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -94,6 +97,135 @@ def _bg_cached(cache: dict, key, ttl: float, loader):
         cache[key] = (time.time(), new_value, False)
     threading.Thread(target=first, daemon=True).start()
     return None
+
+
+_MODEL_CATALOG_CACHE = {}
+MODEL_CATALOG_TTL_SECONDS = 120.0
+
+
+def _instance_endpoint(state_dir: Path) -> str:
+    data = _read_json(Path(state_dir) / "endpoint.json") or {}
+    return str(data.get("endpoint") or "http://127.0.0.1:42623")
+
+
+def _instance_auth_headers() -> dict:
+    password = os.environ.get("PW") or os.environ.get(
+        "OPENCODE_SERVER_PASSWORD") or ""
+    if not password:
+        return {}
+    token = base64.b64encode(f"opencode:{password}".encode()).decode()
+    return {"Authorization": f"Basic {token}"}
+
+
+def _fetch_model_catalog(state_dir: Path):
+    """GET /api/model na instância local (endpoint.json + PW), somente leitura."""
+    import coord_model_pool as pool_mod
+    endpoint = pool_mod._endpoint(_instance_endpoint(state_dir))
+    headers = {"Accept": "application/json", **_instance_auth_headers()}
+    request = urllib.request.Request(
+        endpoint + "/api/model", headers=headers, method="GET")
+    with urllib.request.urlopen(request, timeout=8) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+_PANEL_PAID_CRITERIA = ("avaliacao", "pool_esgotado", "qualidade")
+
+
+def _catalog_rows(catalog) -> list[dict]:
+    rows = catalog.get("data") if isinstance(catalog, dict) else catalog
+    if not isinstance(rows, list):
+        raise ValueError("catálogo inválido: esperado envelope 'data'")
+    return [row for row in rows if isinstance(row, dict)]
+
+
+def _paid_catalog_candidates(catalog) -> list[dict]:
+    """Pagos da franquia Go elegíveis (mesma régua do despachante)."""
+    import coord_model_pool as pool_mod
+    candidates = []
+    for row in _catalog_rows(catalog):
+        if str(row.get("providerID")) != "opencode-go":
+            continue
+        model = str(row.get("modelID") or row.get("id") or "")
+        if not model:
+            continue
+        free, _ = pool_mod._zero_cost(row)
+        if free or pool_mod._availability(row) is not None or \
+                pool_mod._tools(row) is not True:
+            continue
+        for variant in pool_mod._variants(row):
+            ref = f"opencode-go/{model}" + (
+                "" if variant == "none" else f"#{variant}")
+            candidates.append({
+                "ref": ref, "provider_id": "opencode-go",
+                "model_id": model, "variant": variant,
+                "context_window_tokens": pool_mod._context(row),
+                "tools": True, "cost_category": "included",
+            })
+    candidates.sort(key=lambda entry: (
+        0 if entry["model_id"] == "deepseek-v4.1-flash" else 1,
+        -(entry["context_window_tokens"] or 0), entry["ref"]))
+    return candidates
+
+
+def _curate_model_catalog(catalog) -> dict:
+    """Separa pool gratuito e pagos da franquia Go para o picker e a validação."""
+    import coord_model_pool as pool_mod
+    observed = datetime.datetime.now(datetime.timezone.utc).isoformat(
+        timespec="seconds")
+    live = pool_mod.build_pool(catalog, observed_at=observed)
+    free = [{
+        "ref": entry["ref"],
+        "cost_category": "free",
+        "context_window_tokens": entry.get("context_window_tokens"),
+    } for entry in live["pool"]]
+    paid = [{
+        "ref": entry["ref"],
+        "cost_category": "included",
+        "paid": True,
+        "context_window_tokens": entry.get("context_window_tokens"),
+    } for entry in _paid_catalog_candidates(catalog)]
+    return {"observed_at": observed, "free": free, "paid": paid}
+
+
+def _load_curated_catalog(state_dir: Path) -> dict:
+    try:
+        return _curate_model_catalog(_fetch_model_catalog(state_dir))
+    except Exception as exc:
+        return {"error": f"não consegui ler o catálogo vivo: {exc}",
+                "free": [], "paid": []}
+
+
+def _model_catalog_sync(state_dir: Path) -> dict:
+    """Catálogo curado para validação; usa cache ou lê a instância uma vez."""
+    state_dir = Path(state_dir)
+    key = str(state_dir)
+    entry = _MODEL_CATALOG_CACHE.get(key)
+    if entry is not None and isinstance(entry[1], dict) \
+            and not entry[1].get("error"):
+        return entry[1]
+    value = _load_curated_catalog(state_dir)
+    _MODEL_CATALOG_CACHE[key] = (time.time(), value, False)
+    if value.get("error"):
+        raise ValueError(value["error"])
+    return value
+
+
+def model_catalog(state_dir: Path = STATE_DIR) -> dict:
+    """Catálogo do picker: cache em segundo plano, nunca bloqueia o painel."""
+    state_dir = Path(state_dir)
+    key = str(state_dir)
+    value = _bg_cached(
+        _MODEL_CATALOG_CACHE, key, MODEL_CATALOG_TTL_SECONDS,
+        lambda: _load_curated_catalog(state_dir))
+    if value is None:
+        return {"ok": True, "loading": True, "free": [], "paid": []}
+    payload = {"ok": not bool(value.get("error")), "loading": False,
+               "observed_at": value.get("observed_at"),
+               "free": value.get("free") or [],
+               "paid": value.get("paid") or []}
+    if value.get("error"):
+        payload["error"] = value["error"]
+    return payload
 
 
 DEFAULT_GITHUB_REPO = "guilhermemellojw/better-talker"
@@ -590,6 +722,7 @@ def _proposal_block(snap: dict) -> str:
             f'<p class="meta">{_esc(filename)}'
             f'{" · " + _esc(meta) if meta else ""}</p>'
             f'{preview}'
+            f'{_model_control_html(mission, mission_id)}'
             f'<form method="post" action="/approve" '
             f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
             f'<input type="hidden" name="file" value="{_esc(filename)}">'
@@ -602,6 +735,98 @@ def _proposal_block(snap: dict) -> str:
     count = len(snap.get("pending_proposals") or [])
     return (f'<div class="attention-block"><h3><span>Propostas aguardando</span>'
             f'<span class="pill">{count}</span></h3>{body}</div>')
+
+
+def _paid_criteria() -> list[str]:
+    return sorted(_PANEL_PAID_CRITERIA)
+
+
+def _model_control_html(mission: dict, mission_id: str) -> str:
+    """Controle manual de modelo (Nível 1): picker, D-014 e voltar ao automático."""
+    current = str(mission.get("model_ref") or "")
+    manual = bool(mission.get("model_override"))
+    badge = (' <span class="badge manual" '
+             'title="Modelo definido manualmente no painel">manual</span>'
+             if manual else "")
+    current_label = (_esc(current) if current
+                     else "automático (padrão / rotação)")
+    chosen_criterion = str(mission.get("paid_criterion") or "")
+    criterion_options = ['<option value="">Selecione…</option>']
+    criterion_options.extend(
+        f'<option value="{_esc(item)}"'
+        f'{" selected" if item == chosen_criterion else ""}>'
+        f'{_esc(item)}</option>'
+        for item in _paid_criteria())
+    initial_options = ['<option value="">Automático (padrão / rotação)</option>']
+    if current:
+        initial_options.append(
+            f'<option value="{_esc(current)}" selected>{_esc(current)}</option>')
+    paid_hidden = ("" if (mission.get("paid_criterion")
+                          or mission.get("paid_justification")) else " hidden")
+    safe_id = "model-" + "".join(
+        ch if ch.isalnum() or ch in "-_" else "-" for ch in mission_id)
+    confirm_set = f"Definir o modelo da missão {mission_id}?"
+    confirm_reset = f"Voltar a missão {mission_id} ao modelo automático?"
+    reset_html = ""
+    if manual:
+        reset_html = (
+            f'<form method="post" action="/set-mission-model" '
+            f'data-confirm="{_esc(confirm_reset)}" data-confirm-kind="">'
+            f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+            f'<input type="hidden" name="model_ref" value="">'
+            f'<div class="card-actions"><button type="submit" '
+            f'class="btn btn-sm btn-secondary">Voltar ao automático</button>'
+            f'</div></form>')
+    return (
+        f'<div class="model-control" data-model-control>'
+        f'<p class="meta"><b>Modelo:</b> '
+        f'<span class="mono" data-model-current>{current_label}</span>{badge}</p>'
+        f'<form method="post" action="/set-mission-model" class="model-form" '
+        f'data-confirm="{_esc(confirm_set)}" data-confirm-kind="">'
+        f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+        f'<div class="field"><label for="{_esc(safe_id)}">Trocar modelo</label>'
+        f'<select id="{_esc(safe_id)}" name="model_ref" data-model-picker '
+        f'data-current="{_esc(current)}">{"".join(initial_options)}</select></div>'
+        f'<div class="field paid-fields" data-paid-fields{paid_hidden}>'
+        f'<label for="{_esc(safe_id)}-criterion">Critério D-014 (pago)</label>'
+        f'<select id="{_esc(safe_id)}-criterion" name="criterion">'
+        f'{"".join(criterion_options)}</select>'
+        f'<input type="text" name="justification" aria-label="Justificativa D-014" '
+        f'placeholder="Justificativa D-014 (obrigatória para pago)" '
+        f'value="{_esc(mission.get("paid_justification") or "")}" '
+        f'autocomplete="off"></div>'
+        f'<div class="card-actions"><button type="submit" '
+        f'class="btn btn-sm">Salvar modelo</button></div></form>'
+        f'{reset_html}</div>')
+
+
+def _queue_block(snap: dict) -> str:
+    entries = snap.get("pending_queue") or []
+    cards = []
+    for entry in entries:
+        data = entry.get("data") or {}
+        if not isinstance(data, dict):
+            continue
+        mission_id = str(data.get("mission_id") or "")
+        if not mission_id:
+            continue
+        meta_bits = [f"arquivo {entry.get('file') or '—'}"]
+        if data.get("agent"):
+            meta_bits.append(f"agente {data['agent']}")
+        if data.get("worktree"):
+            meta_bits.append(Path(str(data["worktree"])).name)
+        cards.append(
+            f'<li class="attention-card">'
+            f'<div class="card-top"><span class="mono">{_esc(mission_id)}</span>'
+            f'<span class="meta">{_esc(" · ".join(meta_bits))}</span></div>'
+            f'{_model_control_html(data, mission_id)}</li>')
+    if not cards:
+        return ""
+    return (
+        f'<section class="panel queue-panel" aria-labelledby="queue-title">'
+        f'<div class="section-head"><h2 id="queue-title">Fila aguardando</h2>'
+        f'<span class="pill">{len(cards)}</span></div>'
+        f'<ul class="attention-list">{"".join(cards)}</ul></section>')
 
 
 def _escalation_block(snap: dict) -> str:
@@ -1980,6 +2205,16 @@ dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
  .btn-icon{width:2.75rem;height:2.75rem}
  .link-btn{min-height:1.5rem}
 }
+.badge.manual{background:#7c3aed}
+.model-control{margin-top:.45rem;border-top:1px dashed var(--line);
+ padding-top:.45rem}
+.model-control .model-form{margin:0}
+.model-control .field{margin:.3rem 0}
+.model-control .paid-fields{background:var(--warn-bg,#3a2a12);
+ border:1px solid #d9770655;border-radius:8px;padding:.35rem .45rem}
+.model-control .paid-fields[hidden]{display:none}
+.model-control .card-actions{margin-top:.35rem}
+.queue-panel{margin-top:.85rem}
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{animation-duration:.001ms!important;
   animation-iteration-count:1!important;transition-duration:.001ms!important;
@@ -2003,6 +2238,72 @@ PAGE_JS = r"""
     return String(value == null ? '' : value).replace(/[&<>"']/g, c => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
     }[c]));
+  }
+
+  let modelCatalog = null;
+  let modelCatalogRetry = null;
+  function projectQuery() {
+    const pid = document.body.dataset.project || '';
+    return pid ? '?project=' + encodeURIComponent(pid) : '';
+  }
+  function syncPaidFields(scope) {
+    const paidRefs = new Set(((modelCatalog && modelCatalog.paid) || []).map(item => item.ref));
+    $$('[data-model-control]', scope || document).forEach(control => {
+      const select = $('[data-model-picker]', control);
+      const fields = $('[data-paid-fields]', control);
+      if (select && fields && modelCatalog) fields.hidden = !paidRefs.has(select.value);
+    });
+  }
+  function fillModelPickers(payload) {
+    const free = (payload && payload.free) || [];
+    const paid = (payload && payload.paid) || [];
+    $$('select[data-model-picker]').forEach(select => {
+      if (select.dataset.modelPopulated === '1') return;
+      const current = select.dataset.current || '';
+      select.innerHTML = '';
+      const auto = document.createElement('option');
+      auto.value = '';
+      auto.textContent = 'Automático (padrão / rotação)';
+      select.appendChild(auto);
+      function addGroup(label, items) {
+        if (!items || !items.length) return;
+        const group = document.createElement('optgroup');
+        group.label = label;
+        items.forEach(item => {
+          const option = document.createElement('option');
+          option.value = item.ref;
+          option.textContent = item.ref + (item.context_window_tokens ? ' · ' + Math.round(item.context_window_tokens / 1000) + 'k' : '');
+          group.appendChild(option);
+        });
+        select.appendChild(group);
+      }
+      addGroup('Gratuitos (pool)', free);
+      addGroup('Pagos (franquia Go · D-014)', paid);
+      if (current && !Array.from(select.options).some(o => o.value === current)) {
+        const option = document.createElement('option');
+        option.value = current;
+        option.textContent = current + ' (atual)';
+        select.appendChild(option);
+      }
+      select.value = current;
+      select.dataset.modelPopulated = '1';
+    });
+    syncPaidFields(document);
+  }
+  async function loadModelCatalog() {
+    if (!document.querySelector('select[data-model-picker]')) return;
+    try {
+      const response = await fetch('/api/model' + projectQuery(), {cache: 'no-store'});
+      if (!response.ok) return;
+      const payload = await response.json();
+      if (payload && payload.loading) {
+        clearTimeout(modelCatalogRetry);
+        modelCatalogRetry = setTimeout(loadModelCatalog, 1200);
+        return;
+      }
+      modelCatalog = payload;
+      fillModelPickers(payload);
+    } catch (_) {}
   }
 
   let toastTimer = null;
@@ -2091,6 +2392,15 @@ PAGE_JS = r"""
       else if (input) label = input.value.trim();
       message = 'Iniciar uma missão para: ' + (label || 'item selecionado') + '?';
     }
+    if (form.getAttribute('action') === '/set-mission-model') {
+      const picker = form.querySelector('[data-model-picker]');
+      if (picker) {
+        const missionField = form.querySelector('input[name="mission_id"]');
+        const mid = missionField ? missionField.value : '';
+        const chosen = picker.value || 'Automático (padrão / rotação)';
+        message = 'Definir o modelo da missão ' + mid + ' como ' + chosen + '?';
+      }
+    }
     if (message) {
       const confirmed = await askConfirm(message, form.dataset.confirmKind || '');
       if (!confirmed) return;
@@ -2138,6 +2448,10 @@ PAGE_JS = r"""
     if (event.target.id === 'missions-filter' || event.target.id === 'missions-state') {
       applyMissionFilters();
       saveMissionFilters();
+    }
+    if (event.target.matches && event.target.matches('[data-model-picker]')) {
+      const control = event.target.closest('[data-model-control]');
+      if (control) syncPaidFields(control);
     }
   });
   document.addEventListener('input', event => {
@@ -2377,6 +2691,8 @@ PAGE_JS = r"""
       }
       updateScene(scene);
       updateSeatCards(scene.all_seats || []);
+      if (modelCatalog) fillModelPickers(modelCatalog);
+      else loadModelCatalog();
       applyMissionFilters();
       setConn(true, new Date());
     } catch (_) {
@@ -2658,6 +2974,7 @@ PAGE_JS = r"""
   updateBacklogSummary();
   applyMissionFilters();
   refreshAll();
+  loadModelCatalog();
   setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
   setInterval(refreshAgents, 3000);
   document.addEventListener('visibilitychange', () => {
@@ -3149,6 +3466,7 @@ def _project_header_html(project: dict, summary: dict | None = None) -> str:
 def _project_body_content(snap: dict, project: dict) -> str:
     scene = _agent_scene(snap)
     budget = _budget_html(snap)
+    queue_block = _queue_block(snap)
     backlog = _backlog_html(Path(project["repo_path"]))
     attention = _attention_html(snap)
     prs = _prs_html(snap)
@@ -3163,6 +3481,7 @@ def _project_body_content(snap: dict, project: dict) -> str:
   {scene}
   <div class="side-col">
    <div id="budget-region" data-region="budget">{budget}</div>
+   <div id="queue-region" data-region="queue">{queue_block}</div>
    {backlog}
   </div>
  </div>
@@ -3670,6 +3989,327 @@ REPO = Path(os.environ.get(
     str(Path.home() / "Documentos" / "better-talker" / "repo")))
 
 
+def _today_paid_cost(state: dict) -> float:
+    today = datetime.datetime.now(
+        datetime.timezone.utc).date().isoformat()
+    total = 0.0
+    for evaluation in state.get("evaluations") or []:
+        if not isinstance(evaluation, dict):
+            continue
+        stamp = str(evaluation.get("finished_at")
+                    or evaluation.get("dispatched_at") or "")
+        if not stamp.startswith(today):
+            continue
+        if evaluation.get("cost_category") in (None, "free"):
+            continue
+        try:
+            total += float(evaluation.get("cost") or 0)
+        except (TypeError, ValueError):
+            pass
+    return total
+
+
+def _parse_model_ref(ref: str) -> tuple[str, str, str]:
+    base, _, variant = str(ref or "").partition("#")
+    provider, _, model = base.partition("/")
+    if not provider or not model:
+        raise ValueError(f"model_ref inválido: {ref!r}")
+    return provider, model, variant or "none"
+
+
+def _base_model_ref(ref: str) -> str:
+    return str(ref or "").split("#", 1)[0]
+
+
+def _active_model_limits(state: dict,
+                         now: datetime.datetime | None = None) -> dict:
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    active = {}
+    for ref, info in (state.get("model_limits") or {}).items():
+        if not isinstance(info, dict):
+            continue
+        try:
+            until = datetime.datetime.fromisoformat(
+                str(info.get("cooldown_until") or "").replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=datetime.timezone.utc)
+        if until > now:
+            active[ref] = info
+    return active
+
+
+@contextlib.contextmanager
+def _panel_queue_lock(queue_dir: Path):
+    """Mesmo lock de enfileiramento do coordenador (arquivo ao lado da fila)."""
+    queue_dir = Path(queue_dir)
+    os.makedirs(queue_dir, mode=0o700, exist_ok=True)
+    parent = queue_dir.resolve().parent
+    os.makedirs(parent, mode=0o700, exist_ok=True)
+    lock_path = parent / ".queue-enqueue.lock"
+    fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
+def validate_mission_model(model_ref: str, *, state_dir: Path = STATE_DIR,
+                           state: dict | None = None,
+                           criterion: str = "",
+                           justification: str = "") -> dict:
+    """Valida override manual contra catálogo vivo, cooldown e D-014/teto pago."""
+    ref = str(model_ref or "").strip()
+    if not ref:
+        return {"ok": False, "error": "modelo vazio"}
+    if any(ch.isspace() for ch in ref):
+        return {"ok": False, "error": "model_ref inválido"}
+    try:
+        _parse_model_ref(ref)
+    except ValueError as exc:
+        return {"ok": False, "error": str(exc)}
+    state_dir = Path(state_dir)
+    if state is None:
+        state = _read_json(state_dir / "dispatcher" / "state.json") or {}
+    try:
+        catalog = _model_catalog_sync(state_dir)
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"não consegui ler o catálogo vivo: {exc}"}
+    free = {entry.get("ref"): entry
+            for entry in catalog.get("free") or [] if isinstance(entry, dict)}
+    paid = {entry.get("ref"): entry
+            for entry in catalog.get("paid") or [] if isinstance(entry, dict)}
+    limits = _active_model_limits(state)
+    if ref in free:
+        base = _base_model_ref(ref)
+        limited = [item for item in limits
+                   if _base_model_ref(item) == base]
+        if limited:
+            until = ((limits.get(limited[0]) or {}).get("cooldown_until")
+                     or "?")
+            return {"ok": False,
+                    "error": f"modelo {ref} em cooldown/carência até {until}"}
+        return {"ok": True, "kind": "free", "model_ref": ref,
+                "context_window_tokens": free[ref].get(
+                    "context_window_tokens")}
+    if ref in paid:
+        criterion = str(criterion or "").strip()
+        justification = str(justification or "").strip()
+        if criterion not in _PANEL_PAID_CRITERIA:
+            allowed = ", ".join(sorted(_PANEL_PAID_CRITERIA))
+            return {"ok": False,
+                    "error": "modelo pago exige critério D-014 válido "
+                             f"({allowed})"}
+        if not justification:
+            return {"ok": False,
+                    "error": "modelo pago exige justificativa D-014 "
+                             "(paid_justification)"}
+        if ref in limits:
+            until = ((limits.get(ref) or {}).get("cooldown_until") or "?")
+            return {"ok": False,
+                    "error": f"modelo {ref} em cooldown/carência até {until}"}
+        auto_config = _read_json(state_dir / "dispatcher" / "auto.json") or {}
+        try:
+            cap = float(auto_config.get("max_paid_cost_per_day") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False,
+                    "error": "auto.json: max_paid_cost_per_day inválido"}
+        paid_used = _today_paid_cost(state)
+        if cap <= 0 or paid_used >= cap:
+            return {"ok": False,
+                    "error": "teto de custo pago do dia bloqueia modelo pago "
+                             f"(usado {paid_used}/{cap})"}
+        return {"ok": True, "kind": "paid", "model_ref": ref,
+                "criterion": criterion, "justification": justification,
+                "context_window_tokens": paid[ref].get(
+                    "context_window_tokens")}
+    return {"ok": False,
+            "error": f"modelo {ref} não está no pool gratuito nem na "
+                     "franquia Go do catálogo vivo"}
+
+
+def _atomic_write_json(path: Path, data) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, ensure_ascii=False, indent=2,
+                      sort_keys=True)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        try:
+            if tmp.exists():
+                tmp.unlink()
+        except OSError:
+            pass
+
+
+def _pending_mission_targets(state_dir: Path,
+                             mission_id: str) -> list[dict]:
+    targets = []
+    queue_dir = state_dir / "queue"
+    if queue_dir.is_dir():
+        for path in sorted(queue_dir.glob("*.json")):
+            data = _read_json(path)
+            if isinstance(data, dict) and \
+                    data.get("mission_id") == mission_id:
+                targets.append({"kind": "queue", "path": path,
+                                "container": None, "mission": data})
+    proposals_dir = state_dir / "proposals"
+    if proposals_dir.is_dir():
+        for path in sorted(proposals_dir.glob("*.json")):
+            data = _read_json(path)
+            if not isinstance(data, dict) or \
+                    data.get("action") != "propose":
+                continue
+            mission = data.get("mission")
+            if isinstance(mission, dict) and \
+                    mission.get("mission_id") == mission_id:
+                targets.append({"kind": "proposal", "path": path,
+                                "container": data, "mission": mission})
+    return targets
+
+
+def set_mission_model(mission_id: str, model_ref: str = "", *,
+                      criterion: str = "", justification: str = "",
+                      state_dir: Path = STATE_DIR) -> dict:
+    """Define (ou volta ao automático) o modelo de missão pendente/proposta."""
+    state_dir = Path(state_dir)
+    mission_id = str(mission_id or "").strip()
+    if not mission_id:
+        return {"ok": False, "error": "missão inválida"}
+    ref = str(model_ref or "").strip()
+    reset = ref in ("", "__auto__")
+
+    def blocked_by_state(state_data: dict) -> str | None:
+        record = (state_data.get("missions") or {}).get(mission_id)
+        if isinstance(record, dict) and \
+                record.get("state") != "BLOCKED_LIMIT":
+            return (f"missão {mission_id} já está "
+                    f"{record.get('state')}; só missão pendente/proposta "
+                    "pode trocar o modelo")
+        return None
+
+    state = _read_json(state_dir / "dispatcher" / "state.json") or {}
+    blocked = blocked_by_state(state)
+    if blocked:
+        return {"ok": False, "error": blocked}
+    validation = None
+    if not reset:
+        validation = validate_mission_model(
+            ref, state_dir=state_dir, state=state,
+            criterion=criterion, justification=justification)
+        if not validation.get("ok"):
+            return {"ok": False,
+                    "error": validation.get("error") or "modelo inválido"}
+    queue_dir = state_dir / "queue"
+    try:
+        with _panel_queue_lock(queue_dir):
+            state = _read_json(
+                state_dir / "dispatcher" / "state.json") or {}
+            blocked = blocked_by_state(state)
+            if blocked:
+                return {"ok": False, "error": blocked}
+            targets = _pending_mission_targets(state_dir, mission_id)
+            if not targets:
+                return {"ok": False,
+                        "error": "missão pendente/proposta não encontrada"}
+            canonical = targets[0]["mission"]
+            previous = None
+            if not reset:
+                existing_override = canonical.get("model_override")
+                if isinstance(existing_override, dict) and \
+                        isinstance(existing_override.get("previous"), dict):
+                    previous = dict(existing_override["previous"])
+                else:
+                    previous = {
+                        "model_ref": canonical.get("model_ref"),
+                        "paid_criterion": canonical.get("paid_criterion"),
+                        "paid_justification": canonical.get(
+                            "paid_justification"),
+                    }
+            previous_ref = canonical.get("model_ref")
+            written = []
+            now = datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds")
+            for target in targets:
+                mission = target["mission"]
+                if reset:
+                    override = mission.get("model_override")
+                    prev = (override.get("previous")
+                            if isinstance(override, dict) else None) or {}
+                    coordinator_meta = mission.get("coordinator")
+                    default_ref = (coordinator_meta.get("default_model_ref")
+                                   if isinstance(coordinator_meta, dict)
+                                   else None)
+                    for key in ("model_ref", "paid_criterion",
+                                "paid_justification"):
+                        value = (prev.get(key)
+                                 if isinstance(prev, dict) else None)
+                        if value is None and key == "model_ref" \
+                                and default_ref:
+                            value = default_ref
+                        if value is not None:
+                            mission[key] = value
+                        else:
+                            mission.pop(key, None)
+                    mission.pop("model_override", None)
+                else:
+                    mission["model_ref"] = validation["model_ref"]
+                    if validation["kind"] == "paid":
+                        mission["paid_criterion"] = validation["criterion"]
+                        mission["paid_justification"] = validation[
+                            "justification"]
+                    else:
+                        mission.pop("paid_criterion", None)
+                        mission.pop("paid_justification", None)
+                    mission["model_override"] = {
+                        "source": "painel", "at": now,
+                        "previous": previous,
+                    }
+                payload = (target["container"]
+                           if target["kind"] == "proposal" else mission)
+                _atomic_write_json(target["path"], payload)
+                written.append(str(target["path"]))
+    except Exception as exc:
+        return {"ok": False, "error": f"falha ao gravar a missão: {exc}"}
+    record = {
+        "action": "set_mission_model",
+        "authorized_by": "painel",
+        "mission_id": mission_id,
+        "model_ref": None if reset else validation["model_ref"],
+        "reset": reset,
+        "previous_model_ref": previous_ref,
+        "criterion": None if reset else validation.get("criterion"),
+        "justification": None if reset else validation.get(
+            "justification"),
+        "files": written,
+        "at": datetime.datetime.now(
+            datetime.timezone.utc).isoformat(timespec="seconds"),
+    }
+    audit_error = None
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        with (state_dir / "approvals.jsonl").open(
+                "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError as exc:
+        audit_error = str(exc)
+    result = {"ok": True, "mission_id": mission_id,
+              "model_ref": record["model_ref"], "reset": reset,
+              "previous_model_ref": previous_ref, "files": written}
+    if audit_error:
+        result["warning"] = f"falha ao auditar em approvals.jsonl: {audit_error}"
+    return result
+
+
 def approve_proposal(filename: str, state_dir: Path = STATE_DIR,
                      repo: Path = REPO) -> dict:
     name = Path(filename).name
@@ -3871,6 +4511,13 @@ def action_message(path: str, result, form: dict) -> str:
             mid = (data.get("mission_id") or
                    (form.get("mission_id") or [""])[0])
             return f"Missão {mid} descartada."
+        if path == "/set-mission-model":
+            mid = (data.get("mission_id") or
+                   (form.get("mission_id") or [""])[0])
+            if data.get("reset") or not data.get("model_ref"):
+                return f"Missão {mid} voltou ao modelo automático."
+            return (f"Modelo da missão {mid} definido como "
+                    f"{data.get('model_ref')}.")
         if path == "/start-item":
             item = data.get("item") or (form.get("item") or [""])[0]
             return f"Missão iniciada para {item}."
@@ -3885,6 +4532,7 @@ def action_message(path: str, result, form: dict) -> str:
         "/resume": "Não foi possível retomar a fila",
         "/resume-mission": "Não foi possível retomar a missão",
         "/discard-mission": "Não foi possível descartar a missão",
+        "/set-mission-model": "Não foi possível definir o modelo da missão",
         "/start-item": "Não foi possível iniciar a missão",
         "/close-pr": "Não foi possível fechar o PR",
         "/merge": "Não foi possível fazer merge",
@@ -3926,7 +4574,8 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile.read(length).decode("utf-8", "replace"))
         allowed_paths = {
             "/approve", "/pause", "/resume", "/resume-mission",
-            "/discard-mission", "/start-item", "/close-pr", "/merge",
+            "/discard-mission", "/set-mission-model", "/start-item",
+            "/close-pr", "/merge",
         }
         if self.path not in allowed_paths:
             self.send_response(404)
@@ -3961,6 +4610,13 @@ class Handler(BaseHTTPRequestHandler):
                 result = discard_mission(
                     value, (form.get("reason") or [None])[0],
                     state_dir=state_dir, repo=repo)
+            elif self.path == "/set-mission-model":
+                result = set_mission_model(
+                    (form.get("mission_id") or [""])[0],
+                    (form.get("model_ref") or [""])[0],
+                    criterion=(form.get("criterion") or [""])[0],
+                    justification=(form.get("justification") or [""])[0],
+                    state_dir=state_dir)
             elif self.path == "/start-item":
                 result = start_item((form.get("item") or [""])[0],
                                     (form.get("paths") or [""])[0],
@@ -4055,6 +4711,21 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "projeto não encontrado"}, 404)
                 return
             self._json(agents_api(project_id, registry))
+            return
+        if path == "/api/model":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else None)
+            if not state_dir or not (project.get("capabilities") or {}).get("automation"):
+                self._json({"ok": False,
+                            "error": "projeto sem automação configurada"})
+                return
+            self._json(model_catalog(state_dir))
             return
         if path.startswith("/api/session"):
             registry = safe_load_projects()

@@ -339,6 +339,32 @@ class CoordinatorTest(unittest.TestCase):
         self.assertFalse(config["auto_enqueue"])
         self.assertFalse(config["config_present"])
 
+    # --- controle manual de modelos: padrão global (Nível 2) ---
+
+    def write_auto_config(self, **extra):
+        with open(os.path.join(self.state_dir, "auto.json"), "w") as fh:
+            json.dump({"enabled": True, **extra}, fh)
+
+    def test_default_model_ref_applied_by_build_mission(self):
+        self.write_auto_config(
+            default_model_ref="opencode/hy4-flash-free")
+        proposal = self.propose()
+        self.assertEqual(proposal["action"], "propose")
+        mission = proposal["mission"]
+        self.assertEqual(mission["model_ref"], "opencode/hy4-flash-free")
+        self.assertEqual(mission["coordinator"]["default_model_ref"],
+                         "opencode/hy4-flash-free")
+
+    def test_without_default_model_mission_uses_automatic_rotation(self):
+        proposal = self.propose()
+        self.assertNotIn("model_ref", proposal["mission"])
+
+    def test_paid_default_model_ref_is_rejected_at_config(self):
+        self.write_auto_config(
+            default_model_ref="opencode-go/deepseek-v4.1-flash")
+        with self.assertRaises(disp.DispatchError):
+            self.propose()
+
 
 if __name__ == "__main__":
     unittest.main()

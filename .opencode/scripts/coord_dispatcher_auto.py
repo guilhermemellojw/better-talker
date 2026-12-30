@@ -91,6 +91,46 @@ def config_path(state_path: str,
         os.path.dirname(os.path.abspath(state_path)), CONFIG_NAME)
 
 
+def validate_default_model_ref(value: Any) -> Optional[str]:
+    """Valida o modelo padrão global (Nível 2) restrito ao pool gratuito.
+
+    Pago da franquia Go exige critério D-014 por missão (override
+    manual no painel) e nunca entra como padrão global. A presença no
+    pool gratuito é confirmada de novo contra o catálogo vivo no
+    ``select_model`` na hora do despacho; aqui o fail-closed é de
+    formato e de provedor pago conhecido.
+    """
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise disp.DispatchError(
+            "auto.json: 'default_model_ref' deve ser texto "
+            "provider/modelo[#variante] ou null; nada despachado")
+    ref = value
+    if (not ref or ref != ref.strip()
+            or any(ch.isspace() for ch in ref)
+            or ref.count("#") > 1 or ref.endswith("#")):
+        raise disp.DispatchError(
+            "auto.json: 'default_model_ref' inválido; esperado "
+            "provider/modelo[#variante]; nada despachado")
+    try:
+        provider, model, _variant = disp._parse_ref(ref)
+    except disp.DispatchError as exc:
+        raise disp.DispatchError(
+            "auto.json: 'default_model_ref' inválido "
+            f"({exc}); nada despachado") from exc
+    if not provider or not model:
+        raise disp.DispatchError(
+            "auto.json: 'default_model_ref' inválido; esperado "
+            "provider/modelo[#variante]; nada despachado")
+    if provider == "opencode-go":
+        raise disp.DispatchError(
+            "auto.json: 'default_model_ref' restrito ao pool gratuito; "
+            "pago da franquia Go é bloqueado como padrão (use override "
+            "por missão com D-014 no painel); nada despachado")
+    return ref
+
+
 def load_config(state_path: str,
                 config_file: Optional[str] = None) -> dict[str, Any]:
     """Configuração do serviço; ausente = desligado (default seguro).
@@ -162,6 +202,8 @@ def load_config(state_path: str,
                 "auto.json: 'token_reservation_per_mission' deve ser "
                 "inteiro >= 0; nada despachado")
     config["token_reservation_per_mission"] = reserve
+    config["default_model_ref"] = validate_default_model_ref(
+        raw.get("default_model_ref"))
     return config
 
 
