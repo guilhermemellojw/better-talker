@@ -435,8 +435,7 @@ class MultiProjectTest(unittest.TestCase):
 
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
-        import os, threading
-        from http.server import HTTPServer
+        import os, socketserver, threading
         from unittest import mock
         self.tmp = tempfile.TemporaryDirectory()
         self.root = pathlib.Path(self.tmp.name)
@@ -490,8 +489,17 @@ class HandlerHttpTest(unittest.TestCase):
         ]
         for patcher in self.patchers:
             patcher.start()
-        self.server = HTTPServer(("127.0.0.1", 0), coord_panel.Handler)
-        self.port = self.server.server_address[1]
+        # O CI roda com network namespace sem rede e ci_netguard bloqueando
+        # AF_INET/AF_INET6; AF_UNIX continua permitido e exige o mesmo Handler.
+        self.socket_path = self.root / "panel.sock"
+
+        class _UnixHTTPServer(socketserver.UnixStreamServer):
+            def get_request(self):
+                request, _address = super().get_request()
+                return request, ("unix", 0)
+
+        self.server = _UnixHTTPServer(str(self.socket_path),
+                                      coord_panel.Handler)
         self.thread = threading.Thread(
             target=self.server.serve_forever, daemon=True)
         self.thread.start()
@@ -501,6 +509,10 @@ class HandlerHttpTest(unittest.TestCase):
         self.server.shutdown()
         self.server.server_close()
         self.thread.join(timeout=2)
+        try:
+            self.socket_path.unlink()
+        except OSError:
+            pass
         for patcher in reversed(self.patchers):
             patcher.stop()
         if self.old_env is None:
@@ -509,30 +521,45 @@ class HandlerHttpTest(unittest.TestCase):
             os.environ["BETTER_TALKER_PANEL_CONFIG"] = self.old_env
         self.tmp.cleanup()
 
+    def _unix_connection(self):
+        import http.client, socket
+        socket_path = str(self.socket_path)
+
+        class _UnixHTTPConnection(http.client.HTTPConnection):
+            def connect(self):
+                sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                sock.settimeout(self.timeout)
+                sock.connect(socket_path)
+                self.sock = sock
+
+        return _UnixHTTPConnection("localhost", timeout=5)
+
     def get(self, path):
-        import urllib.error, urllib.request
-        url = f"http://127.0.0.1:{self.port}{path}"
+        conn = self._unix_connection()
         try:
-            with urllib.request.urlopen(url, timeout=5) as resp:
-                return resp.status, resp.read().decode()
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode()
-            exc.close()
-            return exc.code, body
+            conn.request("GET", path, headers={"Host": "localhost"})
+            resp = conn.getresponse()
+            return resp.status, resp.read().decode()
+        finally:
+            conn.close()
 
     def post_json(self, path, data):
-        import urllib.error, urllib.parse, urllib.request
-        req = urllib.request.Request(
-            f"http://127.0.0.1:{self.port}{path}",
-            data=urllib.parse.urlencode(data).encode(),
-            headers={"Accept": "application/json"}, method="POST")
+        import urllib.parse
+        conn = self._unix_connection()
         try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return resp.status, json.loads(resp.read().decode())
-        except urllib.error.HTTPError as exc:
-            body = exc.read().decode()
-            exc.close()
-            return exc.code, body
+            body = urllib.parse.urlencode(data)
+            conn.request("POST", path, body=body, headers={
+                "Host": "localhost", "Accept": "application/json",
+                "Content-Type": "application/x-www-form-urlencoded"})
+            resp = conn.getresponse()
+            raw = resp.read().decode()
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                parsed = raw
+            return resp.status, parsed
+        finally:
+            conn.close()
 
     def test_get_routes_and_apis(self):
         for path in ("/", "/projetos", "/projetos/bt", "/projetos/ha",
