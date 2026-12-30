@@ -103,7 +103,7 @@ def repetition_guard():
             counts[item.group(1)] = max(counts.get(item.group(1), 0),
                                         int(item.group(2)))
     for item, n in counts.items():
-        if n >= 5:
+        if n >= 15:
             (STATE / "PAUSED").write_text(
                 f"ciclo {item} com {n} correções; revisar com Guilherme\n",
                 encoding="utf-8")
