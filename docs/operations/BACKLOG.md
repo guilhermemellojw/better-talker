@@ -167,7 +167,6 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 | 1 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
 | 2 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
 | 5 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
-| 7 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | pronto |
 | 8 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
 | 9 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
 | 10 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fases 2–4 ligadas e provadas; fase 5 pendente) |
@@ -203,21 +202,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   CI verde.
 - **Estado/próxima ação:** `pronto` — diagnóstico de equivalência
   contra a main atual.
-- **Decisão de Guilherme:** só o merge.
-
-### BL-115 — Feedback do ensaio em blocos acionáveis (PR #115)
-
-- **Tipo/prioridade:** UX · P2
-- **Valor:** feedback do ensaio em 4 blocos acionáveis para leigos,
-  sem inventar métrica quando a transcrição não é confiável.
-- **Risco:** médio. Delta contra o #109: +503/−202, 6 arquivos.
-  reaplicar sobre a main após o #109, ou independente dele se o
-  diagnóstico provar que não depende.
-- **Paths prováveis:** `domain/coach/SpeechCoach.kt`, `ui/stage/*`,
-  testes correspondentes.
-- **Critério de aceite:** blocos acionáveis sem métrica inventada;
-  transcrição não confiável é dita como tal.
-- **Evidência:** template UX, revisão independente, CI verde.
 - **Decisão de Guilherme:** só o merge.
 
 ### BL-021 — Referências clicáveis com conteúdo real (issue #21)
