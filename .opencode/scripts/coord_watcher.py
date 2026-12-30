@@ -59,6 +59,8 @@ def cleanup_backlog():
     wt = Path("/tmp/bt-limpeza")
     subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
                    cwd=REPO, capture_output=True, text=True)
+    subprocess.run(["git", "branch", "-D", branch], cwd=REPO,
+                   capture_output=True, text=True)
     subprocess.run(["git", "worktree", "add", "-B", branch, str(wt),
                     "origin/main"], cwd=REPO, capture_output=True, text=True)
     (wt / "docs/operations/BACKLOG.md").write_text(text, encoding="utf-8")
