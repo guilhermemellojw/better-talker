@@ -718,6 +718,26 @@ def _write_state(state_path: str, state: dict[str, Any]) -> None:
         _write_state_raw(state_path, state)
 
 
+def _record_closed(record: Any) -> bool:
+    return isinstance(record, dict) and isinstance(
+        record.get("closure"), dict)
+
+
+def _fresh_terminal_wins(fresh_record: Any, local_record: Any) -> bool:
+    """Fechamento externo (close_unknown/discard) não pode ser sobrescrito
+    por um snapshot atrasado da thread de polling."""
+    if not isinstance(fresh_record, dict):
+        return False
+    local = local_record if isinstance(local_record, dict) else {}
+    if _record_closed(fresh_record) and not _record_closed(local):
+        return True
+    if fresh_record.get("state") in (
+            "CLOSED_UNKNOWN", "COMPLETED", "DISCARDED") and \
+            local.get("state") != fresh_record.get("state"):
+        return True
+    return False
+
+
 def _save_dispatch_state(state_path: str, state: dict[str, Any],
                          mission_id: str) -> None:
     """Grava apenas o que este despacho mudou, mesclando com o estado
@@ -725,7 +745,9 @@ def _save_dispatch_state(state_path: str, state: dict[str, Any],
     with _state_lock(state_path):
         fresh = load_state(state_path)
         record = state.get("missions", {}).get(mission_id)
-        if record is not None:
+        fresh_record = fresh.get("missions", {}).get(mission_id)
+        if record is not None and not _fresh_terminal_wins(fresh_record,
+                                                           record):
             fresh["missions"][mission_id] = record
         keys = {(e.get("mission_id"), e.get("attempt", 1))
                 for e in fresh.get("evaluations", [])}
@@ -974,6 +996,48 @@ def _assistant_result(client: Any, session_id: str,
         if _result_marker(mission_id) in text:
             return {"message_id": item.get("id"), "text": text.strip()}
     return None
+
+
+def _stable_assistant_result(
+        client: Any, session_id: str, mission_id: str, *,
+        initial: Optional[dict[str, Any]],
+        sleep: Callable[[float], None], poll_seconds: float,
+        max_reads: int = 30, max_sleep: float = 2.0
+) -> Optional[dict[str, Any]]:
+    """Relê o resultado até texto/message_id estabilizarem com sessão idle.
+
+    Evita gravar a primeira parcial do streaming (falha de campo
+    30/12/2026: discovery de 39k chars gravado com 637 bytes).
+    """
+    previous = initial if isinstance(initial, dict) else None
+    if previous is None:
+        return initial
+    stable = 0
+    for _ in range(max_reads):
+        try:
+            current = _assistant_result(client, session_id, mission_id)
+        except Exception:
+            current = None
+        try:
+            evidence = _session_evidence(client, session_id)
+        except Exception:
+            evidence = {}
+        idle = (evidence.get("time") or {}).get("idle")
+        tokens = _tokens_total(evidence)
+        if current is not None:
+            same = (current.get("text") == previous.get("text")
+                    and current.get("message_id") ==
+                    previous.get("message_id"))
+            if same:
+                stable += 1
+            else:
+                stable = 0
+            previous = current
+            if stable >= 2 and idle and tokens > 0:
+                return current
+        if poll_seconds > 0:
+            sleep(min(poll_seconds, max_sleep))
+    return previous
 
 
 def _limit_error_in_messages(client: Any,
@@ -1757,6 +1821,15 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
         final = _final_evidence(client, session_id, sleep=sleep,
                                 poll_seconds=poll_seconds, clock=clock,
                                 deadline=deadline)
+    if result is not None:
+        result = _stable_assistant_result(
+            client, session_id, mission["mission_id"], initial=result,
+            sleep=sleep, poll_seconds=poll_seconds)
+        if result is not None:
+            try:
+                final = _session_evidence(client, session_id)
+            except Exception:
+                pass
     record["polling"] = {
         "timeout_seconds": timeout_seconds,
         "empty_grace_seconds": empty_grace_seconds,
@@ -2069,6 +2142,25 @@ def discard_mission(*, state_path: str, mission_id: str,
             "closure": closure, "posts": 0, "state_path": state_path}
 
 
+def _closed_response(record: dict[str, Any], closure: Any,
+                     mission_id: str, state_path: str, *,
+                     result: Any = None, idempotent: bool = False
+                     ) -> dict[str, Any]:
+    response = {
+        "mode": "close_unknown", "read_only_reconciliation": True,
+        "posts": 0, "mission_id": mission_id,
+        "agent": record.get("agent"),
+        "previous_state": (closure or {}).get("previous_state")
+        if isinstance(closure, dict) else None,
+        "state": record.get("state"), "closure": closure,
+        "result": result if result is not None else record.get("result"),
+        "state_path": state_path,
+    }
+    if idempotent:
+        response["idempotent"] = True
+    return response
+
+
 def close_unknown(client: Any, *, state_path: str, mission_id: str,
                   reason: Optional[str] = None,
                   results_dir: Optional[str] = None) -> dict[str, Any]:
@@ -2081,11 +2173,20 @@ def close_unknown(client: Any, *, state_path: str, mission_id: str,
     resultado aparecer, a missão fecha COMPLETED; senão fecha
     CLOSED_UNKNOWN com a evidência registrada, liberando o WIP.
     Nenhum POST é feito e a missão nunca volta a ser despachável.
+
+    A gravação ocorre sob ``_state_lock`` com rechecagem idempotente:
+    se outro processo já gravou ``closure`` (close_unknown/discard) ou
+    o estado terminal mais recente, o fechamento existente é preservado.
     """
     state = load_state(state_path)
     record = state["missions"].get(mission_id)
     if record is None:
         raise DispatchError(f"missão {mission_id!r} sem registro no estado")
+    if _record_closed(record) and record.get("state") in (
+            "CLOSED_UNKNOWN", "COMPLETED", "DISCARDED"):
+        return _closed_response(record, record.get("closure"), mission_id,
+                                state_path, result=record.get("result"),
+                                idempotent=True)
     previous_state = record.get("state")
     if previous_state not in CLOSABLE_STATES:
         raise DispatchError(
@@ -2098,42 +2199,62 @@ def close_unknown(client: Any, *, state_path: str, mission_id: str,
     if session_id:
         evidence = _session_evidence(client, session_id)
         result = _assistant_result(client, session_id, mission_id)
-    closure = {
-        "closed_at": _now(),
-        "previous_state": previous_state,
-        "reason": reason or "encerrado pelo operador após reconciliação",
-        "read_only_reconciliation": True,
-        "evidence": evidence,
-        "result_observed": result is not None,
-    }
-    record["closure"] = closure
-    if result is not None:
-        record["state"] = "COMPLETED"
-        record["result"] = result
-        record["evidence_final"] = evidence
-        _record_result_file(state_path, record, result, results_dir)
-        outcome = "success"
-    else:
-        record["state"] = "CLOSED_UNKNOWN"
-        outcome = "unknown"
-    record["block_reason"] = (
-        f"encerrado oficialmente de {previous_state} para "
-        f"{record['state']}: {closure['reason']}; sem reenvio, "
-        "WIP do agente liberado")
-    # Avaliação: registra se faltava (ex.: RUNNING interrompido) e
-    # anota o encerramento na existente, sem duplicar a contagem.
-    _record_evaluation(state, record, outcome=outcome, evidence=evidence,
-                       reason=record["block_reason"])
-    for evaluation in state["evaluations"]:
-        if evaluation.get("mission_id") == mission_id and \
-                evaluation.get("attempt", 1) == record.get("attempt", 1):
-            evaluation["closed_at"] = closure["closed_at"]
-            evaluation["closure_reason"] = closure["reason"]
-            evaluation["closed_from_state"] = previous_state
-            if result is not None:
-                evaluation["outcome"] = "success"
-    _write_state(state_path, state)
-    cycle_id = (record.get("coordinator") or {}).get("cycle_id")
+    with _state_lock(state_path):
+        fresh = load_state(state_path)
+        fresh_record = fresh["missions"].get(mission_id)
+        if fresh_record is None:
+            raise DispatchError(
+                f"missão {mission_id!r} sem registro no estado")
+        if _record_closed(fresh_record) and fresh_record.get("state") in (
+                "CLOSED_UNKNOWN", "COMPLETED", "DISCARDED"):
+            return _closed_response(
+                fresh_record, fresh_record.get("closure"), mission_id,
+                state_path, result=fresh_record.get("result"),
+                idempotent=True)
+        previous_state = fresh_record.get("state")
+        if previous_state not in CLOSABLE_STATES:
+            raise DispatchError(
+                f"missão {mission_id!r} está em {previous_state}; "
+                "--close-unknown só encerra UNKNOWN/RESULT_NOT_OBSERVED/"
+                "RUNNING/DISPATCHING reconciliados")
+        closure = {
+            "closed_at": _now(),
+            "previous_state": previous_state,
+            "reason": reason or "encerrado pelo operador após reconciliação",
+            "read_only_reconciliation": True,
+            "evidence": evidence,
+            "result_observed": result is not None,
+        }
+        fresh_record["closure"] = closure
+        if result is not None:
+            fresh_record["state"] = "COMPLETED"
+            fresh_record["result"] = result
+            fresh_record["evidence_final"] = evidence
+            _record_result_file(state_path, fresh_record, result, results_dir)
+            outcome = "success"
+        else:
+            fresh_record["state"] = "CLOSED_UNKNOWN"
+            outcome = "unknown"
+        fresh_record["block_reason"] = (
+            f"encerrado oficialmente de {previous_state} para "
+            f"{fresh_record['state']}: {closure['reason']}; sem reenvio, "
+            "WIP do agente liberado")
+        # Avaliação: registra se faltava (ex.: RUNNING interrompido) e
+        # anota o encerramento na existente, sem duplicar a contagem.
+        _record_evaluation(fresh, fresh_record, outcome=outcome,
+                           evidence=evidence,
+                           reason=fresh_record["block_reason"])
+        for evaluation in fresh["evaluations"]:
+            if evaluation.get("mission_id") == mission_id and \
+                    evaluation.get("attempt", 1) == \
+                    fresh_record.get("attempt", 1):
+                evaluation["closed_at"] = closure["closed_at"]
+                evaluation["closure_reason"] = closure["reason"]
+                evaluation["closed_from_state"] = previous_state
+                if result is not None:
+                    evaluation["outcome"] = "success"
+        _write_state_raw(state_path, fresh)
+    cycle_id = (fresh_record.get("coordinator") or {}).get("cycle_id")
     if cycle_id:
         try:
             import coord_seat_worktrees as _seats
@@ -2142,9 +2263,9 @@ def close_unknown(client: Any, *, state_path: str, mission_id: str,
             pass
     return {"mode": "close_unknown", "read_only_reconciliation": True,
             "posts": 0, "mission_id": mission_id,
-            "agent": record.get("agent"),
+            "agent": fresh_record.get("agent"),
             "previous_state": previous_state,
-            "state": record["state"], "closure": closure,
+            "state": fresh_record["state"], "closure": closure,
             "result": result, "state_path": state_path}
 
 

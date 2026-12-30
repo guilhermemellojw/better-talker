@@ -777,6 +777,71 @@ class MeasurementFixesTest(DispatcherTest):
         self.assertNotIn("question_denied",
                          state["missions"]["MISS-TESTE-001"])
 
+    def test_close_unknown_guard_against_delayed_dispatch_state(self):
+        state = {"missions": {"MISS-TESTE-001": {
+            "mission_id": "MISS-TESTE-001", "agent": "A",
+            "state": "RUNNING", "session_id": "ses_p13",
+            "task_type": "docs", "attempt": 1,
+            "model": {"ref": "opencode/hy4-flash-free"}}},
+            "evaluations": [], "model_limits": {}}
+        disp._write_state(self.state, state)
+        stale = disp.load_state(self.state)  # snapshot atrasado da thread
+        closed = disp.close_unknown(
+            FakeClient(), state_path=self.state,
+            mission_id="MISS-TESTE-001", reason="fechamento externo")
+        self.assertEqual(closed["state"], "CLOSED_UNKNOWN")
+        disp._save_dispatch_state(self.state, stale, "MISS-TESTE-001")
+        fresh = disp.load_state(self.state)
+        record = fresh["missions"]["MISS-TESTE-001"]
+        self.assertEqual(record["state"], "CLOSED_UNKNOWN")
+        self.assertEqual(record["closure"]["reason"], "fechamento externo")
+        # Feche de novo é idempotente e preserva o mesmo closure.
+        again = disp.close_unknown(
+            FakeClient(), state_path=self.state,
+            mission_id="MISS-TESTE-001", reason="outro motivo")
+        self.assertEqual(again["state"], "CLOSED_UNKNOWN")
+        self.assertTrue(again.get("idempotent"))
+        self.assertEqual(again["closure"]["closed_at"],
+                         record["closure"]["closed_at"])
+        self.assertEqual(again["closure"]["reason"], "fechamento externo")
+
+    def test_streaming_result_waits_for_stable_final_text(self):
+        import hashlib
+
+        class StreamingClient(FakeClient):
+            def __init__(self):
+                super().__init__()
+                self.message_reads = 0
+
+            def request(self, method, path, body=None):
+                if method == "GET" and "/message" in path and self.prompted:
+                    self.message_reads += 1
+                    if self.message_reads <= 1:
+                        text = "RESULTADO MISS-TESTE-001\nparcial"
+                    else:
+                        text = "RESULTADO MISS-TESTE-001\n" + (
+                            "completo " * 400)
+                    return 200, {"data": [{
+                        "id": "msg_stream", "type": "assistant",
+                        "content": [{"type": "text", "text": text}]}]}
+                return super().request(method, path, body)
+
+        self.enqueue()
+        client = StreamingClient()
+        outcome = self.dispatch(client)
+        self.assertEqual(outcome["state"], "COMPLETED")
+        record = disp.load_state(self.state)["missions"]["MISS-TESTE-001"]
+        expected = ("RESULTADO MISS-TESTE-001\n" +
+                    ("completo " * 400)).strip()
+        self.assertEqual(record["result"]["text"], expected)
+        with open(record["result_file"], encoding="utf-8") as fh:
+            content = fh.read()
+        self.assertIn("completo completo", content)
+        self.assertNotIn("parcial", content)
+        self.assertEqual(
+            record["result_sha256"],
+            hashlib.sha256(expected.encode("utf-8")).hexdigest())
+
     def test_question_denied_detection_reinforces_permission_endpoint(self):
         class Client:
             def request(self, method, path, body=None):
