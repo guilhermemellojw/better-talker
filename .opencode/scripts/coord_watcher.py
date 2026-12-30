@@ -56,11 +56,12 @@ def cleanup_backlog():
     if not removed:
         return
     branch = "docs/limpeza-backlog-" + "-".join(sorted(set(removed))).lower()
-    atual = subprocess.run(["git", "branch", "--show-current"], cwd=REPO,
-                           capture_output=True, text=True).stdout.strip()
-    subprocess.run(["git", "checkout", "-B", branch, "origin/main"],
+    wt = Path("/tmp/bt-limpeza")
+    subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
                    cwd=REPO, capture_output=True, text=True)
-    (REPO / "docs/operations/BACKLOG.md").write_text(text, encoding="utf-8")
+    subprocess.run(["git", "worktree", "add", "-B", branch, str(wt),
+                    "origin/main"], cwd=REPO, capture_output=True, text=True)
+    (wt / "docs/operations/BACKLOG.md").write_text(text, encoding="utf-8")
     for cmd in (["git", "add", "docs/operations/BACKLOG.md"],
                 ["git", "commit", "-m",
                  "docs(backlog): remove itens concluídos " +
@@ -69,10 +70,9 @@ def cleanup_backlog():
                 ["gh", "pr", "create", "--title",
                  "Backlog: remove " + ", ".join(sorted(set(removed))),
                  "--body", "Limpeza automática após merge."]):
-        subprocess.run(cmd, cwd=REPO, capture_output=True, text=True)
-    if atual:
-        subprocess.run(["git", "checkout", atual], cwd=REPO,
-                       capture_output=True, text=True)
+        subprocess.run(cmd, cwd=wt, capture_output=True, text=True)
+    subprocess.run(["git", "worktree", "remove", "--force", str(wt)],
+                   cwd=REPO, capture_output=True, text=True)
     print("limpeza backlog", removed, flush=True)
 
 
