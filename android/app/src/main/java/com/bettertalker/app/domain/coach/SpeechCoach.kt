@@ -45,6 +45,10 @@ fun buildCoachFeedback(
     val highWpm = target + 20
     val coveragePercent = metrics.coveragePercent.coerceIn(0, 100)
     val hasSpeech = metrics.spokenWords > 0
+    // A transcrição só sustenta ritmo (wpm), cobertura e muletas quando a
+    // amostra é suficiente e há fala reconhecida; o tempo medido pelo
+    // relógio continua válido independentemente do STT.
+    val transcriptReliable = metrics.hasEnoughSpeech && hasSpeech
     // Amostra curta/STT que perdeu fala: não julgar ritmo nem cobertura.
     if (!metrics.hasEnoughSpeech) {
         return CoachFeedback(
@@ -65,14 +69,14 @@ fun buildCoachFeedback(
             transcriptReliable = false,
         )
     }
-    val tooFast = hasSpeech && metrics.wpm > highWpm
-    val tooSlow = hasSpeech && metrics.wpm > 0 && metrics.wpm < lowWpm
+    val tooFast = transcriptReliable && metrics.wpm > highWpm
+    val tooSlow = transcriptReliable && metrics.wpm > 0 && metrics.wpm < lowWpm
     val targetSec = targetMinutes.coerceAtLeast(0) * 60
     // Ensaio de um trecho: cobertura do texto completo e “abaixo da meta”
     // não se aplicam (o usuário parou de propósito).
     val partial = targetSec > 0 && metrics.speechDurationSec < targetSec / 2
-    val lowCoverage = hasSpeech && !partial && coveragePercent < 80
-    val manyFillers = hasSpeech && metrics.fillerTotal > 2
+    val lowCoverage = transcriptReliable && !partial && coveragePercent < 80
+    val manyFillers = transcriptReliable && metrics.fillerTotal > 2
     val tooLong = hasSpeech && targetSec > 0 && metrics.speechDurationSec > targetSec + 30
     val tooShort = !partial && hasSpeech && targetSec > 0 &&
         metrics.speechDurationSec < targetSec - 30
