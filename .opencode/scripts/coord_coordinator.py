@@ -385,18 +385,18 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
             f"RESSALVAS' ou 'RESULTADO {mission_id} — Veredito: "
             "REPROVADO' — nunca só no fim, para um corte da "
             "resposta não perder o essencial. Depois detalhe "
-            "critério a critério, com correção pontual sugerida "
-            "para cada defeito, sem aplicar. Não aprove por "
+            "critério a critério, listando TODOS os defeitos como grafo: "
+            "cada defeito é um nó com arquivo/linhas e dependências de outros nós, sem aplicar. Não aprove por "
             f"cortesia.\n\nResultado anterior:\n{excerpt}")
         scope = f"somente leitura; revisão independente do {item['id']}"
         profile, permissions = "read_only", None
     else:  # correcao
         instructions = common + (
-            "Correção pontual a partir da revisão anterior (abaixo): "
-            "corrija somente os defeitos apontados, nos paths "
+            "Correção agrupada do grafo de defeitos da revisão anterior (abaixo): "
+            "corrija TODOS os defeitos do grafo numa única missão, nos paths "
             "declarados, sem ampliar o delta. Nova revisão será de "
             f"outro agente.\n\nRevisão anterior:\n{excerpt}")
-        scope = f"escrita somente em {paths_text}; correção pontual"
+        scope = f"escrita somente em {paths_text}; correção agrupada"
         profile = "declared"
         permissions = _declared_permissions(worktree, paths)
     if stage == "revisao":
