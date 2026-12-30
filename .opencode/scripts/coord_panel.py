@@ -314,7 +314,7 @@ def _agent_scene(snap: dict) -> str:
  {''.join(avatars)}
 </div>
 <div id=live hidden><button id=live-close>fechar</button><button id=live-down hidden>↓</button>
- <h3 id=live-title></h3><div id=live-body></div></div>
+ <h3 id=live-title></h3><div id=live-stats class=muted></div><div id=live-body></div></div>
 <script>
 const SPOTS={{A:[300,215],B:[470,215]}};
 const IDLE={{A:[215,300],B:[555,300]}};
@@ -371,6 +371,10 @@ window.abrirLive=function(id){{
  const body=document.getElementById('live-body');
  const load=async()=>{{const r=await fetch('/api/session?mission='+
    encodeURIComponent(id)); const j=await r.json();
+  if(j.stats)document.getElementById('live-stats').textContent=
+   [j.stats.modelo,'ferramentas '+j.stats.ferramentas,
+    j.stats.tokens?('tokens '+JSON.stringify(j.stats.tokens)):'',
+    j.stats.sessao].filter(Boolean).join(' · ');
   const esc=t=>String(t||'').replace(/[&<>]/g,c=>(
    {{'&':'&amp;','<':'&lt;','>':'&gt;'}}[c]));
   body.innerHTML=j.ok?[...j.parts].reverse().map(p=>{{
@@ -672,7 +676,14 @@ def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
                     "status": state_part.get("status"),
                     "input": state_part.get("input"),
                 })
-    return {"ok": True, "mission_id": mission_id, "parts": parts}
+    stats = {
+        "modelo": mission.get("model") or mission.get("model_id"),
+        "tokens": mission.get("tokens") or mission.get("usage"),
+        "ferramentas": sum(1 for x in parts if x["type"] == "tool"),
+        "sessao": session_id,
+    }
+    return {"ok": True, "mission_id": mission_id, "parts": parts,
+            "stats": stats}
 
 
 MANIFEST = {
