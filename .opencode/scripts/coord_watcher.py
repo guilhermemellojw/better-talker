@@ -79,6 +79,18 @@ def cleanup_backlog():
                    cwd=REPO, capture_output=True, text=True)
     print("limpeza backlog", removed, flush=True)
 
+
+def sync_backlog():
+    """Sincroniza backlog local com origin/main (30/12/2026)."""
+    subprocess.run(["git", "fetch", "-q", "origin", "main"], cwd=REPO,
+                   capture_output=True, text=True)
+    show = subprocess.run(
+        ["git", "show", "origin/main:docs/operations/BACKLOG.md"],
+        cwd=REPO, capture_output=True, text=True)
+    if show.returncode == 0 and show.stdout:
+        (REPO / "docs/operations/BACKLOG.md").write_text(
+            show.stdout, encoding="utf-8")
+
 def auto_approve():
     """Aprova propostas sozinho (autorizado por Guilherme em 30/12/2026)."""
     if (STATE / "PAUSED").exists() or (STATE / "dispatcher/PAUSED").exists():
@@ -135,6 +147,7 @@ def main():
         repetition_guard()
         auto_approve()
         cleanup_backlog()
+        sync_backlog()
         time.sleep(60)
 
 
