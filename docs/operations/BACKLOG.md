@@ -166,10 +166,7 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 |---|---|---|---|---|
 | 1 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
 | 2 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
-| 3 | BL-096 elegibilidade de card / referente AI-09 (#96) | TRUST | P1* | pronto |
-| 4 | BL-102 referente persistido validado por hash (#102) | TRUST | P1* | pronto |
 | 5 | BL-090 ProviderSource, seam de testabilidade (#90) | correção | P1 | pronto |
-| 6 | BL-109 captura de mic sem falso positivo (#109) | correção/UX | P1 | pronto |
 | 7 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | bloqueado (#109) |
 | 8 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
 | 9 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
@@ -184,42 +181,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 ## Itens
 
 
-
-### BL-096 — Elegibilidade de card e referente AI-09 (PR #96)
-
-- **Tipo/prioridade:** TRUST · P1, candidato a P0
-- **Valor:** `usableForFinalUse` comparava payload integral contra
-  texto extraído e esvaziava `eligibleCardCopyText`; correção usa
-  representação canônica mantendo hash/identidade/cancelado/
-  adulteração verificados, e `applyCard` bloqueia canceladas.
-- **Risco:** alto (TRUST). Delta contra a base: +132/−6, 6 arquivos
-  (inclui teste físico; extrair o núcleo unitário).
-- **Dependências:** nenhuma; um TRUST por vez.
-- **Paths prováveis:** `data/copilot/DeliveryContent.kt`,
-  `DeliveryProvenance.kt`, `ui/copilot/CopilotViewModel.kt`, teste
-  `P16CardReferentTest` equivalente.
-- **Critério de aceite:** card elegível copia o texto canônico; card
-  cancelado/adulterado nunca aplica; provas negativas dos dois lados.
-- **Evidência:** template TRUST completo, revisão independente.
-- **Estado/próxima ação:** `pronto` — após BL-093 ou em paralelo com
-  revisor distinto, nunca dois TRUST no mesmo ciclo.
-- **Decisão de Guilherme:** só o merge, salvo mudança de política.
-
-### BL-102 — Referente AI-09 rederivado e validado por hash (PR #102)
-
-- **Tipo/prioridade:** TRUST · P1, candidato a P0
-- **Valor:** referente rederivado do payload persistido e validado
-  contra o hash da proveniência — proveniência, não cosmética. Não
-  fechar sem reaplicar: perder isso reabre o defeito.
-- **Risco:** alto (TRUST). Delta contra a base: +101/−7, 4 arquivos.
-- **Dependências:** nenhuma; um TRUST por vez.
-- **Paths prováveis:** `ui/copilot/CopilotViewModel.kt`, teste
-  `P21_1ImmediateReferentTest` equivalente.
-- **Critério de aceite:** referente restaurado só é aceito com hash
-  conferindo; divergência falha segura e é dita como tal.
-- **Evidência:** template TRUST completo, revisão independente.
-- **Estado/próxima ação:** `pronto` — na sequência dos TRUST.
-- **Decisão de Guilherme:** só o merge, salvo mudança de política.
 
 ### BL-090 — ProviderSource: seam de testabilidade (PR #90)
 
@@ -243,30 +204,6 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Estado/próxima ação:** `pronto` — diagnóstico de equivalência
   contra a main atual.
 - **Decisão de Guilherme:** só o merge.
-
-### BL-109 — Captura de mic sem falso positivo (PR #109)
-
-- **Tipo/prioridade:** correção/UX · P1
-- **Valor:** captura silenciada/revogada (appops) deixava a UI em
-  "Ouvindo… 00:00" sem mensagem acionável; a versão P40-C substitui o
-  guard rejeitado por evidência positiva. Treino/Palco é caminho
-  crítico do beta.
-- **Risco:** alto pelo tamanho e pela validação física. Delta contra
-  a base: +3.421/−119, 30 arquivos (Stage/SpeechCoach/métricas).
-  Item de produto mais pesado da fila; não mergear sem validação
-  física autorizada.
-- **Dependências:** nenhuma para o diagnóstico; validação no A34
-  autorizada por Guilherme em 29/12/2026. Destrava BL-115.
-- **Paths prováveis:** `data/voice/*`, `domain/coach/*`,
-  `ui/stage/*` e testes correspondentes.
-- **Critério de aceite:** mic indisponível produz estado honesto e
-  acionável, nunca "ouvindo" falso; regressões de voz/Stage verdes;
-  roteiro físico executado ou declarado não executado.
-- **Evidência:** diagnóstico de extração do delta P39-C/P40-C,
-  revisão independente, CI verde, validação física quando autorizada.
-- **Estado/próxima ação:** `pronto` para diagnóstico de extração;
-  implementação só com plano de fatiamento se o delta não couber num
-  ciclo revisável.
 
 ### BL-115 — Feedback do ensaio em blocos acionáveis (PR #115)
 
