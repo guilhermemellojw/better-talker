@@ -4349,10 +4349,13 @@ class HandlerHttpTest(unittest.TestCase):
 
     def test_get_routes_and_apis(self):
         for path in ("/", "/projetos", "/projetos/bt", "/projetos/ha",
-                     "/agentes", "/atencao", "/historico"):
+                     "/atencao", "/historico"):
             status, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertIn("Central de operações", body, path)
+        # /agentes: redirect leve para /projetos (links preservados).
+        status, body = self.get("/agentes")
+        self.assertEqual(status, 302, "/agentes")
         status, body = self.get("/projetos/bt")
         self.assertIn("Better Talker — painel de aprovação", body)
         self.assertIn('name="project" value="bt"', body)
@@ -4453,7 +4456,8 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertIn("url.pathname.startsWith('/api/')", body)
         status, body = self.get("/manifest.webmanifest")
         manifest = json.loads(body)
-        self.assertEqual(len(manifest["shortcuts"]), 4)
+        # C.3: /agentes removido da nav/manifest (redirect para /projetos); shortcuts = 3
+        self.assertEqual(len(manifest["shortcuts"]), 3)
         self.assertIn("maskable", manifest["icons"][0]["purpose"])
         status, body = self.get("/")
         self.assertIn('href="/static/panel.css?v=', body)
@@ -5339,7 +5343,7 @@ class OfficeCorteE1Test(unittest.TestCase):
         self.assertIn('data-attention-strip', empty)
         self.assertIn('hud-attention-btn calm', empty)
         self.assertIn('data-attention-count="0"', empty)
-        self.assertIn('0</span> <span class="hud-attention-text">precisa de você',
+        self.assertIn('0</span> <span class="hud-attention-text">itens precisam de você',
                       empty)
         self.assertIn('data-attention-empty', empty)
         self.assertNotIn('Nada aguardando decisão agora</p>', empty)

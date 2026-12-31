@@ -7384,14 +7384,15 @@ def _attention_strip_html(snap: dict, project: dict | None = None, *,
     paused = bool((snap or {}).get("paused"))
     count = len(items)
     count_cls = "warn" if count else "calm"
-    count_label = f"{count} precisa de você" if count != 1 else "1 precisa de você"
+    count_noun = "item precisa" if count == 1 else "itens precisam"
+    count_label = f"{count} {count_noun} de você"
     count_button = (
         f'<button type="button" class="hud-attention-btn {count_cls}" '
         f'data-attention-count="{count}" data-drawer-open="decisions" '
         f'aria-label="{_esc(count_label)}. Abrir Mesa de Decisões" '
-        f'title="{_esc(count_label)}">'
+        f'title="{_esc(count_label)} — abrir Mesa de Decisões">'
         f'<span class="hud-attention-number">{count}</span> '
-        f'<span class="hud-attention-text">precisa de você</span></button>')
+        f'<span class="hud-attention-text">{"item precisa de você" if count == 1 else "itens precisam de você"}</span></button>')
     mentor_pill = ""
     if mentor_count:
         mentor_pill = (
@@ -9703,11 +9704,12 @@ PAGE_JS = r"""
     const btn = $('[data-attention-count]');
     if (btn) {
       btn.dataset.attentionCount = String(count);
-      const label = count === 1 ? '1 precisa de você' : (count + ' precisa de você');
+      const noun = count === 1 ? 'item precisa' : 'itens precisam';
+      const label = count + ' ' + noun + ' de você';
       const num = btn.querySelector('.hud-attention-number');
       if (num) num.textContent = String(count);
       const txt = btn.querySelector('.hud-attention-text');
-      if (txt) txt.textContent = count === 1 ? 'precisa de você' : 'precisa de você';
+      if (txt) txt.textContent = count === 1 ? 'item precisa de você' : 'itens precisam de você';
       btn.classList.toggle('warn', count > 0);
       btn.classList.toggle('calm', count <= 0);
       btn.setAttribute('aria-label', label + '. Abrir Mesa de Decisões');
@@ -11730,14 +11732,12 @@ def _render_shell(*, title: str, page: str, active: str,
     nav_links = "".join([
         _nav_link("/", "🏢", "Sala", "office", active),
         _nav_link("/projetos", "📁", "Projetos", "projects", active),
-        _nav_link("/agentes", "🤖", "Agentes", "agents", active),
         _nav_link("/atencao", "⚠️", "Atenção", "attention", active, attention_count),
         _nav_link("/historico", "🕘", "Histórico", "history", active),
     ])
     bottom_links = "".join([
         _bottom_link("/", "🏢", "Sala", "office", active),
         _bottom_link("/projetos", "📁", "Projetos", "projects", active),
-        _bottom_link("/agentes", "🤖", "Agentes", "agents", active),
         _bottom_link("/atencao", "⚠️", "Atenção", "attention", active, attention_count),
         _bottom_link("/historico", "🕘", "Histórico", "history", active),
     ])
@@ -12414,7 +12414,7 @@ MANIFEST = {
         {"name": "Sala", "short_name": "Sala", "url": "/"},
         {"name": "Atenção", "short_name": "Atenção", "url": "/atencao"},
         {"name": "Projetos", "short_name": "Projetos", "url": "/projetos"},
-        {"name": "Agentes", "short_name": "Agentes", "url": "/agentes"},
+
     ],
 }
 
@@ -14391,10 +14391,11 @@ class Handler(BaseHTTPRequestHandler):
             self._write(page.encode(), "text/html; charset=utf-8")
             return
         if path == "/agentes":
-            registry = safe_load_projects()
-            overview = collect_overview(registry)
-            page = _render_agents_page(registry, overview)
-            self._write(page.encode(), "text/html; charset=utf-8")
+            # Redirect leve: assentos vivem em /projetos (links existentes preservados).
+            self.send_response(302)
+            self.send_header("Location", "/projetos")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
             return
         if path == "/atencao":
             registry = safe_load_projects()

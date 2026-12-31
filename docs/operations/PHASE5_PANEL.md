@@ -335,3 +335,12 @@ OpenChamber) e pensar em PWA.
   `document.hidden`.
 - **Rótulo canônico:** monitor ao vivo passa a exibir “Tarefas de hoje”
   (tooltip mantém “Tasks TV”).
+
+## PR C.3 — dedupe/rotas/legibilidade (residual)
+
+- **Rotas:** `/agentes` redireciona (302) para `/projetos` (links preservados;
+  conteúdo de assentos permanece acessível no contexto de projetos/sala).
+  `/hoje` permanece como visão geral canônica.
+- **Legibilidade/UX (pontos tocados):** pluralização PT-BR no HUD de atenção
+  ("1 item precisa..." / "N itens precisam..."), alinhada no JS de refresh.
+- **Sem regressão:** lazy-load/refresh incremental preservados (C.1/C.2).
