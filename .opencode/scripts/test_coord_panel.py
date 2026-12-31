@@ -1718,6 +1718,60 @@ class ApproveBatchTest(unittest.TestCase):
         self.assertEqual(len(audit[-1]["mission_ids"]), 1)
 
 
+    def test_batch_accepts_real_coordinator_boilerplate_but_rejects_positive_term(self):
+        import coord_coordinator as coord
+        base_mission = {
+            "worktree": str(self.workers[1]),
+            "paths": ["docs/operations/GUIA.md"],
+            "source": None,
+            "result_text": None,
+            "state": {"missions": {}},
+            "queue_dir": str(self.root / "queue"),
+            "default_model_ref": None,
+        }
+        safe_item = {
+            "id": "PROOF-DOCS1",
+            "title": "Conferir clareza da documentação sem BUILD",
+            "acceptance": "Apontar melhoria objetiva no doc.",
+            "decision": "",
+        }
+        safe = coord.build_mission(
+            item=safe_item, stage="diagnostico", agent="A",
+            worktree=str(self.workers[1]),
+            paths=["docs/operations/GUIA.md"], source=None,
+            result_text=None, cycle_id="PROOF-DOCS1-ciclo-1", step=1,
+            state={"missions": {}}, queue_dir=str(self.root / "queue"))
+        self.assertIn("sem commit, sem push, sem PR, sem merge, "
+                      "sem schema/TRUST/release", safe["instructions"])
+        self._write_proposal_raw("real-safe", {
+            "action": "propose", "proposal_id": "real-safe",
+            "item_id": "PROOF-DOCS1", "stage": "diagnostico",
+            "agent": "A", "cycle_id": "PROOF-DOCS1-ciclo-1", "step": 1,
+            "mission": safe,
+        })
+        positive_item = dict(safe_item, id="PROOF-DOCS2")
+        positive = coord.build_mission(
+            item=positive_item, stage="diagnostico", agent="B",
+            worktree=str(self.workers[2]),
+            paths=["docs/operations/GUIA.md"], source=None,
+            result_text=None, cycle_id="PROOF-DOCS2-ciclo-1", step=1,
+            state={"missions": {}}, queue_dir=str(self.root / "queue"))
+        positive["instructions"] += (
+            "\nObservação: o ajuste também precisa de merge manual.")
+        self._write_proposal_raw("real-positive", {
+            "action": "propose", "proposal_id": "real-positive",
+            "item_id": "PROOF-DOCS2", "stage": "diagnostico",
+            "agent": "B", "cycle_id": "PROOF-DOCS2-ciclo-1", "step": 1,
+            "mission": positive,
+        })
+        result = coord_panel.approve_batch(self.root, max_items=2)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mission_ids"], [safe["mission_id"]])
+        skipped = {s["file"]: s["reason"] for s in result["skipped"]}
+        self.assertIn("termo de escalação", skipped["real-positive.json"])
+        self.assertIn("merge", skipped["real-positive.json"])
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading

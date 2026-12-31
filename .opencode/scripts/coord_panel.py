@@ -5909,7 +5909,16 @@ def _batch_text_blob(proposal: dict, mission: dict) -> str:
         value = mission.get(key)
         if value is not None:
             parts.append(str(value))
-    return _norm_text(" ".join(parts))
+    blob = " ".join(_norm_text(" ".join(parts)).split())
+    # O template padrão do coordenador contém a cláusula negativa
+    # "sem commit, sem push, sem PR, sem merge, sem schema/TRUST/release".
+    # Ela é uma proibição (não uma decisão pendente) e não pode fazer
+    # toda proposta legítima cair na política de escalação. Removemos
+    # apenas essa cláusula exata antes de procurar termos de escalação.
+    blob = re.sub(
+        r"sem commit, sem push, sem pr, sem merge, "
+        r"sem schema/trust/release\.?", " ", blob)
+    return " ".join(blob.split())
 
 
 def _batch_is_paid_override(validated: dict, mission: dict) -> bool:
