@@ -1819,6 +1819,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         project, snap=snap, decisions=decisions, config=cfg,
         attention_count=_decision_attention_count(decisions))
     avatars = []
+    worker_tiles = []
     desks = []
     seat_positions = {}
     active_delegations = []
@@ -1862,8 +1863,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
                 "seat_id": seat_id, "mission_id": mission_id,
                 "role_label": role_label, "left": left, "top": top,
             })
-        avatars.append(
-            f'<button type="button" class="{cls}" '
+        avatar_html = (
+            f'<button type="button" class="{cls} hrm-doll" '
             f'data-seat="{_esc(seat_id)}" '
             f'data-model="{_esc(model_label)}" '
             f'data-state="{_esc(state)}" '
@@ -1877,8 +1878,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'aria-label="Modelo do assento {_esc(seat_id)}" '
             f'aria-describedby="seat-role-{_esc(seat_id)}" '
             f'title="Modelo do assento {_esc(seat_id)} · papel '
-            f'{_esc(role_label)}{_esc(detail)}" '
-            f'style="left:{left};top:{top}">{bubble}'
+            f'{_esc(role_label)}{_esc(detail)}">{bubble}'
             '<span class="head" aria-hidden="true"><span class="hair"></span>'
             '<span class="face"><span class="eyes"></span>'
             '<span class="mouth"></span></span></span>'
@@ -1893,7 +1893,22 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'<span class="doll-prop" data-doll-prop aria-hidden="true">'
             f'{_esc(_doll_prop(state))}</span>'
             f'<span class="doll-role" id="seat-role-{_esc(seat_id)}" '
-            f'data-role-label>{_esc(role_label)}</span></button>')
+            f'data-role-label>{_esc(role_label)}</span></button>'
+        )
+        worker_tiles.append(
+            f'<article class="hrm-worker-tile state-{_esc(state)}" '
+            f'data-hrm-worker="{_esc(seat_id)}" '
+            f'data-hrm-state="{_esc(state)}">'
+            '<div class="hrm-tile-top">'
+            f'<span class="hrm-tile-name">'
+            f'{_esc(seat.get("label") or seat_id)}</span>'
+            f'<span class="badge">{_esc(_SEAT_STATE_LABELS.get(state, state))}'
+            '</span></div>'
+            f'<div class="hrm-tile-stage">{avatar_html}</div>'
+            '<div class="hrm-tile-bottom">'
+            f'<span class="seat-role">{_esc(role_label)}</span>'
+            f'<span class="mono hrm-tile-model">{_esc(model_label)}</span>'
+            '</div></article>')
     status_items = []
     timeline_blocks = []
     dossier_blocks = []
@@ -2106,141 +2121,194 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         '<path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs>'
         + "".join(defs) + '</svg>')
     coord_explain_html = _coordination_explain_html(coord_state)
+    attention_strip = _attention_strip_html(snap, project)
+    usage_bar = _daily_usage_bar_html(snap)
+    tasks_board = _tasks_board_html(today_data, project)
+    budget = _budget_html(snap)
+    queue_block = _queue_block(snap)
+    repo_path = (project or {}).get("repo_path")
+    backlog = _backlog_html(Path(repo_path)) if repo_path else ""
+    attention = _attention_html(snap, project, include_decisions=False)
+    prs = _prs_html(snap)
+    missions = _missions_html(snap)
+    missions_tools = _missions_tools(snap)
+    results = _results_html(snap, project_id)
+    mission_count = len(snap.get("missions") or [])
+    results_count = len(snap.get("results") or [])
+    today_counts = today_data.get("counts") if isinstance(
+        today_data.get("counts"), dict) else {}
+    today_total = int(today_counts.get("total") or 0)
     return f"""
-<section class="panel scene-panel project-room lighting-{overall}" id="house"
+<section class="panel scene-panel project-room hrm-floor lighting-{overall}" id="house"
  data-lighting="{_esc(overall)}" data-region-inner="room"
- data-office-first="1" data-zone-drawers="decisions,mentor,infra,archive,timeline"
+ data-office-first="1" data-hrm-floor="1"
+ data-zone-drawers="decisions,mentor,infra,archive,timeline,ops"
  aria-labelledby="scene-title">
- <div class="section-head"><h2 id="scene-title">Sala do projeto{subtitle}</h2>
-  <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span></div>
- <div class="zone-drawer-nav" data-zone-drawer-nav role="group"
-  aria-label="Zonas da sala em drawers">
-  <button type="button" class="btn btn-sm btn-secondary"
-   data-drawer-open="decisions" aria-controls="zone-decisions"
-   aria-expanded="false">Mesa de Decisões {decision_pill}</button>
-  <button type="button" class="btn btn-sm btn-secondary"
-   data-drawer-open="mentor" aria-controls="zone-decisions"
-   aria-expanded="false">Mentor / Supervisor</button>
-  <button type="button" class="btn btn-sm btn-secondary"
-   data-drawer-open="infra" aria-controls="zone-infra"
-   aria-expanded="false">Build/Infra
-   <span class="pill">{_esc(area_lighting['infra'])}</span></button>
-  <button type="button" class="btn btn-sm btn-secondary"
-   data-drawer-open="archive" aria-controls="zone-archive"
-   aria-expanded="false">Arquivo
-   <span class="pill">{_esc(archive_count)}</span></button>
-  <button type="button" class="btn btn-sm btn-secondary"
-   data-drawer-open="timeline" aria-controls="zone-timeline"
-   aria-expanded="false">Linha do tempo
-   <span class="pill" data-timeline-count-pill>{timeline_count}</span></button>
+ <div class="hrm-hud project-hud" data-hrm-hud data-project-hud
+  aria-label="HUD da sala">
+  <div id="attention-strip-region" data-region="attention-strip">{attention_strip}</div>
+  <div id="usage-region" data-region="usage" class="hud-usage">{usage_bar}</div>
  </div>
- <div class="room-zones">
-  <section class="room-zone area-stations lighting-{area_lighting['stations']}"
-   data-area="stations" data-lighting="{area_lighting['stations']}"
-   aria-labelledby="area-stations-title">
-   <div class="zone-head"><h3 id="area-stations-title">Estações worker</h3>
-    <span class="pill">{len(seats)} assento(s)</span></div>
-   <ul class="seat-mobile-list" data-seat-mobile-list
-    aria-label="Estações worker em cartões">{"".join(seat_mobile_cards)}</ul>
-   <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
-    data-mobile-room-toggle aria-expanded="false"
-    aria-controls="station-stage">Ver sala</button>
-   <div class="room-frame">
-    <div class="room-frame-band">
-     <div class="room-tags" aria-label="Resumo da sala">
-      <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
-      <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
-      <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
-     </div>
-     {tv_html}
-    </div>
-    <div class="scene-wrap station-floor" id="station-stage">
-     <svg class="room-svg station-svg" viewBox="0 0 760 380" aria-hidden="true">
-      <polygon points="380,30 720,190 380,350 40,190" fill="#b98a5a"/>
-      <polygon points="380,60 660,190 380,330 100,190" fill="#cfa06e"/>
-      <polygon points="40,190 380,30 380,110 40,270" fill="#7d94ad"/>
-      <polygon points="720,190 380,30 380,110 720,270" fill="#93a9c0"/>
-      {''.join(desks)}
-     </svg>
-     {delegation_svg}
-     <div class="scene-overlay">
-      {coord_button}
-      {''.join(avatars)}
-     </div>
-    </div>
+ <section class="room-zone hrm-rails lighting-{area_lighting['stations']}"
+  data-area="stations" data-hrm-rails data-lighting="{area_lighting['stations']}"
+  aria-labelledby="hrm-rails-title">
+  <div class="hrm-region-head"><h3 id="hrm-rails-title">TRILHOS · OPERÁRIOS</h3>
+   <span class="pill">{len(seats)} assento(s)</span></div>
+  <ul class="seat-mobile-list" data-seat-mobile-list
+   aria-label="Estações worker em cartões">{"".join(seat_mobile_cards)}</ul>
+  <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
+   data-mobile-room-toggle aria-expanded="false"
+   aria-controls="hrm-grid-floor">Ver sala</button>
+  <div class="hrm-floor-grid station-floor" id="hrm-grid-floor"
+   data-hrm-grid aria-label="Piso em grade com trilhos e operários">
+   {delegation_svg}
+   <div class="hrm-coordination-tile" data-hrm-coordination>
+    <span class="hrm-tile-caption">COORDENAÇÃO</span>
+    {coord_button}
    </div>
+   {''.join(worker_tiles)}
+  </div>
+ </section>
+ <div class="hrm-side">
+  <section class="hrm-program" data-hrm-program
+   aria-labelledby="hrm-program-title">
+   <div class="hrm-region-head"><h3 id="hrm-program-title">PROGRAMA</h3>
+    <span class="pill">{today_total} tarefa(s) hoje</span></div>
+   {tv_html}
   </section>
-  <section class="room-zone zone-drawer seat-drawer"
-   id="zone-seat" data-zone-drawer="seat" role="dialog"
-   aria-modal="true" aria-labelledby="area-seat-title" hidden>
-   <div class="zone-head"><h3 id="area-seat-title">Assento</h3>
-    <div class="zone-head-actions">
-     <button type="button" class="btn-icon zone-drawer-close"
-      data-drawer-close aria-label="Fechar assento">✕</button></div></div>
-   <ul class="seat-status seat-switcher" id="seat-status" aria-live="polite"
-    aria-label="Estado dos assentos">{"".join(status_items)}</ul>
-   <div class="seat-detail-list">{"".join(seat_detail_blocks)}</div>
-  </section>
-  <section class="room-zone zone-drawer area-decisions lighting-{area_lighting['decisions']}"
-   id="zone-decisions" data-area="decisions" data-zone-drawer="decisions"
-   data-lighting="{area_lighting['decisions']}" role="dialog"
-   aria-modal="true" aria-labelledby="area-decisions-title" hidden>
-   <div class="zone-head"><h3 id="area-decisions-title">Mesa de Decisões</h3>
-    <div class="zone-head-actions">{decision_pill}
-     <button type="button" class="btn-icon zone-drawer-close"
-      data-drawer-close aria-label="Fechar Mesa de Decisões">✕</button></div></div>
-   <div class="drawer-section-tabs" data-drawer-tabs role="group"
-    aria-label="Seções da Mesa de Decisões">
-    <button type="button" class="drawer-tab active" role="tab"
-     aria-selected="true" aria-controls="decisions-block"
-     data-drawer-section-switch="decisions">Decisões</button>
-    <button type="button" class="drawer-tab" role="tab"
-     aria-selected="false" aria-controls="mentor-title"
-     data-drawer-section-switch="mentor">Mentor / Supervisor</button>
+  <nav class="hrm-peripherals zone-drawer-nav" data-hrm-peripherals
+   data-zone-drawer-nav role="group" aria-label="Periféricos e zonas em drawers">
+   <div class="hrm-region-head"><h3>PERIFÉRICOS</h3></div>
+   <div class="hrm-peripheral-buttons">
+    <button type="button" class="btn btn-sm btn-secondary"
+     data-drawer-open="decisions" aria-controls="zone-decisions"
+     aria-expanded="false"><span class="hrm-peripheral-label">Decisões</span> {decision_pill}</button>
+    <button type="button" class="btn btn-sm btn-secondary"
+     data-drawer-open="mentor" aria-controls="zone-decisions"
+     aria-expanded="false"><span class="hrm-peripheral-label">Mentor / Supervisor</span></button>
+    <button type="button" class="btn btn-sm btn-secondary"
+     data-drawer-open="infra" aria-controls="zone-infra"
+     aria-expanded="false"><span class="hrm-peripheral-label">Build/Infra</span>
+     <span class="pill">{_esc(area_lighting['infra'])}</span></button>
+    <button type="button" class="btn btn-sm btn-secondary"
+     data-drawer-open="archive" aria-controls="zone-archive"
+     aria-expanded="false"><span class="hrm-peripheral-label">Arquivo</span>
+     <span class="pill">{archive_count}</span></button>
+    <button type="button" class="btn btn-sm btn-secondary"
+     data-drawer-open="timeline" aria-controls="zone-timeline"
+     aria-expanded="false"><span class="hrm-peripheral-label">Linha do tempo</span>
+     <span class="pill" data-timeline-count-pill>{timeline_count}</span></button>
+    <button type="button" class="btn btn-sm btn-secondary"
+     data-drawer-open="ops" aria-controls="zone-ops"
+     aria-expanded="false"><span class="hrm-peripheral-label">Operação</span>
+     <span class="pill">{today_total}</span></button>
    </div>
-   {coord_explain_html}
-   {mentor_html}
-   {decisions_html}
-  </section>
-  <section class="room-zone zone-drawer area-infra lighting-{area_lighting['infra']}"
-   id="zone-infra" data-area="infra" data-zone-drawer="infra"
-   data-lighting="{area_lighting['infra']}" role="dialog"
-   aria-modal="true" aria-labelledby="area-infra-title" hidden>
-   <div class="zone-head"><h3 id="area-infra-title">Sala de Build/Infra</h3>
-    <div class="zone-head-actions"><span class="pill">{_esc(area_lighting['infra'])}</span>
-     <button type="button" class="btn-icon zone-drawer-close"
-      data-drawer-close aria-label="Fechar Build/Infra">✕</button></div></div>
-   {_infra_zone_html(snap, cfg, area_lighting['infra'])}
-   <div id="config-region" data-region="config" class="infra-config"
-    data-config-panel aria-label="Configuração e limites">
-    <h4>Configuração</h4>
-    {_config_badges_html(snap)}
-   </div>
-  </section>
-  <section class="room-zone zone-drawer area-archive lighting-{area_lighting['archive']}"
-   id="zone-archive" data-area="archive" data-zone-drawer="archive"
-   data-lighting="{area_lighting['archive']}" role="dialog"
-   aria-modal="true" aria-labelledby="area-archive-title" hidden>
-   <div class="zone-head"><h3 id="area-archive-title">Arquivo</h3>
-    <div class="zone-head-actions"><span class="pill">{_esc(area_lighting['archive'])}</span>
-     <button type="button" class="btn-icon zone-drawer-close"
-      data-drawer-close aria-label="Fechar Arquivo">✕</button></div></div>
-   {_archive_zone_html(snap, ops, project)}
-  </section>
-  <section class="room-zone zone-drawer area-timeline lighting-{area_lighting['archive']}"
-   id="zone-timeline" data-area="timeline" data-zone-drawer="timeline"
-   data-lighting="{area_lighting['archive']}" role="dialog"
-   aria-modal="true" aria-labelledby="area-timeline-title" hidden>
-   <div class="zone-head"><h3 id="area-timeline-title">Linha do tempo / Replay leve</h3>
-    <div class="zone-head-actions"><span class="pill">{timeline_count} evento(s)</span>
-     <button type="button" class="btn-icon zone-drawer-close"
-      data-drawer-close aria-label="Fechar Linha do tempo">✕</button></div></div>
-   {timeline_html}
-  </section>
+  </nav>
  </div>
- {_scene_legend_html()}
+ <footer class="hrm-footer" data-hrm-footer aria-label="Rodapé da sala">
+  <div class="room-tags" aria-label="Resumo da sala">
+   <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
+   <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
+   <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+  </div>
+  <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span>
+  {_scene_legend_html()}
+ </footer>
+ <section class="room-zone zone-drawer seat-drawer"
+  id="zone-seat" data-zone-drawer="seat" role="dialog"
+  aria-modal="true" aria-labelledby="area-seat-title" hidden>
+  <div class="zone-head"><h3 id="area-seat-title">Assento</h3>
+   <div class="zone-head-actions">
+    <button type="button" class="btn-icon zone-drawer-close"
+     data-drawer-close aria-label="Fechar assento">✕</button></div></div>
+  <ul class="seat-status seat-switcher" id="seat-status" aria-live="polite"
+   aria-label="Estado dos assentos">{"".join(status_items)}</ul>
+  <div class="seat-detail-list">{"".join(seat_detail_blocks)}</div>
+ </section>
+ <section class="room-zone zone-drawer area-decisions lighting-{area_lighting['decisions']}"
+  id="zone-decisions" data-area="decisions" data-zone-drawer="decisions"
+  data-lighting="{area_lighting['decisions']}" role="dialog"
+  aria-modal="true" aria-labelledby="area-decisions-title" hidden>
+  <div class="zone-head"><h3 id="area-decisions-title">Mesa de Decisões</h3>
+   <div class="zone-head-actions">{decision_pill}
+    <button type="button" class="btn-icon zone-drawer-close"
+     data-drawer-close aria-label="Fechar Mesa de Decisões">✕</button></div></div>
+  <div class="drawer-section-tabs" data-drawer-tabs role="group"
+   aria-label="Seções da Mesa de Decisões">
+   <button type="button" class="drawer-tab active" role="tab"
+    aria-selected="true" aria-controls="decisions-block"
+    data-drawer-section-switch="decisions">Decisões</button>
+   <button type="button" class="drawer-tab" role="tab"
+    aria-selected="false" aria-controls="mentor-title"
+    data-drawer-section-switch="mentor">Mentor / Supervisor</button>
+  </div>
+  {coord_explain_html}
+  {mentor_html}
+  {decisions_html}
+ </section>
+ <section class="room-zone zone-drawer area-infra lighting-{area_lighting['infra']}"
+  id="zone-infra" data-area="infra" data-zone-drawer="infra"
+  data-lighting="{area_lighting['infra']}" role="dialog"
+  aria-modal="true" aria-labelledby="area-infra-title" hidden>
+  <div class="zone-head"><h3 id="area-infra-title">Sala de Build/Infra</h3>
+   <div class="zone-head-actions"><span class="pill">{_esc(area_lighting['infra'])}</span>
+    <button type="button" class="btn-icon zone-drawer-close"
+     data-drawer-close aria-label="Fechar Build/Infra">✕</button></div></div>
+  {_infra_zone_html(snap, cfg, area_lighting['infra'])}
+  <div id="config-region" data-region="config" class="infra-config"
+   data-config-panel aria-label="Configuração e limites">
+   <h4>Configuração</h4>
+   {_config_badges_html(snap)}
+  </div>
+ </section>
+ <section class="room-zone zone-drawer area-archive lighting-{area_lighting['archive']}"
+  id="zone-archive" data-area="archive" data-zone-drawer="archive"
+  data-lighting="{area_lighting['archive']}" role="dialog"
+  aria-modal="true" aria-labelledby="area-archive-title" hidden>
+  <div class="zone-head"><h3 id="area-archive-title">Arquivo</h3>
+   <div class="zone-head-actions"><span class="pill">{_esc(area_lighting['archive'])}</span>
+    <button type="button" class="btn-icon zone-drawer-close"
+     data-drawer-close aria-label="Fechar Arquivo">✕</button></div></div>
+  {_archive_zone_html(snap, ops, project)}
+ </section>
+ <section class="room-zone zone-drawer area-timeline lighting-{area_lighting['archive']}"
+  id="zone-timeline" data-area="timeline" data-zone-drawer="timeline"
+  data-lighting="{area_lighting['archive']}" role="dialog"
+  aria-modal="true" aria-labelledby="area-timeline-title" hidden>
+  <div class="zone-head"><h3 id="area-timeline-title">Linha do tempo / Replay leve</h3>
+   <div class="zone-head-actions"><span class="pill">{timeline_count} evento(s)</span>
+    <button type="button" class="btn-icon zone-drawer-close"
+     data-drawer-close aria-label="Fechar Linha do tempo">✕</button></div></div>
+  {timeline_html}
+ </section>
+ <section class="room-zone zone-drawer area-ops" id="zone-ops"
+  data-zone-drawer="ops" role="dialog" aria-modal="true"
+  aria-labelledby="area-ops-title" hidden>
+  <div class="zone-head"><h3 id="area-ops-title">Operação</h3>
+   <div class="zone-head-actions"><span class="pill">tarefas · orçamento · backlog</span>
+    <button type="button" class="btn-icon zone-drawer-close"
+     data-drawer-close aria-label="Fechar Operação">✕</button></div></div>
+  <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
+  <div id="attention-region" data-region="attention" aria-live="polite">{attention}</div>
+  <div id="budget-region" data-region="budget">{budget}</div>
+  <div id="queue-region" data-region="queue">{queue_block}</div>
+  {backlog}
+  <div id="prs-region" data-region="prs">{prs}</div>
+  <section class="panel history-panel">
+   <details data-persist-key="missions">
+    <summary>Missões <span class="pill" id="missions-count">{mission_count}</span></summary>
+    {missions_tools}
+    <div id="missions-region" data-region="missions">{missions}</div>
+   </details>
+  </section>
+  <section class="panel history-panel">
+   <details data-persist-key="results">
+    <summary>Resultados recentes <span class="pill" id="results-count">{results_count}</span></summary>
+    <div id="results-region" data-region="results">{results}</div>
+   </details>
+  </section>
+ </section>
 </section>"""
-
 
 def _proposal_block(snap: dict) -> str:
     cards = []
@@ -6405,10 +6473,10 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
         return []
     allowed = bool((project.get("capabilities") or {}).get("actions"))
     base = {
-        "project_id": project["id"],
-        "project_name": project["name"],
-        "project_monogram": project["monogram"],
-        "project_color": project["color"],
+        "project_id": project.get("id") or "",
+        "project_name": project.get("name") or project.get("id") or "",
+        "project_monogram": project.get("monogram") or "",
+        "project_color": project.get("color") or "#3b82f6",
     }
     items = []
     for proposal in snap.get("pending_proposals") or []:
@@ -9451,6 +9519,170 @@ SHELL_CSS = r"""
 @media(max-width:719px){
  .sidebar-toggle{display:none}
 }
+
+/* Corte E1-B: Piso HRM em grade, 100dvh sem scroll no main (desktop/tablet) */
+@media(min-width:720px){
+ body[data-page="project"]{height:100dvh;max-height:100dvh;overflow:hidden;padding:0}
+ body[data-page="project"] .app-shell{height:100dvh;min-height:0;overflow:hidden}
+ body[data-page="project"] .sidebar{height:100dvh}
+ body[data-page="project"] .app-main{height:100dvh;min-height:0;overflow:hidden;
+  display:flex;flex-direction:column;padding:0 1rem .45rem}
+ body[data-page="project"] .app-main .topbar{flex:none;margin:.45rem 0 .3rem}
+ body[data-page="project"] .page-header{flex:none;margin-bottom:.4rem;
+  gap:.35rem 1rem;align-items:center}
+ body[data-page="project"] .page-header h1{font-size:clamp(1.1rem,1.5vw,1.4rem)}
+ body[data-page="project"] .page-header .eyebrow{margin:0 0 .05rem}
+ body[data-page="project"] .page-header .sub{margin:.12rem 0 0;font-size:clamp(.75rem,.3vw + .68rem,.82rem)}
+ body[data-page="project"] #main{flex:1 1 auto;min-height:0;overflow:hidden;
+  display:flex;flex-direction:column}
+ body[data-page="project"] #scene-region{flex:1 1 auto;min-height:0;
+  overflow:hidden;display:flex}
+}
+.project-room[data-office-first="1"].hrm-floor{display:grid;height:100%;
+ min-height:0;max-height:100%;overflow:hidden;flex:1 1 auto;gap:.5rem;
+ padding:.5rem .6rem;grid-template-columns:minmax(0,1fr) minmax(14rem,19rem);
+ grid-template-rows:auto minmax(0,1fr) auto;
+ grid-template-areas:"hud hud" "rails side" "footer footer"}
+.hrm-hud{grid-area:hud;margin:0;min-height:0;padding:.25rem .5rem;
+ gap:.45rem;flex-wrap:nowrap;overflow:hidden}
+.hrm-hud #attention-strip-region{flex:1 1 auto;min-width:0;display:flex;
+ align-items:center;overflow:hidden}
+.hrm-hud #attention-strip-region .attention-strip{display:flex;
+ align-items:center;gap:.4rem;margin:0;padding:0;border:0;
+ background:transparent;box-shadow:none;overflow:hidden;min-width:0}
+.hrm-hud .hud-usage{flex:0 1 25rem;min-width:9rem;margin-left:auto}
+.hrm-rails{grid-area:rails;display:flex;flex-direction:column;min-height:0;
+ min-width:0;overflow:hidden;padding:.45rem .55rem;background:var(--bg-elev-2);
+ border:1px solid var(--line);border-radius:var(--radius-sm)}
+.hrm-region-head{display:flex;justify-content:space-between;align-items:center;
+ gap:.4rem;margin:0 0 .3rem;flex:none;min-width:0}
+.hrm-region-head h3{font-size:clamp(.75rem,.4vw + .68rem,.82rem);margin:0;
+ letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
+.hrm-floor-grid{flex:1 1 auto;min-height:0;min-width:0;display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));
+ grid-auto-rows:minmax(7.5rem,11.5rem);align-content:start;gap:.45rem;
+ padding:.45rem;border-radius:10px;
+ position:relative;overflow:hidden;background-color:#111b28;
+ background-image:
+  linear-gradient(#ffffff0f 1px,transparent 1px),
+  linear-gradient(90deg,#ffffff0f 1px,transparent 1px),
+  repeating-linear-gradient(0deg,transparent 0 2.2rem,#38bdf812 2.2rem 2.34rem);
+ background-size:1.15rem 1.15rem,1.15rem 1.15rem,auto}
+.project-room[data-office-first="1"] .hrm-floor-grid.station-floor{height:auto;
+ min-height:0;width:auto;margin:0;padding:.45rem;border-radius:10px;
+ background-color:#111b28}
+.hrm-rails > .delegation-arrows{display:none}
+.hrm-worker-tile,.hrm-coordination-tile{position:relative;display:flex;
+ flex-direction:column;min-height:0;min-width:0;border:1px solid var(--line);
+ border-radius:10px;background:linear-gradient(180deg,#182638d9,#111b28e6);
+ padding:.4rem .45rem;overflow:hidden}
+.hrm-worker-tile.state-working,.hrm-worker-tile.state-dispatching{
+ border-color:#4ade8055;box-shadow:inset 0 0 0 1px #4ade8018}
+.hrm-worker-tile.state-limited{border-color:#fbbf2466}
+.hrm-worker-tile.state-dirty{border-color:#f59e0b66}
+.hrm-coordination-tile{align-items:center;justify-content:center;
+ border-color:#fbbf2455;background:radial-gradient(circle at 50% 30%,#2a2355,#111827)}
+.hrm-tile-caption{position:absolute;top:.3rem;left:.4rem;font-size:.65rem;
+ letter-spacing:.06em;color:#fde68a;font-weight:700}
+.hrm-tile-top{display:flex;justify-content:space-between;align-items:center;
+ gap:.15rem;min-width:0;flex:none}
+.hrm-tile-top .badge{font-size:clamp(.75rem,.25vw + .7rem,.76rem);
+ padding:.06rem .26rem}
+.hrm-tile-name{font-weight:700;font-size:clamp(.875rem,.4vw + .78rem,.96rem);
+ overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.hrm-tile-stage{flex:1 1 auto;min-height:0;display:flex;align-items:center;
+ justify-content:center;position:relative}
+.hrm-tile-bottom{display:flex;justify-content:space-between;align-items:center;
+ gap:.3rem;font-size:clamp(.7rem,.3vw + .65rem,.76rem);color:var(--muted);
+ flex:none;min-width:0}
+.hrm-tile-model{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hrm-rails .hrm-doll.avatar{position:static!important;transform:none!important;
+ left:auto!important;top:auto!important;width:auto;height:auto;display:flex;
+ flex-direction:column;align-items:center;justify-content:center;
+ padding:0;margin:0;min-height:0;z-index:1}
+.hrm-rails .hrm-doll .bubble{position:static;transform:none;margin-bottom:.12rem;
+ max-width:100%;font-size:clamp(.7rem,.3vw + .65rem,.76rem);padding:.16rem .4rem}
+.hrm-rails .hrm-doll .doll-role{display:none}
+.hrm-coordination-tile .coordination-doll{position:static!important;
+ transform:none!important;left:auto!important;top:auto!important;width:auto;
+ min-width:0;max-width:none;display:flex;flex-direction:column;align-items:center}
+.hrm-side{grid-area:side;display:flex;flex-direction:column;gap:.45rem;
+ min-height:0;min-width:0;overflow:hidden}
+.hrm-program{flex:none;min-width:0;min-height:0;border:1px solid var(--line);
+ border-radius:var(--radius-sm);background:var(--bg-elev-2);padding:.4rem .5rem}
+.hrm-program .tasks-tv{position:static;width:100%;flex:none;margin:0;z-index:auto}
+.hrm-program .tasks-tv .tv-frame{padding:.22rem .38rem}
+.hrm-program .tasks-tv .tv-feed{max-height:2.7rem;font-size:clamp(.75rem,.3vw + .69rem,.78rem);
+ display:flex;flex-wrap:wrap;gap:.2rem .55rem}
+.hrm-program .tasks-tv .tv-foot{font-size:clamp(.75rem,.3vw + .69rem,.76rem);
+ margin-top:.12rem;padding-top:.1rem;white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis}
+.hrm-program .tasks-tv .tv-head{font-size:clamp(.75rem,.3vw + .69rem,.78rem)}
+.hrm-peripherals{flex:1 1 auto;min-height:0;overflow:auto;margin:0;
+ padding:.4rem .5rem;border:1px solid var(--line);border-radius:var(--radius-sm);
+ background:var(--bg-elev-2);display:flex;flex-direction:column;
+ flex-wrap:nowrap;align-items:stretch;gap:.3rem}
+.hrm-peripherals{overflow-x:hidden}
+.hrm-peripherals .hrm-region-head{margin-bottom:.12rem}
+.hrm-peripheral-buttons{display:grid;grid-template-columns:1fr;gap:.28rem;
+ min-width:0}
+.hrm-peripheral-buttons .btn{justify-content:space-between;width:100%;
+ min-width:0;min-height:2.75rem;padding:.28rem .5rem;
+ font-size:clamp(.75rem,.35vw + .68rem,.82rem);white-space:normal;
+ text-align:left;line-height:1.15;overflow:hidden}
+.hrm-peripheral-buttons .btn .pill{flex:none}
+.hrm-peripheral-label{min-width:0;overflow-wrap:anywhere}
+.hrm-footer{grid-area:footer;display:flex;align-items:center;flex-wrap:nowrap;
+ gap:.5rem;min-width:0;min-height:0;overflow:hidden}
+.hrm-footer .room-tags{flex:0 1 auto;min-width:0;overflow:hidden;flex-wrap:nowrap}
+.hrm-footer .scene-legend{flex:1 1 auto;justify-content:flex-end;margin:0;
+ min-width:0;overflow:hidden;flex-wrap:nowrap}
+.hrm-footer .scene-legend li{white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis}
+.project-room.hrm-floor[data-office-first="1"] > .hrm-hud{grid-area:hud}
+.project-room.hrm-floor[data-office-first="1"] > .hrm-rails{grid-area:rails}
+.project-room.hrm-floor[data-office-first="1"] > .hrm-side{grid-area:side}
+.project-room.hrm-floor[data-office-first="1"] > .hrm-footer{grid-area:footer}
+@media(max-width:1199px) and (min-width:720px){
+ body[data-page="project"] .app-main{padding:0 .65rem .35rem}
+ body[data-page="project"] .app-main .topbar{margin:.3rem 0 .22rem}
+ body[data-page="project"] .page-header{margin-bottom:.28rem}
+ .project-room[data-office-first="1"].hrm-floor{
+  grid-template-columns:minmax(0,1fr) minmax(15rem,16rem);gap:.35rem;
+  padding:.35rem .4rem}
+ .hrm-hud{flex-wrap:wrap;row-gap:.22rem;padding:.22rem .42rem}
+ .hrm-hud #attention-strip-region{flex:1 1 100%}
+ .hrm-hud .hud-usage{flex:1 1 100%;min-width:0;margin-left:0}
+ .hrm-floor-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,7.5rem),1fr));
+  gap:.3rem;padding:.3rem}
+ .hrm-peripheral-buttons{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .hrm-peripheral-buttons .btn{min-height:2.75rem;padding:.24rem .4rem;
+  font-size:clamp(.75rem,.3vw + .68rem,.8rem)}
+ .hrm-program .tasks-tv .tv-feed{max-height:1.9rem;flex-wrap:nowrap;
+  overflow:hidden;white-space:nowrap}
+ .hrm-program .tasks-tv .tv-foot{display:none}
+ .hrm-footer .scene-legend{display:none}
+}
+@media(max-width:719px){
+ body[data-page="project"]{height:auto;max-height:none;overflow:visible}
+ .project-room[data-office-first="1"].hrm-floor{display:flex;flex-direction:column;
+  height:auto;max-height:none;overflow:visible;padding:.55rem .5rem;gap:.45rem}
+ .hrm-hud{flex-wrap:wrap;row-gap:.25rem;padding:.28rem .42rem}
+ .hrm-hud #attention-strip-region{flex:1 1 100%}
+ .hrm-hud .hud-usage{flex:1 1 100%;min-width:0;margin-left:0}
+ .hrm-side{flex:none;overflow:visible}
+ .hrm-program{flex:none}
+ .hrm-peripherals{overflow:visible;max-height:none}
+ .hrm-peripheral-buttons{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .hrm-peripheral-buttons .btn{min-height:2.75rem}
+ .hrm-floor-grid{display:none}
+ .project-room[data-office-first="1"] .hrm-rails.room-open .hrm-floor-grid.station-floor{
+  display:grid;height:auto;min-height:11rem;aspect-ratio:auto;margin-top:.35rem;
+  grid-auto-rows:minmax(7rem,auto)}
+ .hrm-footer{flex-wrap:wrap;overflow:visible;flex-wrap:wrap}
+ .hrm-footer .scene-legend{display:none}
+ .hrm-coordination-tile,.hrm-worker-tile{min-height:7rem}
+}
 """
 
 
@@ -9795,57 +10027,9 @@ def _project_body_content(snap: dict, project: dict, *,
         else:
             seats = _scene_seats_from_snap(snap, project)
     scene = _agent_scene(snap, project, seats=seats)
-    if not isinstance(attention_items, list):
-        attention_items = _project_attention_items(project, snap)
-    attention_strip = _attention_strip_html(
-        snap, project, attention_items=attention_items)
-    budget = _budget_html(snap)
-    queue_block = _queue_block(snap)
-    backlog = _backlog_html(Path(project["repo_path"]))
-    attention = _attention_html(snap, project, include_decisions=False)
-    prs = _prs_html(snap)
-    missions = _missions_html(snap)
-    missions_tools = _missions_tools(snap)
-    results = _results_html(snap, project.get("id") or "")
-    mission_count = len(snap.get("missions") or [])
-    results_count = len(snap.get("results") or [])
     model_dialog = _model_dialog_html(snap, seats=seats)
-    usage_bar = _daily_usage_bar_html(snap)
-    tasks_today = _tasks_today_from_snap(snap, project)
-    tasks_board = _tasks_board_html(tasks_today, project)
-    return f"""
- <div id="attention-strip-region" data-region="attention-strip">
-  <div class="project-hud" data-project-hud aria-label="HUD da sala">
-   {attention_strip}
-   <div id="usage-region" data-region="usage" class="hud-usage">{usage_bar}</div>
-  </div>
- </div>
- <div id="scene-region" data-region="scene">{scene}</div>
- <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
- <div id="attention-region" data-region="attention" aria-live="polite">{attention}</div>
- <div class="project-lower grid">
-  <div id="budget-region" data-region="budget">{budget}</div>
-  <div class="side-col">
-   <div id="queue-region" data-region="queue">{queue_block}</div>
-   {backlog}
-  </div>
- </div>
- <div id="prs-region" data-region="prs">{prs}</div>
- <section class="panel history-panel">
-  <details data-persist-key="missions">
-   <summary>Missões <span class="pill" id="missions-count">{mission_count}</span></summary>
-   {missions_tools}
-   <div id="missions-region" data-region="missions">{missions}</div>
-  </details>
- </section>
- <section class="panel history-panel">
-  <details data-persist-key="results">
-   <summary>Resultados recentes <span class="pill" id="results-count">{results_count}</span></summary>
-   <div id="results-region" data-region="results">{results}</div>
-  </details>
- </section>
- {model_dialog}"""
-
+    return (f'<div id="scene-region" data-region="scene">{scene}</div>'
+            f'{model_dialog}')
 
 def _inject_project_field(html_text: str, project_id: str) -> str:
     if not project_id:

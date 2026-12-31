@@ -143,3 +143,32 @@ OpenChamber) e pensar em PWA.
   ≥12px; estado/título ≥14px), alvos ≥44px, `prefers-reduced-motion`,
   `prefers-contrast:more`, PT-BR, `_esc`, `127.0.0.1` e APIs atuais mantidos;
   nenhum backend novo ou mutação de `state.json`/fila.
+
+## Corte E1-B — Piso HRM em grade, sem scroll no main
+
+- **Palco único `hrm-floor` com `height: 100dvh`/`100%` e `overflow: hidden`**
+  (desktop e tablet ≥720px): `body[data-page="project"]`, `.app-shell`, `.app-main`,
+  `main#main` e `#scene-region` formam coluna flex de altura fixa; o conteúdo
+  principal é só o piso, sem `project-lower` nem seções empilhadas. O harness
+  CDP valida `main.scrollHeight <= main.clientHeight` e
+  `documentElement.scrollHeight <= innerHeight` em 1920×1080, 1024×640 e
+  900×600 (mobile <720px mantém rolagem vertical de cartões/listas).
+- **Regiões HRM:** `data-hrm-hud` (atenção + uso do dia), `data-hrm-program`
+  (PROGRAMA: Tasks TV e contagem de tarefas de hoje), `data-hrm-rails`
+  (TRILHOS · OPERÁRIOS), `data-hrm-peripherals` (PERIFÉRICOS: botões de
+  drawer) e `data-hrm-footer` (rodapé: tags, Fila ativa/pausada e legenda).
+- **Piso em grade:** o canvas isométrico SVG foi substituído por
+  `.hrm-floor-grid` em CSS grid com fundo de grade/trilhos e tiles
+  `.hrm-worker-tile` (um por `worker-N`, inclusive Coordenação em
+  `.hrm-coordination-tile`); sem `<polygon>`/`room-svg` isométrico. A arte
+  detalhada (bonecos-operários, tiles e trilhos animados, slot do build gate)
+  fica para o E2, sobre esta estrutura.
+- **Auxiliares em drawer:** Tarefas de hoje, Precisa de atenção, Orçamento,
+  fila, backlog (filtrado), PRs, Missões e Resultados saem do fluxo principal
+  e passam para o drawer **Operação** (`zone-ops`, botão em PERIFÉRICOS).
+  Drawers existentes (Decisões/Mentor, Build/Infra com Configuração, Arquivo,
+  Linha do tempo, Assento) permanecem laterais sobrepostos no desktop/tablet e
+  bottom-sheet `100vw`/`85vh` no mobile, com backdrop, `Esc` e foco restaurado.
+- **Mobile preservado do E1:** cartões `worker-1..N` (Modelo/Sessão/Dossiê),
+  PNG de piso em grade opcional via **Ver sala**, alvos ≥44px e zero scroll
+  horizontal; sidebar em barra de ícones com `☰` em 720–1199px.
