@@ -438,6 +438,41 @@ class AskTest(MentorTestBase):
         self.assertEqual(second["usage"]["tokens"], 200)
         self.assertEqual(len(mentor.read_history(self.root, "bt")), 2)
 
+    def test_prompt_id_requires_msg_prefix_and_normalizes_legacy(self):
+        result = self.ask("Pergunta com id legado",
+                          request_id="mentor-legado-123")
+        self.assertTrue(result["ok"])
+        posts = [call for call in self.api.calls
+                 if call[0] == "POST" and call[1].endswith("/prompt")]
+        self.assertEqual(len(posts), 1)
+        prompt_id = posts[0][2]["id"]
+        self.assertTrue(prompt_id.startswith("msg_"), prompt_id)
+        self.assertEqual(result["request_id"], prompt_id)
+        # submit_request também gera request_id no formato aceito
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "state"
+            (root / "dispatcher").mkdir(parents=True)
+            api = FakeMentorAPI()
+            try:
+                api.write_endpoint(root)
+                (root / "dispatcher" / "state.json").write_text(json.dumps({
+                    "missions": {}, "evaluations": []}))
+                (root / "dispatcher" / "auto.json").write_text(json.dumps({
+                    "enabled": True, "mentor_enabled": True,
+                    "mentor_max_messages_per_day": 20,
+                    "mentor_max_tokens_per_day": 200000,
+                    "mentor_timeout_seconds": 120}))
+                submitted = mentor.submit_request(
+                    root, "bt", "Oi", self.context(),
+                    worktree=str(self.worktree))
+                self.assertTrue(submitted["request_id"].startswith("msg_"))
+                stored = json.loads(
+                    mentor.request_path(root, "bt").read_text())
+                self.assertEqual(stored["request_id"],
+                                 submitted["request_id"])
+            finally:
+                api.close()
+
     def test_disabled_paused_and_tetos_block_without_api(self):
         before_calls = len(self.api.calls)
         self.write_auto(mentor_enabled=False)

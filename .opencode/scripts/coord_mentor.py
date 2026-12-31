@@ -1106,11 +1106,11 @@ def submit_request(state_dir: Any, project_id: Any, question: str,
             f"pergunta do mentor excede {QUESTION_LIMIT} caracteres")
     sanitized = sanitize_context(context)
     digest = context_sha256(sanitized)
-    request_id = "mentor-" + hashlib.sha256(json.dumps(
+    request_id = "msg_" + hashlib.sha256(json.dumps(
         {"project": pid, "question": question_text,
          "context": digest, "at": _iso(now)},
         sort_keys=True, ensure_ascii=False).encode("utf-8")
-    ).hexdigest()[:20]
+    ).hexdigest()[:32]
     record = {
         "request_id": request_id,
         "project_id": pid,
@@ -1282,23 +1282,29 @@ def ask(state_dir: Any, project_id: Any, question: str,
         expected_ref = str(session["model_ref"])
         before_tokens = _session_tokens(root, session_id)
         rows_before, before_ids = _assistant_messages(root, session_id)
-        request_id = request_id or ("mentor-" + hashlib.sha256(json.dumps(
+        request_id = request_id or ("msg_" + hashlib.sha256(json.dumps(
             {"project": pid, "question": question_text,
              "context": digest, "at": _iso(now),
              "nonce": time.time_ns()}, sort_keys=True,
-            ensure_ascii=False).encode("utf-8")).hexdigest()[:20])
+            ensure_ascii=False).encode("utf-8")).hexdigest()[:32])
+        # OpenCode exige id de mensagem iniciado por "msg_"; request_id
+        # legado (mentor-...) é normalizado sem perder a correlação.
+        raw_request_id = str(request_id)
+        prompt_id = raw_request_id if raw_request_id.startswith("msg_") else \
+            "msg_" + hashlib.sha256(raw_request_id.encode("utf-8")
+                                    ).hexdigest()[:32]
         prompt = _build_prompt(question_text, sanitized, digest)
         response = _request(
             root, "POST", _session_path(session_id, "/prompt"),
-            {"id": request_id, "text": prompt,
+            {"id": prompt_id, "text": prompt,
              "metadata": {"mentor": True, "project_id": pid,
                           "context_sha256": digest}},
             timeout=20.0)
         observed_id = _data(response).get("id")
-        if observed_id != request_id:
+        if observed_id != prompt_id:
             raise MentorError(
                 "prompt do mentor sem confirmação exata "
-                f"(id={observed_id!r}, esperado={request_id!r})")
+                f"(id={observed_id!r}, esperado={prompt_id!r})")
         timeout = float(timeout_seconds or cfg.get(
             "mentor_timeout_seconds", DEFAULT_MENTOR_TIMEOUT_SECONDS))
         deadline = clock() + timeout
@@ -1374,6 +1380,7 @@ def ask(state_dir: Any, project_id: Any, question: str,
             "answer": final["text"],
             "message_id": final["message_id"],
             "session_id": session_id,
+            "request_id": prompt_id,
             "model_ref": expected_ref,
             "tokens": delta,
             "context_sha256": digest,
