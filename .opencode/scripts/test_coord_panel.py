@@ -3757,6 +3757,214 @@ class OfficeCorteDTest(unittest.TestCase):
             self.assertNotIn("/seat-note", coord_panel.PAGE_CSS)
 
 
+class OfficeCorteBTest(unittest.TestCase):
+    def _fixture(self, tmp):
+        import datetime
+        root = pathlib.Path(tmp)
+        repo = root / "repo"
+        repo.mkdir()
+        state = root / "state"
+        for sub in ("dispatcher", "results", "proposals", "queue",
+                    "worktrees/worker-1", "worktrees/worker-2"):
+            (state / sub).mkdir(parents=True, exist_ok=True)
+        (state / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "workers": 2,
+            "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+            "max_paid_cost_per_day": 0,
+        }))
+        local_now = datetime.datetime.now().astimezone().replace(
+            hour=12, minute=0, second=0, microsecond=0)
+        iso = local_now.isoformat()
+        today = local_now.date().isoformat()
+        result_path = state / "results" / "MISS-TV-002.md"
+        result_path.write_text(
+            "RESULTADO MISS-TV-002 — Veredito: APROVADO\n",
+            encoding="utf-8")
+        (state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-TV-001": {
+                    "mission_id": "MISS-TV-001", "state": "RUNNING",
+                    "agent": "B", "attempt": 1,
+                    "task_type": "revisao-produto",
+                    "execution_profile": "review",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md"],
+                    "coordinator": {"stage": "revisao",
+                                    "item_id": "BL-951",
+                                    "cycle_id": "BL-951-ciclo-1"},
+                    "dispatched_at": iso,
+                    "model": {"ref": "opencode/revisor-free"},
+                },
+                "MISS-TV-002": {
+                    "mission_id": "MISS-TV-002", "state": "COMPLETED",
+                    "agent": "A", "attempt": 1,
+                    "task_type": "diagnostico-produto",
+                    "execution_profile": "docs",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md"],
+                    "coordinator": {"stage": "diagnostico",
+                                    "item_id": "BL-952",
+                                    "cycle_id": "BL-952-ciclo-1"},
+                    "result_file": str(result_path),
+                    "finished_at": iso,
+                    "model": {"ref": "opencode/diag-free"},
+                },
+                "MISS-TV-003": {
+                    "mission_id": "MISS-TV-003", "state": "MODEL_LIMITED",
+                    "agent": "C", "attempt": 2,
+                    "task_type": "implementacao-produto",
+                    "execution_profile": "code",
+                    "worktree": str(state / "worktrees" / "worker-2"),
+                    "paths": ["app/src/Foo.kt"],
+                    "coordinator": {"stage": "implementacao",
+                                    "item_id": "BL-953",
+                                    "cycle_id": "BL-953-ciclo-1"},
+                    "finished_at": iso,
+                    "block_reason": "limite do modelo",
+                    "model": {"ref": "opencode/impl-free"},
+                },
+                "MISS-OLD-001": {
+                    "mission_id": "MISS-OLD-001", "state": "COMPLETED",
+                    "agent": "A", "attempt": 1,
+                    "task_type": "diagnostico-produto",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md"],
+                    "finished_at": "2020-01-01T12:00:00+00:00",
+                },
+            },
+            "evaluations": [],
+        }), encoding="utf-8")
+        (state / "queue" / "001.json").write_text(json.dumps({
+            "mission_id": "MISS-QUEUE-TV", "agent": "A",
+            "task_type": "diagnostico-produto",
+            "worktree": str(state / "worktrees" / "worker-2"),
+            "paths": ["docs/operations/X.md"],
+            "coordinator": {"stage": "diagnostico", "item_id": "BL-954"},
+        }), encoding="utf-8")
+        project = {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(repo),
+            "state_dir": str(state), "github": "",
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+        registry = {"version": 1, "default_project": "bt",
+                    "projects": [project], "source": "test"}
+        return state, project, registry, today
+
+    def test_today_tasks_tasks_tv_and_board_are_readonly_and_derived(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            state, project, registry, today = self._fixture(tmp)
+            state_file = state / "dispatcher" / "state.json"
+            before = hashlib.sha256(state_file.read_bytes()).hexdigest()
+            snap = coord_panel.snapshot(state)
+            today_data = coord_panel._tasks_today_from_snap(
+                snap, project, today=today)
+            self.assertEqual(today_data["today"], today)
+            self.assertEqual(today_data["counts"]["total"], 3)
+            self.assertEqual(today_data["counts"]["running"], 1)
+            self.assertEqual(today_data["counts"]["done"], 1)
+            self.assertEqual(today_data["counts"]["attention"], 1)
+            self.assertEqual(today_data["counts"]["queued"], 1)
+            by_id = {row["mission_id"]: row
+                     for row in today_data["all"]}
+            self.assertNotIn("MISS-OLD-001", by_id)
+            self.assertEqual(by_id["MISS-TV-001"]["role_label"], "Revisão")
+            self.assertEqual(by_id["MISS-TV-002"]["verdict"], "aprovado")
+            self.assertEqual(by_id["MISS-QUEUE-TV"]["state"], "QUEUED")
+            self.assertEqual(by_id["MISS-QUEUE-TV"]["state_label"],
+                             "Na fila")
+            scene = coord_panel.scene_api("bt", registry)
+            self.assertTrue(scene["ok"])
+            tv = scene["tasks_tv"]
+            self.assertTrue(tv["read_only"])
+            self.assertEqual(len(tv["active"]), 1)
+            self.assertEqual(tv["active"][0]["mission_id"],
+                             "MISS-TV-001")
+            self.assertEqual(tv["active"][0]["role_label"], "Revisão")
+            self.assertEqual(tv["active"][0]["seat"], "worker-1")
+            self.assertEqual(tv["queued"], 1)
+            self.assertEqual(tv["today"]["total"], 3)
+            self.assertIn("tasks_today", scene)
+            self.assertEqual(scene["tasks_today"]["counts"]["queued"], 1)
+            agents = coord_panel.agents_api("bt", registry)
+            self.assertEqual(agents["tasks_tv"]["active"][0]["mission_id"],
+                             "MISS-TV-001")
+            self.assertIn("today", agents["tasks_today"])
+            body = coord_panel._project_body_content(snap, project)
+            for needle in (
+                    'data-region="scene"', 'data-region="tasks-board"',
+                    "Tarefas de hoje", "data-tasks-board",
+                    'data-task-column="running"',
+                    'data-task-column="queued"',
+                    'data-task-column="done"',
+                    'data-task-column="attention"',
+                    'data-task-mission-id="MISS-TV-001"',
+                    'data-task-mission-id="MISS-TV-002"',
+                    'data-task-mission-id="MISS-QUEUE-TV"',
+                    'data-task-state="QUEUED"',
+                    'data-task-state="MODEL_LIMITED"',
+                    "aprovado", "data-tasks-tv", "data-tasks-tv-row",
+                    'data-task-mission-id="MISS-TV-001"'):
+                self.assertIn(needle, body, needle)
+            self.assertLess(body.find('data-region="scene"'),
+                            body.find('data-region="tasks-board"'))
+            self.assertLess(body.find('data-region="tasks-board"'),
+                            body.find('data-region="usage"'))
+            self.assertEqual(
+                hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
+            self.assertFalse((state / "memory").exists())
+            # escaping de mission_id malicioso no quadro e na TV
+            row = dict(today_data["items"][0])
+            row["mission_id"] = "<img src=x onerror=1>"
+            dirty = {"today": today, "items": [row], "queued": [],
+                     "all": [row],
+                     "counts": {"total": 1, "running": 1, "done": 0,
+                                "attention": 0, "queued": 0}}
+            board = coord_panel._tasks_board_html(dirty, project)
+            self.assertNotIn("<img src=x onerror=1>", board)
+            self.assertIn("&lt;img src=x onerror=1&gt;", board)
+            tv_html = coord_panel._tasks_tv_html({
+                "active": [{"mission_id": "<img src=x onerror=1>",
+                            "role_label": "Revisão", "seat": "worker-1",
+                            "state_label": "Executando"}],
+                "queued": 0,
+                "today": {"total": 1, "done": 0, "running": 1},
+            })
+            self.assertNotIn("<img src=x onerror=1>", tv_html)
+            self.assertIn("&lt;img src=x onerror=1&gt;", tv_html)
+
+    def test_rich_doll_markup_css_and_js(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state, project, registry, today = self._fixture(tmp)
+            snap = coord_panel.snapshot(state)
+            room = coord_panel._agent_scene(snap, project)
+            self.assertIn('data-doll="rich"', room)
+            self.assertIn('data-doll-state="working"', room)
+            self.assertIn('data-doll-state="limited"', room)
+            for marker in ('class="hair"', 'class="face"',
+                           'class="eyes"', 'class="mouth"',
+                           'class="arms"', 'class="arm left"',
+                           'class="collar"', 'data-doll-prop'):
+                self.assertIn(marker, room, marker)
+            self.assertIn(">⌨<", room)
+            self.assertIn(">⚠<", room)
+            self.assertIn("data-tasks-tv", room)
+            self.assertIn("Tasks TV", room)
+            css = coord_panel.PAGE_CSS
+            for marker in (".avatar .hair", ".avatar .face",
+                           ".avatar .arms", "@keyframes type",
+                           ".tasks-tv", ".tv-frame", ".tasks-board",
+                           ".task-card"):
+                self.assertIn(marker, css, marker)
+            js = coord_panel.PAGE_JS
+            for marker in ("DOLL_PROPS", "data-doll-prop",
+                           "updateTasksTv", "tasks_tv",
+                           "data-tasks-tv-feed"):
+                self.assertIn(marker, js, marker)
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -4416,6 +4624,32 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertFalse(data["ok"])
         self.assertIn("somente leitura", data["message"])
 
+
+    def test_corte_b_tasks_tv_board_and_rich_doll_endpoints(self):
+        import hashlib
+        state_file = self.state / "dispatcher" / "state.json"
+        before = hashlib.sha256(state_file.read_bytes()).hexdigest()
+        status, body = self.get("/api/scene?project=bt")
+        scene = json.loads(body)
+        self.assertTrue(scene["ok"])
+        self.assertIn("tasks_tv", scene)
+        self.assertIn("tasks_today", scene)
+        self.assertEqual(scene["tasks_tv"]["active"][0]["mission_id"],
+                         "MISS-RUN")
+        self.assertTrue(scene["tasks_tv"]["read_only"])
+        self.assertIn("counts", scene["tasks_today"])
+        status, body = self.get("/api/agents?project=bt")
+        agents = json.loads(body)
+        self.assertIn("tasks_tv", agents)
+        status, body = self.get("/?project=bt")
+        for needle in ("Tarefas de hoje", "data-tasks-board",
+                       "data-task-column", "data-tasks-tv",
+                       "data-tasks-tv-row", 'data-doll="rich"',
+                       "data-doll-prop", 'class="hair"',
+                       'class="face"'):
+            self.assertIn(needle, body, needle)
+        self.assertEqual(
+            hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
 
     def test_seat_dossier_and_scene_corte_d_endpoints(self):
         import hashlib

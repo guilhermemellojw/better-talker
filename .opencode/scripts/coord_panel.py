@@ -452,6 +452,14 @@ def _mission_role(mission: dict | None) -> dict:
             "role_source": source}
 
 
+def _doll_prop(state) -> str:
+    value = str(state or "idle")
+    return {"working": "⌨", "dispatching": "⌨", "limited": "⚠",
+            "dirty": "🧹", "idle": "☕", "asking": "?",
+            "blocked": "⛔", "error": "⛔", "paused": "⏸"
+            }.get(value, "☕")
+
+
 def _collect_missions(state: dict) -> list[dict]:
     missions = []
     for mission_id, mission in (state.get("missions") or {}).items():
@@ -1879,6 +1887,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'data-seat="{_esc(seat_id)}" '
             f'data-model="{_esc(model_label)}" '
             f'data-state="{_esc(state)}" '
+            f'data-doll="rich" data-doll-state="{_esc(state)}" '
             f'data-role="{_esc(role_key)}" '
             f'data-role-label="{_esc(role_label)}" '
             f'data-model-action="seat" '
@@ -1889,17 +1898,28 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'title="Modelo do assento {_esc(seat_id)} · papel '
             f'{_esc(role_label)}{_esc(detail)}" '
             f'style="left:{left};top:{top}">{bubble}'
-            '<span class="head"></span>'
+            '<span class="head" aria-hidden="true"><span class="hair"></span>'
+            '<span class="face"><span class="eyes"></span>'
+            '<span class="mouth"></span></span></span>'
             f'<span class="body" style="background:'
-            f'{_esc((project or {}).get("color") or "#5b7fa6")}">'
-            f'{_esc(body_label)}</span>'
-            '<span class="legs"></span>'
+            f'{_esc((project or {}).get("color") or "#5b7fa6")}" '
+            'aria-hidden="true"><span class="collar"></span>'
+            f'<span class="body-label">{_esc(body_label)}</span></span>'
+            '<span class="arms" aria-hidden="true">'
+            '<span class="arm left"></span><span class="arm right"></span>'
+            '</span>'
+            '<span class="legs" aria-hidden="true"></span>'
+            f'<span class="doll-prop" data-doll-prop aria-hidden="true">'
+            f'{_esc(_doll_prop(state))}</span>'
             f'<span class="doll-role" id="seat-role-{_esc(seat_id)}" '
             f'data-role-label>{_esc(role_label)}</span></button>')
     status_items = []
     timeline_blocks = []
     dossier_blocks = []
     project_id = str((project or {}).get("id") or "")
+    today_data = _tasks_today_from_snap(snap, project)
+    tv_data = _tasks_tv_data(seats, today_data, coord_state)
+    tv_html = _tasks_tv_html(tv_data)
     for seat in seats:
         seat_id = str(seat.get("id") or "")
         role_label = str(seat.get("role_label") or "Sem missão")
@@ -2077,6 +2097,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
      <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
      <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
      <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+     {tv_html}
      {coord_button}
      {''.join(avatars)}
     </div>
@@ -4731,6 +4752,306 @@ def _coordination_state(project: dict | None = None,
     }
 
 
+def _task_row(mission: dict, *, state_override: str | None = None,
+              when: str | None = None,
+              state_dir: Path | str | None = None) -> dict:
+    mission = mission if isinstance(mission, dict) else {}
+    state = str(state_override or mission.get("state") or "")
+    role = _mission_role(mission)
+    result_name = ""
+    if mission.get("result_file"):
+        result_name = Path(str(mission.get("result_file"))).name
+    verdict = None
+    if result_name and state_dir:
+        safe_path, safe_name, error = _safe_result_path(
+            result_name, Path(state_dir))
+        if not error and safe_path is not None and safe_path.is_file():
+            try:
+                text = safe_path.read_text(encoding="utf-8",
+                                           errors="replace")[:50000]
+            except OSError:
+                text = ""
+            verdict = _result_verdict(text)
+    return {
+        "mission_id": str(mission.get("mission_id") or ""),
+        "state": state,
+        "state_label": _state_label(state) if state != "QUEUED"
+        else "Na fila",
+        "role": role["role"],
+        "role_label": role["role_label"],
+        "agent": mission.get("agent"),
+        "seat": _seat_key(mission.get("worktree")) or "",
+        "model": _dossier_model_ref(mission),
+        "when": str(when if when is not None else
+                    (mission.get("finished_at")
+                     or mission.get("dispatched_at")
+                     or mission.get("updated_at") or "")),
+        "result_file": result_name or None,
+        "verdict": verdict,
+    }
+
+
+def _today_tasks(missions: list[dict] | None, *,
+                 today: str | None = None,
+                 queued: list[dict] | None = None,
+                 state_dir: Path | str | None = None) -> dict:
+    """Tarefas de hoje derivadas de state/fila; somente leitura."""
+    today_text = str(today) if today else \
+        datetime.datetime.now().astimezone().date().isoformat()
+    rows: list[dict] = []
+    for mission in missions or []:
+        if not isinstance(mission, dict):
+            continue
+        when = (mission.get("finished_at")
+                or mission.get("dispatched_at")
+                or mission.get("updated_at") or mission.get("when") or "")
+        dt = _parse_iso(when)
+        if dt is None:
+            continue
+        if dt.astimezone().date().isoformat() != today_text:
+            continue
+        rows.append(_task_row(mission, when=when, state_dir=state_dir))
+    rows.sort(key=lambda item: (item["when"], item["mission_id"]),
+              reverse=True)
+    queue_rows: list[dict] = []
+    seen_queue: set[str] = set()
+    for entry in queued or []:
+        if not isinstance(entry, dict):
+            continue
+        mission = entry.get("data") if isinstance(
+            entry.get("data"), dict) else entry
+        mid = str(mission.get("mission_id") or "")
+        if not mid or mid in seen_queue:
+            continue
+        seen_queue.add(mid)
+        queue_rows.append(_task_row(mission, state_override="QUEUED",
+                                    when="", state_dir=state_dir))
+    queue_rows.sort(key=lambda item: item["mission_id"])
+    running = sum(1 for row in rows
+                  if row["state"] in _ACTIVE_STATES)
+    done = sum(1 for row in rows if row["state"] == "COMPLETED")
+    attention = len(rows) - running - done
+    return {
+        "today": today_text,
+        "items": rows,
+        "queued": queue_rows,
+        "all": rows + queue_rows,
+        "counts": {
+            "total": len(rows),
+            "running": running,
+            "done": done,
+            "attention": attention,
+            "queued": len(queue_rows),
+        },
+    }
+
+
+def _tasks_today_from_snap(snap: dict, project: dict | None = None, *,
+                           today: str | None = None) -> dict:
+    queued = []
+    for entry in snap.get("pending_queue") or []:
+        if isinstance(entry, dict):
+            queued.append(entry.get("data")
+                          if isinstance(entry.get("data"), dict) else entry)
+    return _today_tasks(snap.get("missions") or [], queued=queued,
+                        state_dir=(project or {}).get("state_dir"),
+                        today=today)
+
+
+def _tasks_today_from_state(state: dict, state_dir: Path | str,
+                            project: dict | None = None, *,
+                            today: str | None = None) -> dict:
+    missions = _collect_missions(state)
+    known = set((state.get("missions") or {}).keys())
+    queued = []
+    queue_dir = Path(state_dir) / "queue"
+    if queue_dir.is_dir():
+        try:
+            paths = sorted(queue_dir.glob("*.json"))
+        except OSError:
+            paths = []
+        for path in paths:
+            data = _read_json(path)
+            if isinstance(data, dict) and data.get("mission_id") and \
+                    str(data.get("mission_id")) not in known:
+                queued.append(data)
+    return _today_tasks(missions, queued=queued, state_dir=state_dir,
+                        today=today)
+
+
+def _tasks_tv_data(seats: list[dict] | None,
+                   today_data: dict | None,
+                   coordination: dict | None = None) -> dict:
+    today_data = today_data if isinstance(today_data, dict) else {}
+    active = []
+    for seat in seats or []:
+        if not isinstance(seat, dict):
+            continue
+        state = str(seat.get("state") or "")
+        if state not in ("working", "dispatching"):
+            continue
+        mission_id = str(seat.get("mission_id") or "")
+        if not mission_id:
+            continue
+        active.append({
+            "mission_id": mission_id,
+            "seat": str(seat.get("id") or ""),
+            "agent": seat.get("agent"),
+            "role": seat.get("role"),
+            "role_label": seat.get("role_label") or "Execução",
+            "state": state,
+            "state_label": "Executando" if state == "working"
+            else "Iniciando",
+            "model": _seat_model_label(seat),
+        })
+    counts = today_data.get("counts") if isinstance(
+        today_data.get("counts"), dict) else {}
+    return {
+        "active": active,
+        "queued": len(today_data.get("queued") or []),
+        "today": {
+            "date": today_data.get("today") or "",
+            "total": int(counts.get("total") or 0),
+            "running": int(counts.get("running") or 0),
+            "done": int(counts.get("done") or 0),
+            "attention": int(counts.get("attention") or 0),
+            "queued": int(counts.get("queued") or 0),
+        },
+        "coordination_state": (coordination or {}).get("state"),
+        "read_only": True,
+    }
+
+
+def _tasks_tv_html(tv: dict | None) -> str:
+    tv = tv if isinstance(tv, dict) else _tasks_tv_data([], {}, {})
+    active = [item for item in (tv.get("active") or [])
+              if isinstance(item, dict)]
+    rows = []
+    for item in active[:3]:
+        rows.append(
+            '<p class="tv-task-row" data-tasks-tv-row '
+            f'data-task-mission-id="{_esc(item.get("mission_id"))}">'
+            f'<b class="mono">{_esc(item.get("mission_id"))}</b>'
+            f' <span class="badge info">{_esc(item.get("role_label"))}</span>'
+            f' · {_esc(item.get("seat"))}'
+            f' · {_esc(item.get("state_label"))}</p>')
+    feed = "".join(rows) or (
+        '<p class="empty" data-tasks-tv-idle>Sem tarefa em execução</p>')
+    today = tv.get("today") if isinstance(tv.get("today"), dict) else {}
+    summary = (
+        f'Na fila: {int(tv.get("queued") or 0)} · Hoje: '
+        f'{int(today.get("total") or 0)} tarefa(s) · '
+        f'{int(today.get("done") or 0)} concluída(s) · '
+        f'{int(today.get("running") or 0)} em execução')
+    aria = ("Tasks TV — " +
+            (f'{len(active)} tarefa(s) ativa(s): ' +
+             ", ".join(str(item.get("mission_id") or "")
+                       for item in active[:3]) if active
+             else "sem tarefa em execução"))
+    return (
+        '<aside class="tasks-tv" data-tasks-tv role="region" '
+        f'aria-label="{_esc(aria)}" data-task-count="{len(active)}">'
+        '<div class="tv-frame"><div class="tv-head">'
+        '<span>📺 Tasks TV</span><span class="tv-live">● AO VIVO</span>'
+        '</div>'
+        f'<div class="tv-feed" data-tasks-tv-feed>{feed}</div>'
+        f'<div class="tv-foot" data-tasks-tv-summary>{_esc(summary)}</div>'
+        '</div></aside>')
+
+
+def _tasks_board_html(today_data: dict | None,
+                      project: dict | None = None) -> str:
+    today_data = today_data if isinstance(today_data, dict) else {
+        "today": "", "items": [], "queued": [], "all": [],
+        "counts": {"total": 0, "running": 0, "done": 0,
+                   "attention": 0, "queued": 0},
+    }
+    counts = today_data.get("counts") if isinstance(
+        today_data.get("counts"), dict) else {}
+    project_id = str((project or {}).get("id") or "")
+
+    def column_of(row: dict) -> str:
+        state = str(row.get("state") or "")
+        if state == "QUEUED":
+            return "queued"
+        if state in _ACTIVE_STATES:
+            return "running"
+        if state == "COMPLETED":
+            return "done"
+        return "attention"
+
+    columns_def = [
+        ("running", "Em execução"),
+        ("queued", "Na fila"),
+        ("done", "Concluídas"),
+        ("attention", "Atenção"),
+    ]
+    grouped: dict[str, list[dict]] = {key: [] for key, _ in columns_def}
+    for row in today_data.get("all") or []:
+        if isinstance(row, dict):
+            grouped[column_of(row)].append(row)
+    columns_html = []
+    for key, label in columns_def:
+        rows = grouped.get(key) or []
+        cards = []
+        for row in rows[:12]:
+            role_label = str(row.get("role_label") or "Execução")
+            verdict = row.get("verdict")
+            result_btn = ""
+            if row.get("result_file") and project_id:
+                result_btn = (
+                    ' <button type="button" class="link-btn" '
+                    f'data-result-file="{_esc(row.get("result_file"))}" '
+                    f'data-result-project="{_esc(project_id)}">resultado'
+                    '</button>')
+            bits = []
+            if row.get("agent"):
+                bits.append(f'agente {_esc(row.get("agent"))}')
+            if row.get("seat"):
+                bits.append(f'assento {_esc(row.get("seat"))}')
+            if row.get("model"):
+                bits.append(f'<span class="mono">{_esc(row.get("model"))}</span>')
+            if row.get("when"):
+                bits.append(f'<time>{_esc(_local_time(row.get("when")))}</time>')
+            cards.append(
+                '<li class="task-card" data-task-card '
+                f'data-task-mission-id="{_esc(row.get("mission_id"))}" '
+                f'data-task-state="{_esc(row.get("state"))}" '
+                f'data-task-role="{_esc(row.get("role"))}">'
+                '<div class="task-card-top">'
+                f'<span class="badge info">{_esc(role_label)}</span>'
+                f' <span class="mono">{_esc(row.get("mission_id"))}</span>'
+                '</div>'
+                f'<p class="meta">{_esc(row.get("state_label"))}'
+                + (f' · {" · ".join(bits)}' if bits else "")
+                + '</p>'
+                + (f'<p class="meta">Veredito: '
+                   f'<span class="badge">{_esc(verdict)}</span></p>'
+                   if verdict else "")
+                + f'<div class="card-actions">{result_btn}</div></li>')
+        if cards:
+            body = f'<ul class="task-card-list">{"".join(cards)}</ul>'
+        else:
+            body = '<p class="empty">Nada aqui.</p>'
+        columns_html.append(
+            f'<section class="task-column" data-task-column="{key}" '
+            f'aria-label="{_esc(label)}">'
+            f'<h3>{_esc(label)} <span class="pill">{len(rows)}</span></h3>'
+            f'{body}</section>')
+    total = int(counts.get("total") or 0)
+    queued = int(counts.get("queued") or 0)
+    return (
+        '<section class="panel tasks-board" data-tasks-board '
+        'aria-labelledby="tasks-board-title">'
+        '<div class="section-head"><h2 id="tasks-board-title">Tarefas de '
+        'hoje</h2><span class="pill">'
+        f'{total} missão(ões) · {queued} na fila</span></div>'
+        '<p class="hint">Quadro somente leitura derivado de state.json e '
+        f'da fila; dia local {_esc(today_data.get("today") or "—")}.</p>'
+        f'<div class="tasks-board-grid">{"".join(columns_html)}</div>'
+        '</section>')
+
+
 def _project_seats(project: dict, snap: dict | None = None,
                    missions: list[dict] | None = None) -> list[dict]:
     caps = project.get("capabilities") or {}
@@ -4885,10 +5206,13 @@ def _project_scene_state(project: dict) -> dict:
         levels = _lighting_levels(
             seats=[], decisions_count=0, config={}, ops_counts={},
             paused=False)
+        empty_today = _today_tasks([])
         return {"paused": False, "seats": [],
                 "coordination": _coordination_state(
                     None, snap={"paused": False, "config_status": {}},
                     config={}, attention_count=0),
+                "tasks_tv": _tasks_tv_data([], empty_today, {}),
+                "tasks_today": empty_today,
                 "areas": _scene_areas(levels),
                 "lighting": levels["overall"]}
     root = Path(project["state_dir"])
@@ -4915,8 +5239,11 @@ def _project_scene_state(project: dict) -> dict:
     coordination = _coordination_state(
         project, snap={"paused": paused, "config_status": cfg},
         config=cfg, attention_count=decision_count)
+    tasks_today = _tasks_today_from_state(state, root, project)
+    tasks_tv = _tasks_tv_data(seats, tasks_today, coordination)
     return {"paused": paused, "seats": seats,
             "coordination": coordination,
+            "tasks_tv": tasks_tv, "tasks_today": tasks_today,
             "areas": _scene_areas(levels),
             "lighting": levels["overall"]}
 
@@ -6042,7 +6369,8 @@ def agents_api(project_id: str | None = None,
     if project is None:
         return {"project_id": None, "paused": False,
                 "seats": [], "all_seats": [],
-                "coordination": None,
+                "coordination": None, "tasks_tv": None,
+                "tasks_today": None,
                 "areas": [], "lighting": "dim"}
     scene = _project_scene_state(project)
     all_seats = list(scene["seats"])
@@ -6056,6 +6384,8 @@ def agents_api(project_id: str | None = None,
         "seats": scene["seats"],
         "all_seats": all_seats,
         "coordination": scene.get("coordination"),
+        "tasks_tv": scene.get("tasks_tv"),
+        "tasks_today": scene.get("tasks_today"),
         "areas": scene["areas"],
         "lighting": scene["lighting"],
     }
@@ -6380,6 +6710,71 @@ body.zone-drawer-open{overflow:hidden}
  font-size:.78rem;color:var(--muted);border-top:1px dashed var(--line);
  padding-top:.25rem}
 .timeline-list time{color:var(--text);font-variant-numeric:tabular-nums}
+/* Corte B: boneco rico, Tasks TV e quadro Tarefas de hoje */
+.avatar .head{position:relative;overflow:hidden}
+.avatar .hair{position:absolute;left:1px;right:1px;top:0;height:7px;
+ background:#4a3220;border-radius:6px 6px 2px 2px}
+.avatar .face{position:absolute;left:4px;right:4px;top:8px;bottom:2px;
+ background:#f2c79b;border-radius:4px}
+.avatar .eyes{position:absolute;left:2px;right:2px;top:3px;height:4px}
+.avatar .eyes::before,.avatar .eyes::after{content:'';position:absolute;
+ top:0;width:4px;height:4px;border-radius:50%;background:#1f2937}
+.avatar .eyes::before{left:1px}
+.avatar .eyes::after{right:1px}
+.avatar .mouth{position:absolute;left:50%;bottom:1px;width:7px;height:3px;
+ margin-left:-3.5px;border-radius:0 0 6px 6px;background:#9f4a3f}
+.avatar.sleeping .eyes::before,.avatar.sleeping .eyes::after{
+ height:1px;top:2px;border-radius:2px}
+.avatar.limited .mouth{border-radius:50%;width:4px;height:4px}
+.avatar .body{position:relative}
+.avatar .collar{position:absolute;left:50%;top:-2px;width:12px;height:6px;
+ margin-left:-6px;background:#e2e8f0;border-radius:0 0 5px 5px;opacity:.9}
+.avatar .body-label{position:relative}
+.avatar .arms{position:absolute;left:50%;top:34px;width:42px;height:14px;
+ margin-left:-21px;pointer-events:none}
+.avatar .arm{position:absolute;top:0;width:6px;height:13px;border-radius:3px;
+ background:#e8b98b}
+.avatar .arm.left{left:2px;transform:rotate(18deg);transform-origin:top center}
+.avatar .arm.right{right:2px;transform:rotate(-18deg);transform-origin:top center}
+.avatar.working .arm.left{animation:type .32s infinite alternate}
+.avatar.working .arm.right{animation:type .32s infinite alternate-reverse}
+.avatar .doll-prop{position:absolute;right:-.3rem;top:.1rem;left:auto;
+ bottom:auto;transform:none;font-size:.76rem;line-height:1;z-index:4;
+ filter:drop-shadow(0 1px 2px #000)}
+@keyframes type{from{transform:rotate(14deg)}to{transform:rotate(30deg)}}
+.door-tag{right:3%;top:44%}
+.tasks-tv{position:absolute;right:2%;top:4%;width:min(35%,13rem);z-index:4}
+.tv-frame{background:#0b1220;border:2px solid #334155;border-radius:10px;
+ padding:.35rem .45rem;box-shadow:0 4px 14px #0008,inset 0 0 20px #0ea5e922;
+ background-image:linear-gradient(#ffffff08 1px,transparent 1px);
+ background-size:100% 3px}
+.tv-head{display:flex;justify-content:space-between;gap:.35rem;
+ align-items:center;font-size:.66rem;font-weight:800;color:#e2e8f0;
+ margin-bottom:.25rem}
+.tv-live{color:#4ade80;font-size:.58rem;font-weight:700;letter-spacing:.04em}
+.tasks-tv .tv-feed{max-height:6.5rem;overflow:auto;display:grid;gap:.2rem;
+ font-size:.66rem;color:#cbd5e1}
+.tv-task-row{margin:0;overflow-wrap:anywhere}
+.tv-task-row .badge{font-size:.58rem;padding:.05rem .3rem}
+.tv-foot{border-top:1px dashed #334155;margin-top:.25rem;padding-top:.2rem;
+ font-size:.58rem;color:#94a3b8;overflow-wrap:anywhere}
+.tasks-board{margin:.85rem 0}
+.tasks-board-grid{display:grid;gap:.65rem;
+ grid-template-columns:repeat(auto-fit,minmax(min(100%,14rem),1fr));
+ align-items:start}
+.task-column{background:var(--bg-elev-2);border:1px solid var(--line);
+ border-radius:var(--radius-sm);padding:.55rem;min-width:0}
+.task-column h3{font-size:.85rem;margin:0 0 .4rem;display:flex;
+ justify-content:space-between;gap:.35rem;align-items:center}
+.task-column h3 .pill{font-size:.68rem}
+.task-card-list{list-style:none;margin:0;padding:0;display:grid;gap:.4rem}
+.task-card{background:var(--bg-elev);border:1px solid var(--line);
+ border-radius:8px;padding:.45rem .55rem;min-width:0}
+.task-card-top{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;
+ margin-bottom:.2rem}
+.task-card .meta{margin:.15rem 0;color:var(--muted);font-size:.74rem;
+ overflow-wrap:anywhere}
+.task-card .card-actions{display:flex;flex-wrap:wrap;gap:.3rem}
 /* Corte D: coordenação, papéis, dossiê e delegação */
 .delegation-arrows{position:absolute;inset:0;width:100%;height:100%;
  pointer-events:none;z-index:2;overflow:visible}
@@ -7222,6 +7617,8 @@ PAGE_JS = r"""
       avatar.dataset.state = state;
       avatar.dataset.role = info.role || 'sem_missao';
       avatar.dataset.roleLabel = roleLabel;
+      avatar.dataset.doll = 'rich';
+      avatar.dataset.dollState = state;
       avatar.dataset.mission = missionId;
       avatar.dataset.modelAction = 'seat';
       avatar.disabled = false;
@@ -7229,6 +7626,8 @@ PAGE_JS = r"""
       avatar.title = 'Modelo do assento ' + seatId + ' · papel ' + roleLabel + (missionId ? ' · ' + missionId : '');
       const roleEl = avatar.querySelector('.doll-role');
       if (roleEl) roleEl.textContent = roleLabel;
+      const propEl = avatar.querySelector('[data-doll-prop]');
+      if (propEl) propEl.textContent = DOLL_PROPS[state] || '☕';
       const oldBubble = avatar.querySelector('.bubble');
       if ((state === 'working' || state === 'dispatching') && missionId) {
         let bubble = oldBubble;
@@ -7250,6 +7649,41 @@ PAGE_JS = r"""
     });
     updateCoordination(scene.coordination || {});
     updateDelegation(seats);
+    updateTasksTv(scene.tasks_tv || {});
+  }
+  const DOLL_PROPS = {working: '⌨', dispatching: '⌨', limited: '⚠',
+    dirty: '🧹', idle: '☕', asking: '?', blocked: '⛔', error: '⛔',
+    paused: '⏸'};
+  function updateTasksTv(tv) {
+    const box = document.querySelector('[data-tasks-tv]');
+    if (!box) return;
+    const active = Array.isArray(tv.active) ? tv.active : [];
+    const feed = box.querySelector('[data-tasks-tv-feed]');
+    if (feed) {
+      if (!active.length) {
+        feed.innerHTML = '<p class="empty" data-tasks-tv-idle>Sem tarefa em execução</p>';
+      } else {
+        feed.innerHTML = active.slice(0, 3).map(item =>
+          '<p class="tv-task-row" data-tasks-tv-row data-task-mission-id="' + esc(item.mission_id || '') + '">' +
+          '<b class="mono">' + esc(item.mission_id || '') + '</b> ' +
+          '<span class="badge info">' + esc(item.role_label || 'Execução') + '</span>' +
+          ' · ' + esc(item.seat || '') + ' · ' + esc(item.state_label || '') + '</p>'
+        ).join('');
+      }
+    }
+    const summary = box.querySelector('[data-tasks-tv-summary]');
+    if (summary) {
+      const today = tv.today || {};
+      summary.textContent = 'Na fila: ' + (tv.queued || 0) + ' · Hoje: ' +
+        (today.total || 0) + ' tarefa(s) · ' + (today.done || 0) +
+        ' concluída(s) · ' + (today.running || 0) + ' em execução';
+    }
+    box.dataset.taskCount = String(active.length);
+    const label = active.length
+      ? 'Tasks TV — ' + active.length + ' tarefa(s) ativa(s): ' +
+        active.slice(0, 3).map(item => item.mission_id || '').join(', ')
+      : 'Tasks TV — sem tarefa em execução';
+    box.setAttribute('aria-label', label);
   }
   function updateCoordination(coord) {
     const doll = document.querySelector('[data-coordination-character]');
@@ -8399,9 +8833,12 @@ def _project_body_content(snap: dict, project: dict, *,
     results_count = len(snap.get("results") or [])
     model_dialog = _model_dialog_html(snap, seats=seats)
     usage_bar = _daily_usage_bar_html(snap)
+    tasks_today = _tasks_today_from_snap(snap, project)
+    tasks_board = _tasks_board_html(tasks_today, project)
     return f"""
  <div id="attention-strip-region" data-region="attention-strip">{attention_strip}</div>
  <div id="scene-region" data-region="scene">{scene}</div>
+ <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
  <div id="usage-region" data-region="usage">{usage_bar}</div>
  <div id="config-region" data-region="config">{config_badges}</div>
  <div id="attention-region" data-region="attention">{attention}</div>

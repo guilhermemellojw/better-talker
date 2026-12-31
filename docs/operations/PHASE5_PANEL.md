@@ -65,6 +65,13 @@ Prova do corte: ciclo inteiro aprovado só pelo painel, sem terminal.
 - **Seta de delegação**: SVG acessível (`role="img"` + `aria-label`/`title`/`desc`, `pointer-events:none`) ligando a Coordenação aos assentos com missão ativa; recalculada pelo `/api/scene` (`updateDelegation`), sem clique executável.
 - **Superfície**: sem novo endpoint POST (`/seat-note` não existe) e sem mutação de `state.json`/`queue/`.
 
+## Corte B — boneco rico, Tasks TV e quadro "Tarefas de hoje"
+
+- **Boneco rico**: worker-N ganham rosto/cabelo/olhos/boca, braços animados ao digitar, gola, prop de estado (`⌨`, `⚠`, `🧹`, `☕`...) e papel visível (`doll-role` + `aria-describedby`) mantendo `desktop`/classes de estado e o diálogo de modelo.
+- **Tasks TV**: monitor na sala (`data-tasks-tv`, `role="region"`) com tarefas ativas (até 3), fila e resumo de hoje; atualizado pelo `/api/scene` via `updateTasksTv`, somente leitura.
+- **Quadro "Tarefas de hoje"**: painel derivado de `state.json` + fila (`_today_tasks`, `_tasks_board_html`), agrupado em Em execução / Na fila / Concluídas / Atenção, com papel, agente/assento/modelo, veredito quando houver e link de resultado; dia local, somente leitura, sem mutação.
+- `/api/scene` e `/api/agents` expõem `tasks_tv` e `tasks_today`; `/api/agents` mantém `coordination`, papéis e dossiês.
+
 ## Visual animado, sessão ao vivo e PWA (29/12/2026)
 
 Pedido do mantenedor: painel animado com agentes trabalhando numa
