@@ -2074,7 +2074,9 @@ class OfficeRoomsTest(unittest.TestCase):
         self.assertIn("@media(max-width:720px)", css)
         self.assertIn("grid-template-areas:\"stations\" \"decisions\" "
                       "\"infra\" \"archive\"", css)
-        self.assertIn("room-zone .station-floor{display:none}", css)
+        combined = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
+        self.assertIn(".hrm-rails.room-open .hrm-floor-grid.hrm-stage", combined)
+        self.assertIn("display:block", combined)
         self.assertIn("prefers-reduced-motion:reduce", css)
         self.assertIn(".scene-legend", css)
         self.assertIn(".building-room.lighting-off", css)

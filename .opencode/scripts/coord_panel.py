@@ -7389,11 +7389,13 @@ def _attention_strip_html(snap: dict, project: dict | None = None, *,
         target_area = "archive" if kind == "dirty_worktree" else "decisions"
         label = str(item.get("kind_label") or kind or "Atenção")
         aria = f"Abrir {label}: {title}"
+        focus_target = '#attention-region' if kind == 'model_limited' else ''
+        focus_attr = (f' data-focus-target="{focus_target}"' if focus_target else '')
         rows.append(
             f'<li class="attention-strip-item kind-{_esc(kind)}" '
             f'data-attention-kind="{_esc(kind)}">'
             f'<button type="button" class="attention-strip-open" '
-            f'data-drawer-open="{_esc(target_area)}" '
+            f'data-drawer-open="{_esc(target_area)}"{focus_attr} '
             f'aria-label="{_esc(aria)}" title="{_esc(summary or title)}">'
             f'<span class="badge warn">{_esc(label)}</span>'
             f'<span class="attention-strip-title">{_esc(title)}</span>'
@@ -7911,7 +7913,7 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
 .attention-strip-open{display:flex;align-items:center;gap:.4rem;width:100%;
  background:var(--bg-elev-2);border:1px solid var(--line);
  border-left:3px solid #d97706;border-radius:999px;padding:.28rem .6rem;
- color:var(--text);font:inherit;font-size:.8rem;min-height:2.25rem;
+ color:var(--text);font:inherit;font-size:.8rem;min-height:2.75rem;
  text-align:left;white-space:normal}
 .attention-strip-item.kind-mentor_intent .attention-strip-open{
  border-left-color:#3b82f6}
@@ -8056,7 +8058,7 @@ body.zone-drawer-open{overflow:hidden}
  border-bottom:1px solid var(--line);padding-bottom:.45rem}
 .drawer-tab{background:transparent;border:1px solid var(--line);
  color:var(--muted);border-radius:999px;padding:.3rem .7rem;
- min-height:2.1rem;font:inherit;font-weight:700;font-size:.8rem}
+ min-height:2.75rem;font:inherit;font-weight:700;font-size:.8rem}
 .drawer-tab:hover{background:var(--bg-hover);color:var(--text)}
 .drawer-tab.active{background:#1b2d42;color:#fff;border-color:var(--accent);
  box-shadow:0 0 0 1px #3b82f655}
@@ -8476,7 +8478,6 @@ dialog#model-dialog::backdrop{background:rgba(4,8,14,.7)}
 @media(max-width:720px){
  .project-room .room-zones{grid-template-columns:1fr;
   grid-template-areas:"stations" "decisions" "infra" "archive"}
- .room-zone .station-floor{display:none}
  .building-grid{grid-template-columns:1fr}
  .project-lower.grid{grid-template-columns:1fr}
 }
@@ -8665,11 +8666,6 @@ html,body{max-width:100%;overflow-x:hidden}
 @media(max-width:720px){
  body{padding:.5rem}
  .project-room[data-office-first="1"]{min-height:auto;padding:.6rem .55rem}
- .project-room[data-office-first="1"] .station-floor{display:none}
- .project-room[data-office-first="1"] .room-zone.room-open .station-floor{
-  display:block;height:auto;aspect-ratio:760/380;min-height:0;margin-top:.4rem}
- .project-room[data-office-first="1"] .room-zone.room-open .station-floor .room-svg{
-  height:auto;aspect-ratio:760/380}
  .mobile-room-toggle{display:inline-flex;align-items:center;justify-content:center;
   min-height:2.75rem;margin:.15rem 0;width:100%}
  .seat-mobile-list{display:grid}
@@ -9901,6 +9897,16 @@ PAGE_JS = r"""
     if (drawerOpen) {
       event.preventDefault();
       openZoneDrawerByName(drawerOpen.dataset.drawerOpen || '', drawerOpen);
+      const focusTarget = drawerOpen.dataset.focusTarget || '';
+      if (focusTarget) {
+        const target = document.querySelector(focusTarget);
+        if (target) {
+          if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+          const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          try { target.scrollIntoView({block: 'start', behavior: reduce ? 'auto' : 'smooth'}); } catch (_) {}
+          target.focus({preventScroll: true});
+        }
+      }
       return;
     }
     if (event.target.closest('[data-drawer-close]')) {
