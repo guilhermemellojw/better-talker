@@ -911,7 +911,7 @@ class ModelControlTest(unittest.TestCase):
         self.assertIn('data-model-action="seat"', scene)
         self.assertIn('aria-label="Modelo do assento worker-1"', scene)
         self.assertIn('aria-label="Modelo do assento worker-2"', scene)
-        self.assertNotIn(" disabled", scene)
+        self.assertNotIn('data-model-action="seat" disabled', scene)
         self.assertIn('data-seat="worker-1"', scene)
         self.assertIn('data-seat="worker-2"', scene)
         self.assertIn('data-state="working"', scene)
@@ -2615,24 +2615,17 @@ class PolishObservabilityTest(unittest.TestCase):
         self.assertGreaterEqual(coord_panel.PAGE_JS.count("fetch(sceneUrl()"), 2)
 
 
-class MentorReadonlyTest(unittest.TestCase):
+class MentorLlmPanelTest(unittest.TestCase):
     def _result(self):
         return {
-            "verdict": "aprovado",
-            "mission_id": "MISS-R-001",
-            "agent": "A",
-            "execution_profile": "code",
-            "state": "COMPLETED",
-            "attempt": 1,
-            "model": "opencode/hy4-flash-free",
-            "cost": 0.0,
-            "tokens": 100.0,
-            "paths": ["a.kt"],
-            "diff_stat": "a.kt | 2 +-",
-            "risk": "low",
+            "verdict": "aprovado", "mission_id": "MISS-R-001",
+            "agent": "A", "execution_profile": "code",
+            "state": "COMPLETED", "attempt": 1,
+            "model": "opencode/hy4-flash-free", "cost": 0.0,
+            "tokens": 100.0, "paths": ["a.kt"],
+            "diff_stat": "a.kt | 2 +-", "risk": "low",
             "decision_hint": "pronto para merge (exige autorização expressa)",
-            "result_file": "MISS-R-001.md",
-            "truncated": False,
+            "result_file": "MISS-R-001.md", "truncated": False,
         }
 
     def _decisions(self):
@@ -2642,15 +2635,6 @@ class MentorReadonlyTest(unittest.TestCase):
              "summary": "docs", "mission_id": "MISS-P-001",
              "action": "approve", "actions": ["approve"],
              "target": {"file": "p.json"}},
-            {"id": "merge_pr:https://x/pull/1", "kind": "merge_pr",
-             "severity": "warn", "title": "PR pronto", "summary": "CI verde",
-             "action": "merge", "actions": ["merge"],
-             "target": {"pr_url": "https://x/pull/1"}},
-            {"id": "dirty_worktree:worker-1", "kind": "dirty_worktree",
-             "severity": "warn", "title": "Worktree suja",
-             "summary": "1 arquivo", "action": "reconcile",
-             "actions": ["reconcile"],
-             "target": {"seat": "worker-1"}},
             {"id": "config:default_model_ref", "kind": "config_alert",
              "config_key": "default_model_ref", "severity": "info",
              "title": "Modelo padrão fixo (informativo)",
@@ -2668,172 +2652,233 @@ class MentorReadonlyTest(unittest.TestCase):
             "question_timeout_seconds": 900,
             "paused": False,
             "daily_usage": {"percent": 10.0, "level": "normal"},
+            "mentor": {"enabled": True,
+                       "max_messages_per_day": 20,
+                       "max_tokens_per_day": 200000,
+                       "timeout_seconds": 120,
+                       "model_ref": "opencode/muse-ember-1.1-free#high"},
         }
 
-    def test_mentor_brief_consumes_contract_and_is_read_only_deterministic(self):
+    def _project(self, root):
+        state = root / "state"
+        (state / "dispatcher").mkdir(parents=True, exist_ok=True)
+        return {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(root),
+            "state_dir": str(state),
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+
+    def test_mentor_brief_is_sanitized_context_with_sha(self):
+        import coord_mentor
         decisions = self._decisions()
         result = self._result()
-        snap = {"pending_decisions": decisions, "results": []}
+        result["paths"] = ["/home/alguem/segredo/x.kt", "docs/ok.md"]
+        ctx = {
+            "result": result,
+            "password": "hunter2",
+            "credential": "cred",
+            "nested": {"token": "tok", "path": "/tmp/state/a"},
+        }
         brief = coord_panel.mentor_brief(
-            snap, result=result, decisions=decisions, config=self._config(),
+            {"pending_decisions": decisions, "results": []},
+            result=ctx["result"], decisions=decisions,
+            config=self._config(),
             ops_counts={"queue": 1, "proposals": 1, "escalations": 0,
                         "dirty": 1})
-        self.assertEqual(brief["mode"], "deterministic_read_only")
-        self.assertTrue(brief["read_only"])
-        self.assertFalse(brief["llm"])
-        self.assertFalse(brief["autonomy"])
-        self.assertTrue(brief["headline"].startswith("3 decisão(ões)"))
-        self.assertIn("aviso(s) informativo(s)", brief["headline"])
+        for key in ("headline", "what_happened", "why", "options",
+                    "decisions", "info_notes", "result", "config",
+                    "ops_status", "context_sha256"):
+            self.assertIn(key, brief)
+        for old in ("mode", "read_only", "llm", "autonomy"):
+            self.assertNotIn(old, brief)
+        self.assertEqual(len(brief["context_sha256"]), 64)
+        self.assertEqual(brief["context_sha256"],
+                         coord_mentor.context_sha256(brief))
+        blob = json.dumps(brief, ensure_ascii=False)
+        self.assertNotIn("/home/alguem", blob)
+        self.assertNotIn("/tmp/state", blob)
+        self.assertIn("<caminho-absoluto>", blob)
+        self.assertIn("docs/ok.md", blob)
+        self.assertEqual(set(brief["result"]),
+                         set(coord_panel.RESULT_SUMMARY_KEYS))
         self.assertIn("MISS-R-001", brief["what_happened"])
-        self.assertIn("aprovado", brief["what_happened"])
-        self.assertIn("a.kt", brief["what_happened"])
-        self.assertIn("Decisão indicada", brief["why"])
-        options = " ".join(brief["options"])
-        self.assertIn("autorizar o merge", options)
-        self.assertIn("coord_ops.py reconcile", options)
-        self.assertIn("cartão da proposta", options)
-        self.assertEqual(len(brief["decisions"]), 3)
-        self.assertEqual(len(brief["info_notes"]), 1)
-        self.assertIn("rotação", brief["info_notes"][0]["explanation"].lower())
-        self.assertEqual(brief["result"], result)
-        self.assertEqual(brief["ops_status"],
-                         {"queue": 1, "proposals": 1, "escalations": 0,
-                          "dirty": 1})
-        self.assertFalse(brief["config"]["rotation_active"])
-        self.assertEqual(brief["config"]["default_model_ref"],
-                         "opencode/hy4-flash-free")
-        self.assertEqual(brief["config"]["daily_usage"]["percent"], 10.0)
-        again = coord_panel.mentor_brief(
-            snap, result=result, decisions=decisions, config=self._config(),
-            ops_counts={"queue": 1, "proposals": 1, "escalations": 0,
-                        "dirty": 1})
-        self.assertEqual(brief, again)
+        self.assertIn("cartão da proposta", " ".join(brief["options"]))
+        self.assertIn("pronto para merge", brief["why"])
 
-    def test_mentor_html_is_read_only_escaped_and_inside_decisions_zone(self):
-        bad_decision = {
-            "id": "proposal:evil", "kind": "proposal", "severity": "warn",
-            "title": "<script>alert(1)</script>",
-            "summary": "<img src=x onerror=1>",
-            "mission_id": "MISS-EVIL", "actions": ["approve"],
-            "action": "approve", "target": {"file": "evil.json"},
-        }
-        bad_result = dict(self._result(),
-                          mission_id="<img src=x onerror=2>",
-                          paths=["<script>p</script>"])
-        snap = {"pending_decisions": [bad_decision], "results": []}
-        html = coord_panel._mentor_html(
-            snap, result=bad_result, decisions=[bad_decision],
-            config=self._config())
-        for needle in ("data-mentor-panel",
-                       'data-mentor-mode="deterministic_read_only"',
-                       "Mentor · leitura determinística", "O que aconteceu",
-                       "Por quê", "Opções reais", "Sem LLM", "sem autonomia",
-                       "somente leitura"):
-            self.assertIn(needle, html)
-        self.assertNotIn("<script>alert(1)</script>", html)
-        self.assertNotIn("<img src=x onerror=1>", html)
-        self.assertNotIn("<img src=x onerror=2>", html)
-        self.assertNotIn("<script>p</script>", html)
-        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
-        self.assertNotIn("<form", html)
-        self.assertNotIn("<button", html)
-        self.assertNotIn('action="/', html)
-        # dentro da zona decisions da sala
-        room_snap = {
-            "paused": False, "usage": {}, "auto_config": {"workers": 1},
-            "coordinator_config": {}, "pending_queue": [],
-            "pending_proposals": [], "pending_decisions": [bad_decision],
-            "escalations": [], "results": [], "missions": [],
-            "config_status": coord_panel.config_status(None, snap={
-                "auto_config": {"workers": 1}, "usage": {}, "paused": False,
-                "coordinator_config": {}}),
-        }
-        room = coord_panel._agent_scene(room_snap, {
-            "id": "bt", "name": "BT", "monogram": "BT", "color": "#3b82f6",
-            "capabilities": {"automation": True, "actions": True}})
-        self.assertIn("data-mentor-panel", room)
-        decisions_pos = room.find('data-area="decisions"')
-        mentor_pos = room.find('data-mentor-panel')
-        decisions_block_pos = room.find("decisions-block")
-        self.assertLess(decisions_pos, mentor_pos)
-        self.assertLess(mentor_pos, decisions_block_pos)
-
-    def test_mentor_info_only_paused_and_empty(self):
-        info = {"id": "config:default_model_ref", "kind": "config_alert",
-                "config_key": "default_model_ref", "severity": "info",
-                "title": "Modelo padrão fixo (informativo)",
-                "summary": "rotação AUTO-9 desligada",
-                "actions": [], "action": None,
-                "target": {"default_model_ref": "opencode/x"}}
-        info_brief = coord_panel.mentor_brief(
-            {"pending_decisions": [info]}, decisions=[info],
-            config=self._config())
-        self.assertTrue(info_brief["headline"].startswith(
-            "Nenhuma decisão pendente"))
-        self.assertIn("1 aviso(s) informativo(s)", info_brief["headline"])
-        self.assertNotIn("decisão(ões) precisam",
-                         info_brief["headline"])
-        self.assertEqual(info_brief["decisions"], [])
-        self.assertEqual(len(info_brief["info_notes"]), 1)
-        self.assertIn("modo automático", " ".join(info_brief["options"]))
-        paused = {"id": "config:paused", "kind": "config_alert",
-                  "config_key": "paused", "severity": "danger",
-                  "title": "Fila pausada", "summary": "PAUSED presente",
-                  "actions": ["resume"], "action": "resume",
-                  "target": {}}
-        paused_cfg = dict(self._config(), paused=True)
-        paused_brief = coord_panel.mentor_brief(
-            {"pending_decisions": [paused]}, decisions=[paused],
-            config=paused_cfg)
-        self.assertTrue(paused_brief["headline"].startswith(
-            "1 decisão(ões)"))
-        self.assertIn("Retomar a fila", " ".join(paused_brief["options"]))
-        empty_brief = coord_panel.mentor_brief(
-            {"pending_decisions": []}, decisions=[], config=self._config())
-        self.assertEqual(empty_brief["headline"],
-                         "Nenhuma decisão pendente na Mesa de Decisões.")
-        self.assertIn("Inspecionar propostas",
-                      " ".join(empty_brief["options"]))
-
-    def test_mentor_result_summary_reads_latest_result_file(self):
+    def test_mentor_html_llm_read_only_and_conversation_parts(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
-            (root / "dispatcher").mkdir()
-            (root / "results").mkdir()
-            result_path = root / "results" / "MISS-MENTOR-001.md"
-            result_path.write_text(
-                "# Resultado — MISS-MENTOR-001\n\n- agente: A\n"
-                "- tentativa: 1\n\n---\n"
-                "RESULTADO MISS-MENTOR-001 — Veredito: APROVADO\n",
-                encoding="utf-8")
-            (root / "dispatcher" / "state.json").write_text(json.dumps({
-                "missions": {
-                    "MISS-MENTOR-001": {
-                        "mission_id": "MISS-MENTOR-001", "agent": "A",
-                        "state": "COMPLETED", "attempt": 1,
-                        "paths": [], "risk": "low",
-                        "result_file": str(result_path),
-                    },
-                },
-                "evaluations": [],
+            project = self._project(root)
+            state = pathlib.Path(project["state_dir"])
+            (state / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "mentor_enabled": True,
+                "mentor_max_messages_per_day": 20,
+                "mentor_max_tokens_per_day": 200000,
+                "mentor_timeout_seconds": 120,
+                "mentor_model_ref": "opencode/muse-ember-1.1-free#high",
             }))
-            snap = {"results": [{"file": "MISS-MENTOR-001.md"}]}
-            project = {"id": "bt", "state_dir": str(root),
-                       "capabilities": {"automation": True, "actions": True}}
-            summary = coord_panel._mentor_result_summary(snap, project)
-            self.assertEqual(set(summary),
-                             set(coord_panel.RESULT_SUMMARY_KEYS))
-            self.assertEqual(summary["verdict"], "aprovado")
-            self.assertEqual(summary["mission_id"], "MISS-MENTOR-001")
-            brief = coord_panel.mentor_brief(
-                {"pending_decisions": []}, result=summary,
-                decisions=[], config=self._config())
-            self.assertEqual(brief["result"], summary)
-            self.assertIn("MISS-MENTOR-001", brief["what_happened"])
-            self.assertIsNone(coord_panel._mentor_result_summary(
-                {"results": [{"file": "../state.json"}]}, project))
-            self.assertIsNone(coord_panel._mentor_result_summary(
-                {"results": [{"file": "nao-existe.md"}]}, project))
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {}, "evaluations": []}))
+            history = [{
+                "question": "<script>alert(1)</script> pergunta",
+                "answer": "Resposta <img src=x onerror=2> segura",
+                "asked_at": "2026-12-31T10:00:00Z",
+                "model_ref": "opencode/muse-ember-1.1-free#high",
+                "tokens": 100,
+                "context_sha256": "a" * 64,
+            }]
+            import coord_mentor
+            coord_mentor._write_json_atomic(
+                coord_mentor.history_path(state, "bt"), history)
+            snap = {"pending_decisions": self._decisions(),
+                    "results": []}
+            html = coord_panel._mentor_html(
+                snap, project, result=self._result(),
+                decisions=self._decisions(), config=self._config())
+            for needle in (
+                    "data-mentor-panel",
+                    'data-mentor-mode="llm_read_only"',
+                    "Mentor / Supervisor", "somente leitura · sem autonomia",
+                    "LLM ligado", "data-mentor-status",
+                    "data-mentor-badge", "data-mentor-usage",
+                    "data-mentor-history", "data-mentor-entry",
+                    'aria-live="polite"', 'action="/mentor-ask"',
+                    'name="question"', '<label for="mentor-question">',
+                    'action="/mentor-clear"', "data-mentor-facts",
+                    "Fatos consultados", "context_sha256",
+                    "Perguntar ao mentor", "Limpar conversa"):
+                self.assertIn(needle, html, needle)
+            self.assertNotIn("<script>alert(1)</script>", html)
+            self.assertNotIn("<img src=x onerror=2>", html)
+            self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+            self.assertNotIn("leitura determinística", html)
+            self.assertNotIn("deterministic_read_only", html)
+            # o bloco mentor não traz ações de decisão/execução
+            panel_part = html.split("data-mentor-panel", 1)[1]
+            for forbidden in ('action="/approve', 'action="/merge',
+                              'action="/resume', 'action="/set-',
+                              'action="/archive', 'data-result-file'):
+                self.assertNotIn(forbidden, panel_part)
+            self.assertEqual(panel_part.count("<form"), 2)
+            room = coord_panel._agent_scene(
+                snap, project, decisions=self._decisions())
+            self.assertIn("data-mentor-panel", room)
+            self.assertIn('data-mentor-mode="llm_read_only"', room)
+            self.assertLess(room.find('data-area="decisions"'),
+                            room.find("data-mentor-panel"))
+            self.assertLess(room.find("data-mentor-panel"),
+                            room.find("decisions-block"))
+
+    def test_mentor_html_disabled_info_badge_pending_and_last_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            project = self._project(root)
+            state = pathlib.Path(project["state_dir"])
+            (state / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "mentor_enabled": False}))
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {}, "evaluations": []}))
+            html = coord_panel._mentor_html(
+                {"pending_decisions": []}, project, decisions=[])
+            self.assertIn("badge info", html)
+            self.assertIn("LLM desligado (opt-in)", html)
+            self.assertIn("mentor_enabled", html)
+            self.assertIn(" disabled", html)
+            self.assertNotIn('badge warn" data-mentor-badge', html)
+            cfg = coord_panel.config_status(state)
+            self.assertFalse(cfg["mentor"]["enabled"])
+            badges = coord_panel._config_badges_html({"config_status": cfg})
+            self.assertIn("Mentor LLM desligado (opt-in)", badges)
+            self.assertIn('class="badge info"', badges)
+            decisions = coord_panel._decisions_from_snap(
+                {"pending_decisions": [],
+                 "config_status": cfg}, allowed=True, config=cfg)
+            self.assertFalse(any(d.get("config_key") == "mentor"
+                                 for d in decisions))
+            # habilitado + pending + last_error + histórico
+            (state / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "mentor_enabled": True,
+                "mentor_max_messages_per_day": 2,
+                "mentor_max_tokens_per_day": 20000,
+                "mentor_timeout_seconds": 120}))
+            (state / "mentor").mkdir(mode=0o700, exist_ok=True)
+            (state / "mentor" / "bt.request.json").write_text(json.dumps({
+                "request_id": "r1", "question": "Pergunta em andamento",
+                "started_at": "2026-12-31T10:00:00Z",
+                "context_sha256": "b" * 64}))
+            (state / "mentor" / "bt.last_error.json").write_text(json.dumps({
+                "error": "timeout simulado", "at": "2026-12-31T10:00:00Z"}))
+            html = coord_panel._mentor_html(
+                {"pending_decisions": []}, project, decisions=[])
+            self.assertIn("data-mentor-pending", html)
+            self.assertIn("Mentor está pensando", html)
+            self.assertIn("data-mentor-error", html)
+            self.assertIn("timeout simulado", html)
+            self.assertIn("LLM ligado", html)
+            self.assertIn("mensagens hoje 0/2", html)
+            self.assertIn("tokens 0/20 mil", html)
+
+    def test_mentor_async_popen_and_clear_helpers(self):
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            project = self._project(root)
+            state = pathlib.Path(project["state_dir"])
+            (state / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "mentor_enabled": True,
+                "mentor_max_messages_per_day": 20,
+                "mentor_max_tokens_per_day": 200000}))
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {}, "evaluations": []}))
+            before = (state / "dispatcher" / "state.json").read_text()
+            fake_proc = mock.Mock()
+            fake_proc.pid = 4321
+            fake_proc.wait.return_value = 0
+            with mock.patch.object(coord_panel.subprocess, "Popen",
+                                   return_value=fake_proc) as popen:
+                result = coord_panel.mentor_ask_async(
+                    state_dir=state, project_id="bt",
+                    question="O que fazer?",
+                    project=project, repo=root)
+            self.assertTrue(result["ok"], result)
+            self.assertEqual(result["state"], "THINKING")
+            self.assertEqual(result["pid"], 4321)
+            self.assertIn("context_sha256", result)
+            cmd = popen.call_args.args[0]
+            self.assertIn("coord_mentor.py", cmd[1])
+            self.assertIn("--request-file", cmd)
+            self.assertIn("--authorized-by", cmd)
+            self.assertIn("painel", cmd)
+            import coord_mentor
+            request_file = coord_mentor.request_path(state, "bt")
+            self.assertTrue(request_file.is_file())
+            request_file.unlink()
+            self.assertEqual((state / "dispatcher" / "state.json").read_text(),
+                             before)
+            # desligado bloqueia sem Popen
+            (state / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "mentor_enabled": False}))
+            with mock.patch.object(coord_panel.subprocess, "Popen") as popen2:
+                disabled = coord_panel.mentor_ask_async(
+                    state_dir=state, project_id="bt",
+                    question="Oi", project=project, repo=root)
+            self.assertFalse(disabled["ok"])
+            self.assertIn("desligado", disabled["error"])
+            popen2.assert_not_called()
+            # clear arquiva histórico
+            coord_mentor._write_json_atomic(
+                coord_mentor.history_path(state, "bt"),
+                [{"question": "q", "answer": "a"}])
+            cleared = coord_panel.mentor_clear(state, "bt")
+            self.assertTrue(cleared["ok"], cleared)
+            self.assertTrue(pathlib.Path(cleared["archived"]).is_file())
+            self.assertEqual(coord_mentor.read_history(state, "bt"), [])
+            audit = [json.loads(line) for line in
+                     (state / "approvals.jsonl").read_text().splitlines()]
+            self.assertEqual(audit[-1]["action"], "mentor_clear")
+
 
 
 class HandlerHttpTest(unittest.TestCase):
@@ -3395,14 +3440,18 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["project_id"], "bt")
         mentor = data["mentor"]
-        self.assertEqual(mentor["mode"], "deterministic_read_only")
+        self.assertEqual(mentor["mode"], "llm_read_only")
         self.assertTrue(mentor["read_only"])
-        self.assertFalse(mentor["llm"])
         self.assertFalse(mentor["autonomy"])
-        self.assertIn("headline", mentor)
-        self.assertIn("what_happened", mentor)
-        self.assertIn("options", mentor)
-        self.assertEqual(mentor["result"]["result_file"], "R1.md")
+        self.assertFalse(mentor["enabled"])
+        self.assertIn("mentor_enabled", mentor["blocked_reason"])
+        self.assertEqual(mentor["limits"]["messages"], 20)
+        self.assertEqual(mentor["limits"]["tokens"], 200000)
+        self.assertEqual(mentor["limits"]["timeout_seconds"], 120)
+        self.assertEqual(mentor["history"], [])
+        self.assertEqual(len(mentor["context"]["context_sha256"]), 64)
+        self.assertEqual(mentor["context_sha256"],
+                         mentor["context"]["context_sha256"])
         self.assertEqual(state_path.read_text(), before)
         status, body = self.get("/api/mentor")
         self.assertTrue(json.loads(body)["ok"])
@@ -3411,12 +3460,80 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(self.get("/api/mentor?project=nope")[0], 404)
         status, body = self.get("/?project=bt")
         self.assertIn("data-mentor-panel", body)
-        self.assertIn('data-mentor-mode="deterministic_read_only"', body)
-        self.assertIn("Mentor · leitura determinística", body)
-        self.assertIn("O que aconteceu", body)
-        self.assertIn("Opções reais", body)
-        self.assertNotIn("<form", body.split("data-mentor-panel", 1)[1]
-                         .split("</section>", 1)[0])
+        self.assertIn('data-mentor-mode="llm_read_only"', body)
+        self.assertIn("Mentor / Supervisor", body)
+        self.assertIn("LLM desligado (opt-in)", body)
+        self.assertNotIn("leitura determinística", body)
+
+    def test_mentor_ask_clear_endpoints_async_and_readonly_project(self):
+        from unittest import mock
+        import pathlib
+        auto_path = self.state / "dispatcher" / "auto.json"
+        auto_path.write_text(json.dumps({
+            "enabled": True, "workers": 2,
+            "mentor_enabled": True,
+            "mentor_max_messages_per_day": 3,
+            "mentor_max_tokens_per_day": 1000,
+            "mentor_timeout_seconds": 60,
+        }))
+        (self.state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {}, "evaluations": []}))
+        state_before = (self.state / "dispatcher" / "state.json").read_text()
+        fake = mock.Mock()
+        fake.pid = 9876
+        fake.wait.return_value = 0
+        with mock.patch.object(coord_panel.subprocess, "Popen",
+                               return_value=fake) as popen:
+            status, data = self.post_json("/mentor-ask", {
+                "project": "bt", "question": "Explique a decisão"})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertIn("pensando", data["message"])
+            popen.assert_called_once()
+            cmd = popen.call_args.args[0]
+            self.assertIn("coord_mentor.py", cmd[1])
+            self.assertIn("--request-file", cmd)
+        import coord_mentor
+        request_file = coord_mentor.request_path(self.state, "bt")
+        self.assertTrue(request_file.is_file())
+        request_file.unlink()
+        self.assertEqual((self.state / "dispatcher" / "state.json").read_text(),
+                         state_before)
+        # pergunta vazia/desligado recusadas
+        status, data = self.post_json("/mentor-ask", {
+            "project": "bt", "question": "   "})
+        self.assertFalse(data["ok"])
+        self.assertIn("pergunta do mentor vazia", data["message"])
+        auto_path.write_text(json.dumps({
+            "enabled": True, "workers": 2, "mentor_enabled": False}))
+        with mock.patch.object(coord_panel.subprocess, "Popen") as popen2:
+            status, data = self.post_json("/mentor-ask", {
+                "project": "bt", "question": "Oi"})
+            self.assertFalse(data["ok"])
+            self.assertIn("desligado", data["message"])
+            popen2.assert_not_called()
+        with mock.patch.object(coord_panel.subprocess, "Popen") as popen3:
+            status, data = self.post_json("/mentor-ask", {
+                "project": "ha", "question": "Oi"})
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
+            popen3.assert_not_called()
+        # clear arquiva histórico e audita
+        coord_mentor._write_json_atomic(
+            coord_mentor.history_path(self.state, "bt"),
+            [{"question": "q", "answer": "a"}])
+        status, data = self.post_json("/mentor-clear", {"project": "bt"})
+        self.assertTrue(data["ok"])
+        self.assertIn("Conversa do mentor arquivada", data["message"])
+        archived = list((self.state / "mentor").glob("bt-*.json"))
+        self.assertTrue(any(p.name != "bt.history.json" for p in archived))
+        self.assertEqual(coord_mentor.read_history(self.state, "bt"), [])
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        self.assertEqual(audit[-1]["action"], "mentor_clear")
+        status, data = self.post_json("/mentor-clear", {"project": "ha"})
+        self.assertFalse(data["ok"])
+        self.assertIn("somente leitura", data["message"])
 
 
 class BackgroundAndActionsTest(unittest.TestCase):

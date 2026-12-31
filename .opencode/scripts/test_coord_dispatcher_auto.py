@@ -742,5 +742,59 @@ class Auto12Test(unittest.TestCase):
         answer_mock.assert_called_once()
 
 
+class MentorConfigTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = os.path.join(self.tmp.name, "dispatcher")
+        os.makedirs(self.root)
+        self.state = os.path.join(self.root, "state.json")
+        self.path = auto.config_path(self.state)
+
+    def write(self, **overrides):
+        cfg = {"enabled": True}
+        cfg.update(overrides)
+        with open(self.path, "w", encoding="utf-8") as handle:
+            json.dump(cfg, handle)
+
+    def test_mentor_defaults_validation_free_and_paid_d014(self):
+        missing = auto.load_config(self.state)
+        self.assertFalse(missing["mentor_enabled"])
+        self.assertEqual(missing["mentor_max_messages_per_day"], 20)
+        self.assertEqual(missing["mentor_max_tokens_per_day"], 200000)
+        self.assertEqual(missing["mentor_timeout_seconds"], 120)
+        self.assertEqual(missing["mentor_model_ref"],
+                         "opencode/muse-ember-1.1-free#high")
+        self.write(mentor_enabled=True,
+                   mentor_max_messages_per_day=5,
+                   mentor_max_tokens_per_day=1234,
+                   mentor_timeout_seconds=42,
+                   mentor_model_ref="opencode/hy4-flash-free#high")
+        config = auto.load_config(self.state)
+        self.assertTrue(config["mentor_enabled"])
+        self.assertEqual(config["mentor_max_messages_per_day"], 5)
+        self.assertEqual(config["mentor_max_tokens_per_day"], 1234)
+        self.assertEqual(config["mentor_timeout_seconds"], 42)
+        self.assertEqual(config["mentor_model_ref"],
+                         "opencode/hy4-flash-free#high")
+        for bad in (
+                {"mentor_enabled": "sim"},
+                {"mentor_max_messages_per_day": -1},
+                {"mentor_max_tokens_per_day": True},
+                {"mentor_timeout_seconds": 0},
+                {"mentor_model_ref": "quebrado"},
+                {"mentor_model_ref": "opencode-go/deepseek-v4.1-flash"}):
+            self.write(**bad)
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                auto.load_config(self.state)
+        self.write(
+            mentor_model_ref="opencode-go/deepseek-v4.1-flash#high",
+            mentor_paid_criterion="qualidade",
+            mentor_paid_justification="mentoria pontual D-014")
+        config = auto.load_config(self.state)
+        self.assertEqual(config["mentor_model_ref"],
+                         "opencode-go/deepseek-v4.1-flash#high")
+
+
 if __name__ == "__main__":
     unittest.main()

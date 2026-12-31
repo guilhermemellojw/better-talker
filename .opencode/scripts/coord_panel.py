@@ -22,6 +22,7 @@ import os
 import base64
 import re
 import subprocess
+import sys
 import time
 import unicodedata
 import urllib.request
@@ -32,6 +33,10 @@ from pathlib import Path
 STATE_DIR = Path(os.environ.get(
     "BETTER_TALKER_STATE_DIR",
     str(Path.home() / ".local" / "state" / "better-talker")))
+DEFAULT_MENTOR_MODEL_REF = "opencode/muse-ember-1.1-free#high"
+DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY = 20
+DEFAULT_MENTOR_MAX_TOKENS_PER_DAY = 200_000
+DEFAULT_MENTOR_TIMEOUT_SECONDS = 120
 
 
 def _read_json(path: Path):
@@ -555,6 +560,26 @@ def config_status(state_dir: Path | None = None, *,
     auto = auto if isinstance(auto, dict) else {}
     coord = coord if isinstance(coord, dict) else {}
     usage = usage if isinstance(usage, dict) else {}
+    mentor_enabled = auto.get("mentor_enabled", False) is True
+    mentor_messages = auto.get("mentor_max_messages_per_day",
+                               DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY)
+    if isinstance(mentor_messages, bool) or \
+            not isinstance(mentor_messages, int) or mentor_messages < 0:
+        mentor_messages = DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY
+    mentor_tokens = auto.get("mentor_max_tokens_per_day",
+                             DEFAULT_MENTOR_MAX_TOKENS_PER_DAY)
+    if isinstance(mentor_tokens, bool) or \
+            not isinstance(mentor_tokens, int) or mentor_tokens < 0:
+        mentor_tokens = DEFAULT_MENTOR_MAX_TOKENS_PER_DAY
+    mentor_timeout = auto.get("mentor_timeout_seconds",
+                              DEFAULT_MENTOR_TIMEOUT_SECONDS)
+    if isinstance(mentor_timeout, bool) or \
+            not isinstance(mentor_timeout, int) or mentor_timeout < 1:
+        mentor_timeout = DEFAULT_MENTOR_TIMEOUT_SECONDS
+    mentor_model_ref = auto.get("mentor_model_ref")
+    if not isinstance(mentor_model_ref, str) or \
+            not mentor_model_ref.strip():
+        mentor_model_ref = DEFAULT_MENTOR_MODEL_REF
     default_model_ref = auto.get("default_model_ref")
     if not isinstance(default_model_ref, str) or not default_model_ref.strip():
         default_model_ref = None
@@ -616,6 +641,13 @@ def config_status(state_dir: Path | None = None, *,
             "remaining": remaining,
         },
         "daily_usage": _daily_usage_summary(usage_clean, limits),
+        "mentor": {
+            "enabled": mentor_enabled,
+            "max_messages_per_day": mentor_messages,
+            "max_tokens_per_day": mentor_tokens,
+            "timeout_seconds": mentor_timeout,
+            "model_ref": mentor_model_ref,
+        },
         "config_error": config_error,
         "warnings": warnings,
     }
@@ -2304,6 +2336,16 @@ def _config_badges_html(snap: dict) -> str:
             f'{_esc(max_auto)}/ciclo">AUTO-12 ligado</span>')
     else:
         badges.append('<span class="badge">AUTO-12 desligado</span>')
+    mentor = cfg.get("mentor") if isinstance(cfg.get("mentor"), dict) \
+        else {}
+    if mentor.get("enabled"):
+        badges.append(
+            '<span class="badge">Mentor LLM ligado</span>')
+    else:
+        badges.append(
+            '<span class="badge info" title="Mentor LLM é opt-in '
+            '(mentor_enabled=false); não é pendência nem bloqueia a fila">'
+            'Mentor LLM desligado (opt-in)</span>')
     badges.append(
         f'<span class="badge">Timeout pergunta: '
         f'{_esc(cfg.get("question_timeout_seconds", 900))}s</span>')
@@ -2622,10 +2664,11 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
                  decisions: list[dict] | None = None,
                  config: dict | None = None,
                  ops_counts: dict | None = None) -> dict:
-    """Explicação determinística e somente leitura para a Mesa de Decisões.
+    """Construtor de fatos/contexto verificado para o mentor LLM.
 
-    Consome result_summary, pending_decisions, config_status e ops_status.
-    Nunca chama LLM/rede, nunca altera estado/config e nunca executa ação.
+    Consome result_summary, pending_decisions, config_status e ops_status,
+    sanitiza segredos/paths absolutos do host e devolve context_sha256.
+    Não chama LLM/rede, não altera estado/config e não executa ação.
     """
     if decisions is None:
         stored = snap.get("pending_decisions")
@@ -2732,6 +2775,8 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
     else:
         headline = "Nenhuma decisão pendente na Mesa de Decisões."
     dev = cfg.get("dev_window") if isinstance(cfg.get("dev_window"), dict) else {}
+    mentor_cfg = cfg.get("mentor") if isinstance(cfg.get("mentor"), dict) \
+        else {}
     cfg_summary = {
         "rotation_active": bool(cfg.get("rotation_active")),
         "default_model_ref": cfg.get("default_model_ref"),
@@ -2742,6 +2787,13 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
             "question_timeout_seconds", 900),
         "paused": bool(cfg.get("paused")),
         "daily_usage": cfg.get("daily_usage"),
+        "mentor_enabled": bool(mentor_cfg.get("enabled")),
+        "mentor_model_ref": mentor_cfg.get("model_ref")
+        or DEFAULT_MENTOR_MODEL_REF,
+        "mentor_max_messages_per_day": mentor_cfg.get(
+            "max_messages_per_day", DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY),
+        "mentor_max_tokens_per_day": mentor_cfg.get(
+            "max_tokens_per_day", DEFAULT_MENTOR_MAX_TOKENS_PER_DAY),
     }
     ops_summary = {
         "queue": int(ops.get("queue") or 0),
@@ -2749,11 +2801,7 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
         "escalations": int(ops.get("escalations") or 0),
         "dirty": int(ops.get("dirty") or 0),
     }
-    return {
-        "mode": "deterministic_read_only",
-        "read_only": True,
-        "llm": False,
-        "autonomy": False,
+    brief = {
         "headline": headline,
         "what_happened": " ".join(what_parts),
         "why": " ".join(why_parts),
@@ -2764,6 +2812,18 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
         "config": cfg_summary,
         "ops_status": ops_summary,
     }
+    try:
+        import coord_mentor
+        sanitized = coord_mentor.sanitize_context(brief)
+        digest = coord_mentor.context_sha256(sanitized)
+    except Exception:
+        import hashlib
+        sanitized = brief
+        canonical = json.dumps(sanitized, ensure_ascii=False,
+                               sort_keys=True, separators=(",", ":"))
+        digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    sanitized["context_sha256"] = digest
+    return sanitized
 
 
 def _mentor_result_summary(snap: dict,
@@ -2781,66 +2841,228 @@ def _mentor_result_summary(snap: dict,
     return result_summary(safe_name, state_dir=Path(state_dir))
 
 
+def _mentor_runtime(project: dict | None = None
+                    ) -> tuple[dict, list[dict]]:
+    fallback = {
+        "ok": False, "enabled": False, "paused": False,
+        "model_ref": DEFAULT_MENTOR_MODEL_REF,
+        "limits": {
+            "messages": DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY,
+            "tokens": DEFAULT_MENTOR_MAX_TOKENS_PER_DAY,
+            "timeout_seconds": DEFAULT_MENTOR_TIMEOUT_SECONDS,
+        },
+        "usage": {"date": "", "messages": 0, "tokens": 0},
+        "remaining": {
+            "messages": DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY,
+            "tokens": DEFAULT_MENTOR_MAX_TOKENS_PER_DAY,
+        },
+        "blocked_reason": "Mentor LLM desligado (mentor_enabled=false)",
+        "pending": None, "last_error": None,
+        "session_id": None, "history_count": 0,
+    }
+    if not project or not project.get("state_dir") or not project.get("id"):
+        return fallback, []
+    root = Path(project["state_dir"])
+    if not root.is_dir():
+        return fallback, []
+    try:
+        import coord_mentor
+        status = coord_mentor.status(root, project["id"])
+        history = coord_mentor.read_history(root, project["id"])
+        if not isinstance(status, dict):
+            return fallback, []
+        if not isinstance(history, list):
+            history = []
+        return status, history
+    except Exception as exc:
+        fallback["blocked_reason"] = f"mentor indisponível: {exc}"
+        return fallback, []
+
+
+def _mentor_status_meta_html(status: dict) -> str:
+    limits = status.get("limits") if isinstance(
+        status.get("limits"), dict) else {}
+    usage = status.get("usage") if isinstance(
+        status.get("usage"), dict) else {}
+    enabled = bool(status.get("enabled"))
+    paused = bool(status.get("paused"))
+    blocked = status.get("blocked_reason") or ""
+    if not enabled:
+        badge = ('<span class="badge info" data-mentor-badge>'
+                 'LLM desligado (opt-in)</span>')
+    elif paused:
+        badge = '<span class="badge warn" data-mentor-badge>LLM pausado</span>'
+    else:
+        badge = ('<span class="badge completed" data-mentor-badge>'
+                 'LLM ligado</span>')
+    model_ref = str(status.get("model_ref") or DEFAULT_MENTOR_MODEL_REF)
+    messages_used = usage.get("messages") or 0
+    tokens_used = usage.get("tokens") or 0
+    messages_limit = limits.get("messages",
+                                DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY)
+    tokens_limit = limits.get("tokens",
+                              DEFAULT_MENTOR_MAX_TOKENS_PER_DAY)
+    timeout = limits.get("timeout_seconds",
+                         DEFAULT_MENTOR_TIMEOUT_SECONDS)
+    bits = [
+        f'modelo <span class="mono">{_esc(model_ref)}</span>',
+        f'mensagens hoje {_esc(_fmt_int_br(messages_used))}/'
+        f'{_esc(_fmt_int_br(messages_limit))}',
+        f'tokens {_esc(_compact_tokens(tokens_used))}/'
+        f'{_esc(_compact_tokens(tokens_limit))}',
+        f'timeout {_esc(timeout)}s',
+    ]
+    blocked_html = (f'<p class="mentor-blocked" data-mentor-blocked '
+                    f'role="status">{_esc(blocked)}</p>'
+                    if blocked else "")
+    return (
+        '<div class="mentor-status" data-mentor-status>'
+        f'{badge}<p class="meta" data-mentor-usage>{" · ".join(bits)}</p>'
+        f'{blocked_html}</div>')
+
+
+def _mentor_history_html(history: list[dict]) -> str:
+    if not history:
+        return ('<p class="empty" data-mentor-empty>Nenhuma conversa ainda. '
+                'Pergunte algo sobre os fatos consultados; o mentor só '
+                'explica e sugere opções humanas.</p>')
+    items = []
+    for entry in history[-20:]:
+        if not isinstance(entry, dict):
+            continue
+        question = _esc(entry.get("question") or "")
+        answer = _esc(entry.get("answer") or "")
+        meta_bits = []
+        if entry.get("asked_at"):
+            meta_bits.append(_esc(_local_time(entry.get("asked_at"))))
+        if entry.get("model_ref"):
+            meta_bits.append(
+                f'<span class="mono">{_esc(entry.get("model_ref"))}</span>')
+        if entry.get("tokens") is not None:
+            meta_bits.append(f'{_esc(entry.get("tokens"))} tokens')
+        if entry.get("context_sha256"):
+            meta_bits.append(
+                f'contexto <span class="mono">'
+                f'{_esc(str(entry.get("context_sha256"))[:12])}</span>')
+        meta = " · ".join(meta_bits)
+        items.append(
+            '<li class="mentor-entry" data-mentor-entry>'
+            f'<p class="mentor-question"><b>Você:</b> {question}</p>'
+            f'<p class="mentor-answer"><b>Mentor:</b> {answer}</p>'
+            f'<p class="meta">{meta}</p></li>')
+    return (f'<ol class="mentor-history" id="mentor-history" '
+            f'data-mentor-history aria-live="polite">{"".join(items)}</ol>')
+
+
+def _mentor_facts_html(brief: dict) -> str:
+    digest = str(brief.get("context_sha256") or "")
+    options = "".join(
+        f'<li>{_esc(option)}</li>' for option in brief.get("options") or [])
+    info_notes = "".join(
+        f'<li>{_esc(note.get("explanation") or "")}</li>'
+        for note in brief.get("info_notes") or []
+        if isinstance(note, dict))
+    ops = brief.get("ops_status") if isinstance(
+        brief.get("ops_status"), dict) else {}
+    return (
+        '<details class="mentor-facts" data-mentor-facts>'
+        '<summary>Fatos consultados (contexto)</summary>'
+        f'<p class="meta">context_sha256: <span class="mono" '
+        f'data-mentor-context-sha>{_esc(digest)}</span></p>'
+        f'<p><b>{_esc(brief.get("headline") or "")}</b></p>'
+        f'<p><b>O que aconteceu:</b> {_esc(brief.get("what_happened") or "")}</p>'
+        f'<p><b>Por quê:</b> {_esc(brief.get("why") or "")}</p>'
+        f'<div class="mentor-block"><h5>Opções humanas</h5>'
+        f'<ul class="mentor-options">{options}</ul></div>'
+        + (f'<div class="mentor-info-notes" data-mentor-info-notes>'
+           f'<ul class="mentor-options">{info_notes}</ul></div>'
+           if info_notes else "")
+        + f'<p class="meta">Fila: {_esc(ops.get("queue") or 0)} · '
+          f'Propostas: {_esc(ops.get("proposals") or 0)} · '
+          f'Escalações: {_esc(ops.get("escalations") or 0)} · '
+          f'Worktrees sujas: {_esc(ops.get("dirty") or 0)}</p>'
+        '</details>')
+
+
 def _mentor_html(snap: dict, project: dict | None = None, *,
                  result: dict | None = None,
                  decisions: list[dict] | None = None,
                  config: dict | None = None,
                  ops_counts: dict | None = None,
-                 brief: dict | None = None) -> str:
+                 brief: dict | None = None,
+                 status: dict | None = None,
+                 history: list[dict] | None = None) -> str:
     brief = brief or mentor_brief(
         snap, project=project, result=result, decisions=decisions,
         config=config, ops_counts=ops_counts)
-    option_items = "".join(
-        f'<li>{_esc(option)}</li>' for option in brief.get("options") or [])
-    decision_items = []
-    for detail in brief.get("decisions") or []:
-        opts = "".join(f'<li>{_esc(opt)}</li>'
-                       for opt in detail.get("options") or [])
-        decision_items.append(
-            '<li class="mentor-decision" data-mentor-decision>'
-            f'<p><b>{_esc(detail.get("title") or detail.get("kind"))}</b></p>'
-            f'<p class="meta">{_esc(detail.get("explanation") or "")}</p>'
-            f'<p class="meta">{_esc(detail.get("why") or "")}</p>'
-            f'<ul class="mentor-options">{opts}</ul></li>')
-    info_items = "".join(
-        f'<li data-mentor-info-note><b>{_esc(note.get("title") or "Aviso")}</b> '
-        f'{_esc(note.get("explanation") or "")}</li>'
-        for note in brief.get("info_notes") or [])
-    result_html = ""
-    result_data = brief.get("result")
-    if isinstance(result_data, dict):
-        verdict = result_data.get("verdict") or "sem veredito"
-        result_html = (
-            '<p class="meta" data-mentor-result><b>Resultado de referência:</b> '
-            f'{_esc(result_data.get("mission_id") or "—")} · '
-            f'{_esc(verdict)} · risco {_esc(result_data.get("risk") or "—")} · '
-            f'{_esc(result_data.get("decision_hint") or "")}</p>')
+    if status is None or history is None:
+        status, history = _mentor_runtime(project)
+    allowed = True if project is None else bool(
+        (project.get("capabilities") or {}).get("actions"))
+    blocked = str(status.get("blocked_reason") or "")
+    disabled_attr = " disabled" if (blocked or not allowed) else ""
+    placeholder = ("Ative mentor_enabled=true (opt-in) para conversar"
+                   if not status.get("enabled")
+                   else (blocked or "Ex.: explique a última decisão e as opções"))
+    form_html = ""
+    if allowed:
+        clear_html = ""
+        if status.get("session_id") or history or status.get("history_count"):
+            clear_html = (
+                '<form method="post" action="/mentor-clear" '
+                'class="mentor-clear-form" data-mentor-clear '
+                'data-confirm="Limpar a conversa do mentor? O histórico '
+                'será arquivado sem apagar evidências." '
+                'data-confirm-kind="">'
+                '<button type="submit" class="btn btn-sm btn-secondary">'
+                'Limpar conversa</button></form>')
+        form_html = (
+            '<form method="post" action="/mentor-ask" class="mentor-form" '
+            'data-mentor-form>'
+            '<div class="field"><label for="mentor-question">Pergunte ao '
+            'mentor</label>'
+            f'<textarea id="mentor-question" name="question" rows="2" '
+            f'maxlength="4000" required{" disabled" if blocked or not allowed else ""} '
+            f'placeholder="{_esc(placeholder)}" '
+            'aria-describedby="mentor-hint"></textarea></div>'
+            '<p class="hint" id="mentor-hint">Somente leitura: o mentor '
+            'explica os fatos e sugere opções humanas; não aprova, não '
+            'enfileira, não mergeia e não altera estado/config.</p>'
+            + (f'<p class="mentor-blocked" data-mentor-blocked-note>'
+               f'{_esc(blocked)}</p>' if blocked else "")
+            + '<div class="card-actions"><button type="submit" '
+              f'class="btn btn-sm"{disabled_attr}>Perguntar ao mentor</button>'
+              '</div></form>' + clear_html)
+    pending = status.get("pending")
+    pending_html = ""
+    if isinstance(pending, dict):
+        pending_html = (
+            '<p class="mentor-pending" data-mentor-pending '
+            'aria-live="polite"><b>Mentor está pensando…</b> '
+            f'{_esc(str(pending.get("question") or "")[:160])}</p>')
+    last_error = status.get("last_error")
+    error_html = ""
+    if isinstance(last_error, dict) and last_error.get("error"):
+        error_html = (
+            '<p class="mentor-error" data-mentor-error role="status">'
+            f'Último erro do mentor: {_esc(last_error.get("error"))}</p>')
     return (
         '<section class="mentor-panel" data-mentor-panel '
-        'data-mentor-mode="deterministic_read_only" '
-        'aria-labelledby="mentor-title">'
-        '<div class="mentor-head"><h4 id="mentor-title">Mentor · leitura '
-        'determinística</h4><span class="pill info">somente leitura · sem LLM'
-        '</span></div>'
-        f'<p class="mentor-headline"><b>{_esc(brief.get("headline") or "")}'
-        '</b></p>'
-        '<p class="hint">Explicação local a partir de result_summary, '
-        'pending_decisions, config_status e ops_status. Sem LLM, sem custo e '
-        'sem autonomia: o mentor não aprova, não enfileira, não mergeia e não '
-        'altera estado/config.</p>'
-        '<div class="mentor-grid">'
-        '<div class="mentor-block" data-mentor-what><h5>O que aconteceu</h5>'
-        f'<p>{_esc(brief.get("what_happened") or "")}</p></div>'
-        '<div class="mentor-block" data-mentor-why><h5>Por quê</h5>'
-        f'<p>{_esc(brief.get("why") or "")}</p></div>'
-        '<div class="mentor-block" data-mentor-options><h5>Opções reais</h5>'
-        f'<ul class="mentor-options">{option_items}</ul></div></div>'
-        f'{result_html}'
-        + (f'<ul class="mentor-decisions">{"".join(decision_items)}</ul>'
-           if decision_items else "")
-        + (f'<ul class="mentor-info-notes" data-mentor-info-notes>'
-           f'{info_items}</ul>' if info_items else "")
-        + '</section>')
+        'data-mentor-mode="llm_read_only" aria-labelledby="mentor-title">'
+        '<div class="mentor-head"><h4 id="mentor-title">Mentor / Supervisor'
+        '</h4><span class="badge info">somente leitura · sem autonomia</span>'
+        '</div>'
+        '<p class="hint">Conversa LLM opt-in (mentor_enabled) com sessão '
+        'read_only. O mentor explica fatos verificáveis em PT-BR e sugere '
+        'opções; ele não aprova, não enfileira, não mergeia e não altera '
+        'config/estado — a decisão continua humana.</p>'
+        f'{_mentor_status_meta_html(status)}'
+        f'{pending_html}{error_html}'
+        f'{_mentor_history_html(history)}'
+        f'{form_html}'
+        f'{_mentor_facts_html(brief)}'
+        '</section>')
+
 
 
 def _attention_html(snap: dict, project: dict | None = None, *,
@@ -3724,7 +3946,7 @@ def _building_data(registry: dict | None = None,
 
 def mentor_api(project_id: str | None = None,
                registry: dict | None = None) -> dict:
-    """Mentor determinístico somente leitura (AUTO-6 / Frente 3)."""
+    """Mentor LLM read_only: contexto + histórico + status/tetos."""
     registry = registry or safe_load_projects()
     project = get_project(registry, project_id)
     if project is None:
@@ -3734,13 +3956,125 @@ def mentor_api(project_id: str | None = None,
         return {"ok": False,
                 "error": "projeto sem automação configurada"}
     result = _mentor_result_summary(snap, project)
-    brief = mentor_brief(
+    context = mentor_brief(
         snap, project=project, result=result,
         decisions=snap.get("pending_decisions"),
         config=snap.get("config_status"),
         ops_counts=_ops_counts_from_snap(snap))
-    return {"ok": True, "project_id": project["id"], "mentor": brief}
+    status, history = _mentor_runtime(project)
+    mentor = {
+        "mode": "llm_read_only",
+        "read_only": True,
+        "autonomy": False,
+        **status,
+        "history": history[-20:],
+        "context": context,
+        "context_sha256": context.get("context_sha256"),
+    }
+    return {"ok": True, "project_id": project["id"], "mentor": mentor}
 
+
+def mentor_ask_async(*, state_dir: Path = STATE_DIR,
+                     project_id: str = "", question: str = "",
+                     project: dict | None = None,
+                     repo: Path | None = None,
+                     worktree: str | None = None) -> dict:
+    """Envia pergunta ao mentor em subprocesso assíncrono (Popen)."""
+    state_dir = Path(state_dir)
+    repo = Path(repo) if repo is not None else \
+        Path(__file__).resolve().parent.parent.parent
+    project_id = str(project_id or "").strip()
+    if not project_id:
+        return {"ok": False, "error": "projeto inválido"}
+    project = project or {
+        "id": project_id, "name": project_id, "monogram": "P",
+        "color": "#3b82f6", "repo_path": str(repo),
+        "state_dir": str(state_dir), "github": "",
+        "capabilities": {"automation": True, "actions": True,
+                         "budget": True},
+    }
+    try:
+        snap = _project_snapshot(project)
+    except Exception as exc:
+        return {"ok": False, "error": f"falha ao ler o projeto: {exc}"}
+    if snap is None:
+        return {"ok": False, "error": "projeto sem automação configurada"}
+    result = _mentor_result_summary(snap, project)
+    context = mentor_brief(
+        snap, project=project, result=result,
+        decisions=snap.get("pending_decisions"),
+        config=snap.get("config_status"),
+        ops_counts=_ops_counts_from_snap(snap))
+    try:
+        import coord_mentor
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"módulo do mentor indisponível: {exc}"}
+    wt = worktree or project.get("repo_path") or project.get("worktree") \
+        or str(repo)
+    try:
+        submitted = coord_mentor.submit_request(
+            state_dir, project_id, question, context, worktree=wt)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    script = Path(__file__).with_name("coord_mentor.py")
+    request_file = coord_mentor.request_path(state_dir, project_id)
+    cmd = [
+        sys.executable, str(script),
+        "--state", str(state_dir),
+        "--project", project_id,
+        "--request-file", str(request_file),
+        "--authorized-by", "painel",
+    ]
+    try:
+        proc = subprocess.Popen(cmd, close_fds=True, start_new_session=True)
+    except Exception as exc:
+        try:
+            request_file.unlink()
+        except OSError:
+            pass
+        return {"ok": False,
+                "error": f"falha ao chamar o mentor: {exc}"}
+    try:
+        import threading
+        threading.Thread(target=proc.wait, daemon=True).start()
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "state": "THINKING",
+        "request_id": submitted.get("request_id"),
+        "context_sha256": submitted.get("context_sha256"),
+        "pid": getattr(proc, "pid", None),
+        "queued": True,
+    }
+
+
+def mentor_clear(state_dir: Path = STATE_DIR,
+                 project_id: str = "") -> dict:
+    try:
+        import coord_mentor
+        result = coord_mentor.clear_session(Path(state_dir), project_id)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if result.get("ok"):
+        record = {
+            "action": "mentor_clear",
+            "authorized_by": "painel",
+            "project_id": project_id,
+            "archived": result.get("archived"),
+            "at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        warning = _audit_append(Path(state_dir), record)
+        if warning:
+            result["warning"] = f"falha ao auditar em approvals.jsonl: {warning}"
+    return result
+
+
+def building_api(registry: dict | None = None,
+                 overview: dict | None = None) -> dict:
+    return _building_data(registry, overview)
 
 def building_api(registry: dict | None = None,
                  overview: dict | None = None) -> dict:
@@ -4576,22 +4910,46 @@ dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
 .mentor-head{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
  justify-content:space-between;margin-bottom:.35rem}
 .mentor-head h4{font-size:.88rem;margin:0}
-.mentor-headline{font-size:.84rem;margin:.25rem 0}
-.mentor-grid{display:grid;gap:.5rem;
- grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));
- margin:.5rem 0}
-.mentor-block{background:var(--bg-elev-2);border:1px solid var(--line);
+.mentor-status{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;
+ margin:.35rem 0}
+.mentor-status .meta{margin:0;font-size:.78rem}
+.mentor-blocked,.mentor-pending,.mentor-error{border-radius:8px;
+ padding:.4rem .55rem;margin:.4rem 0;font-size:.82rem}
+.mentor-pending{background:#1e3a8a33;border:1px solid #1d4ed866;
+ color:var(--text)}
+.mentor-blocked{background:var(--warn-bg);border:1px solid #d9770655;
+ color:var(--warn-text)}
+.mentor-error{background:#3a1d1c;border:1px solid var(--danger);
+ color:var(--danger-text)}
+.mentor-history{list-style:none;margin:.45rem 0;padding:0;display:grid;
+ gap:.45rem;max-height:18rem;overflow:auto}
+.mentor-entry{background:var(--bg-elev-2);border:1px solid var(--line);
  border-radius:8px;padding:.45rem .55rem;min-width:0}
+.mentor-question,.mentor-answer{margin:.15rem 0;font-size:.83rem;
+ white-space:pre-wrap;overflow-wrap:anywhere}
+.mentor-question{color:var(--muted)}
+.mentor-answer{color:var(--text)}
+.mentor-form{margin:.45rem 0}
+.mentor-form textarea{width:100%;background:#0c1420;color:var(--text);
+ border:1px solid var(--line-strong);border-radius:10px;
+ padding:.55rem .7rem;font:inherit;font-size:.88rem;min-height:3.5rem;
+ resize:vertical}
+.mentor-form .card-actions,.mentor-clear-form{display:inline-flex;
+ flex-wrap:wrap;gap:.4rem;align-items:center;margin-top:.35rem}
+.mentor-facts{margin-top:.45rem;border-top:1px dashed var(--line);
+ padding-top:.4rem;font-size:.82rem;color:var(--muted)}
+.mentor-facts summary{font-size:.8rem;font-weight:700;
+ color:var(--accent-soft);cursor:pointer}
+.mentor-facts p{margin:.25rem 0;overflow-wrap:anywhere}
+.mentor-block{background:var(--bg-elev-2);border:1px solid var(--line);
+ border-radius:8px;padding:.45rem .55rem;min-width:0;margin:.3rem 0}
 .mentor-block h5{font-size:.72rem;text-transform:uppercase;
  letter-spacing:.04em;color:var(--muted);margin:0 0 .22rem}
 .mentor-block p{font-size:.82rem;margin:0;color:var(--text);
  overflow-wrap:anywhere}
-.mentor-options,.mentor-decisions,.mentor-info-notes{margin:.35rem 0 0;
- padding-left:1.1rem;font-size:.81rem;color:var(--muted)}
-.mentor-options li,.mentor-decisions li,.mentor-info-notes li{margin:.2rem 0;
- overflow-wrap:anywhere}
-.mentor-decisions{padding-left:1.2rem}
-.mentor-decision p{margin:.15rem 0;color:var(--text)}
+.mentor-options{margin:.25rem 0 0;padding-left:1.1rem;font-size:.81rem;
+ color:var(--muted)}
+.mentor-options li{margin:.2rem 0;overflow-wrap:anywhere}
 .question-card .question-field{margin:.4rem 0}
 .question-card .question-options{border:1px solid var(--line);
  border-radius:8px;padding:.35rem .5rem;margin:.25rem 0}
@@ -4918,6 +5276,10 @@ PAGE_JS = r"""
       showToast(msg, ok ? 'ok' : 'erro');
       if (button) button.blur();
       if (ok && form.id === 'start-form') { form.reset(); updateBacklogSummary(); }
+      if (ok && form.getAttribute('action') === '/mentor-ask') {
+        form.reset();
+        setTimeout(() => refreshAll(), 1200);
+      }
       if (ok && form.getAttribute('action') === '/set-default-model') {
         const picker = form.querySelector('[data-default-picker]');
         const value = picker ? picker.value : '';
@@ -5168,6 +5530,7 @@ PAGE_JS = r"""
   }
   let refreshing = false;
   let agentsRefreshing = false;
+  let mentorPollTimer = null;
   function sceneUrl() {
     const projectId = document.body.dataset.project || '';
     if (projectId) return '/api/scene?project=' + encodeURIComponent(projectId);
@@ -5223,6 +5586,12 @@ PAGE_JS = r"""
       if (modelCatalog) fillModelPickers(modelCatalog);
       else loadModelCatalog();
       applyMissionFilters();
+      if (freshDoc.querySelector('[data-mentor-pending]')) {
+        clearTimeout(mentorPollTimer);
+        mentorPollTimer = setTimeout(() => {
+          if (!document.hidden) refreshAll();
+        }, 1500);
+      }
       setConn(true, new Date());
     } catch (_) {
       setConn(false);
@@ -8320,6 +8689,11 @@ def action_message(path: str, result, form: dict) -> str:
                 return (f"{count} artefato(s) arquivado(s) em *-arquivo/ "
                         "(nada apagado).")
             return "Nenhum artefato elegível para arquivar."
+        if path == "/mentor-ask":
+            return ("Pergunta enviada ao mentor; pensando… "
+                    "O histórico atualiza em instantes.")
+        if path == "/mentor-clear":
+            return "Conversa do mentor arquivada sem apagar evidências."
         return "Ação concluída."
     prefix = {
         "/approve": "Não foi possível aprovar a proposta",
@@ -8336,6 +8710,8 @@ def action_message(path: str, result, form: dict) -> str:
         "/merge": "Não foi possível fazer merge",
         "/approve-batch": "Não foi possível aprovar o lote",
         "/archive-artifacts": "Não foi possível arquivar os artefatos",
+        "/mentor-ask": "Não foi possível perguntar ao mentor",
+        "/mentor-clear": "Não foi possível limpar a conversa do mentor",
     }.get(path, "Não foi possível concluir a ação")
     detail = _brief(data.get("error") or data.get("output") or "")
     return f"{prefix}: {detail}" if detail else f"{prefix}."
@@ -8378,7 +8754,7 @@ class Handler(BaseHTTPRequestHandler):
             "/set-mission-model", "/set-default-model",
             "/reply-question", "/interrupt-question",
             "/start-item", "/close-pr", "/merge",
-            "/archive-artifacts",
+            "/archive-artifacts", "/mentor-ask", "/mentor-clear",
         }
         if self.path not in allowed_paths:
             self.send_response(404)
@@ -8420,6 +8796,14 @@ class Handler(BaseHTTPRequestHandler):
                     result = archive_artifacts(
                         state_dir=state_dir, older_than_hours=hours,
                         dry_run=False, authorized_by="painel")
+            elif self.path == "/mentor-ask":
+                result = mentor_ask_async(
+                    state_dir=state_dir, project_id=project["id"],
+                    question=(form.get("question") or [""])[0],
+                    project=project, repo=repo)
+            elif self.path == "/mentor-clear":
+                result = mentor_clear(
+                    state_dir=state_dir, project_id=project["id"])
             elif self.path == "/pause":
                 result = set_paused(True, state_dir=state_dir)
             elif self.path == "/resume":

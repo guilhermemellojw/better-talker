@@ -80,6 +80,12 @@ DEFAULT_QUESTION_TIMEOUT_SECONDS = 900
 MIN_QUESTION_TIMEOUT_SECONDS = 30
 DEFAULT_COORDINATOR_AUTO_ANSWER = False
 DEFAULT_MAX_AUTO_ANSWERS_PER_CYCLE = 1
+DEFAULT_MENTOR_ENABLED = False
+DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY = 20
+DEFAULT_MENTOR_MAX_TOKENS_PER_DAY = 200_000
+DEFAULT_MENTOR_TIMEOUT_SECONDS = 120
+DEFAULT_MENTOR_MODEL_REF = "opencode/muse-ember-1.1-free#high"
+MENTOR_PAID_CRITERIA = ("pool_esgotado", "avaliacao", "qualidade")
 AUTO_ANSWER_RULE_ID = "multiselect_first_offered_option_bounded_v1"
 AUTO_ANSWER_STAGES = ("diagnostico", "implementacao", "revisao", "correcao")
 # Termos normalizados sem acento: qualquer ocorrência na pergunta/opções
@@ -102,6 +108,44 @@ def config_path(state_path: str,
         return config_file
     return os.path.join(
         os.path.dirname(os.path.abspath(state_path)), CONFIG_NAME)
+
+
+def validate_mentor_model_ref(value: Any, *,
+                              criterion: Any = None,
+                              justification: Any = None) -> str:
+    """Valida mentor_model_ref: pool gratuito por padrão; Go só com D-014."""
+    if value is None or value == "":
+        return DEFAULT_MENTOR_MODEL_REF
+    if not isinstance(value, str):
+        raise disp.DispatchError(
+            "auto.json: 'mentor_model_ref' deve ser texto "
+            "provider/modelo[#variante] ou null; nada despachado")
+    ref = value
+    if (not ref or ref != ref.strip()
+            or any(ch.isspace() for ch in ref)
+            or ref.count("#") > 1 or ref.endswith("#")):
+        raise disp.DispatchError(
+            "auto.json: 'mentor_model_ref' inválido; esperado "
+            "provider/modelo[#variante]; nada despachado")
+    try:
+        provider, model, _variant = disp._parse_ref(ref)
+    except disp.DispatchError as exc:
+        raise disp.DispatchError(
+            "auto.json: 'mentor_model_ref' inválido "
+            f"({exc}); nada despachado") from exc
+    if not provider or not model:
+        raise disp.DispatchError(
+            "auto.json: 'mentor_model_ref' inválido; nada despachado")
+    if provider == "opencode-go":
+        crit = str(criterion or "").strip()
+        just = str(justification or "").strip()
+        if crit not in MENTOR_PAID_CRITERIA or not just:
+            raise disp.DispatchError(
+                "auto.json: 'mentor_model_ref' opencode-go exige D-014 "
+                "(mentor_paid_criterion válido + "
+                "mentor_paid_justification); use o pool gratuito ou "
+                "registre o critério/justificativa; nada despachado")
+    return ref
 
 
 def validate_default_model_ref(value: Any) -> Optional[str]:
@@ -153,7 +197,15 @@ def load_config(state_path: str,
     """
     path = config_path(state_path, config_file)
     if not os.path.exists(path):
-        return {"enabled": False, "config_present": False}
+        return {
+            "enabled": False, "config_present": False,
+            "mentor_enabled": DEFAULT_MENTOR_ENABLED,
+            "mentor_max_messages_per_day":
+                DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY,
+            "mentor_max_tokens_per_day": DEFAULT_MENTOR_MAX_TOKENS_PER_DAY,
+            "mentor_timeout_seconds": DEFAULT_MENTOR_TIMEOUT_SECONDS,
+            "mentor_model_ref": DEFAULT_MENTOR_MODEL_REF,
+        }
     try:
         with open(path, encoding="utf-8") as handle:
             raw = json.load(handle)
@@ -256,6 +308,40 @@ def load_config(state_path: str,
     config["repeat_threshold"] = repeat
     config["default_model_ref"] = validate_default_model_ref(
         raw.get("default_model_ref"))
+    mentor_enabled = raw.get("mentor_enabled", DEFAULT_MENTOR_ENABLED)
+    if not isinstance(mentor_enabled, bool):
+        raise disp.DispatchError(
+            "auto.json: 'mentor_enabled' deve ser true/false; "
+            "nada despachado")
+    config["mentor_enabled"] = mentor_enabled
+    mentor_messages = raw.get("mentor_max_messages_per_day",
+                              DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY)
+    if isinstance(mentor_messages, bool) or             not isinstance(mentor_messages, int) or mentor_messages < 0:
+        raise disp.DispatchError(
+            "auto.json: 'mentor_max_messages_per_day' deve ser inteiro "
+            ">= 0; nada despachado")
+    config["mentor_max_messages_per_day"] = mentor_messages
+    mentor_tokens = raw.get("mentor_max_tokens_per_day",
+                            DEFAULT_MENTOR_MAX_TOKENS_PER_DAY)
+    if isinstance(mentor_tokens, bool) or             not isinstance(mentor_tokens, int) or mentor_tokens < 0:
+        raise disp.DispatchError(
+            "auto.json: 'mentor_max_tokens_per_day' deve ser inteiro "
+            ">= 0; nada despachado")
+    config["mentor_max_tokens_per_day"] = mentor_tokens
+    mentor_timeout = raw.get("mentor_timeout_seconds",
+                             DEFAULT_MENTOR_TIMEOUT_SECONDS)
+    if isinstance(mentor_timeout, bool) or             not isinstance(mentor_timeout, int) or mentor_timeout < 1:
+        raise disp.DispatchError(
+            "auto.json: 'mentor_timeout_seconds' deve ser inteiro >= 1; "
+            "nada despachado")
+    config["mentor_timeout_seconds"] = mentor_timeout
+    mentor_criterion = raw.get("mentor_paid_criterion",
+                               raw.get("paid_criterion"))
+    mentor_justification = raw.get("mentor_paid_justification",
+                                   raw.get("paid_justification"))
+    config["mentor_model_ref"] = validate_mentor_model_ref(
+        raw.get("mentor_model_ref"), criterion=mentor_criterion,
+        justification=mentor_justification)
     return config
 
 

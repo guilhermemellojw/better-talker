@@ -53,17 +53,28 @@ abrir terminal para a automação andar.
   ensina no caminho e desenvolve raciocínio antes de virar missão.
 - Conversa mora no painel; proposta nascida da conversa entra na
   mesma caixa de aprovação.
-- **Frente 3 implementada — mentor determinístico na Mesa de Decisões
-  (`data-mentor-panel` / `GET /api/mentor`)**: consome o contrato
-  `result_summary` (15 chaves), `pending_decisions`, `config_status` e
-  `ops_status`; explica em PT-BR acessível o que aconteceu, por quê e
-  quais opções humanas reais existem. É estritamente somente leitura:
-  `mode=deterministic_read_only`, sem LLM, sem custo, sem rede
-  adicional, sem autonomia (não aprova, não enfileira, não mergeia,
-  não altera config/estado). Avisos `info` (ex.: `default_model_ref`)
-  aparecem como notas informativas, não como pendências.
-- Conversa livre assistida por LLM fica como extensão separada, com
-  opt-in explícito, teto próprio de tokens e aprovação D-016.
+- **Frente 3 implementada — Mentor / Supervisor LLM read_only na Mesa
+  de Decisões (`data-mentor-panel`, `data-mentor-mode="llm_read_only"`,
+  `GET /api/mentor`, `POST /mentor-ask` assíncrono e `POST /mentor-clear`)**:
+  `mentor_brief` constrói o contexto sanitizado de fatos (`result_summary`
+  com 15 chaves, `pending_decisions`, `config_status`, `ops_status`) com
+  `context_sha256`, sem PW/password/token/credential nem paths absolutos
+  do host. `coord_mentor.py` (stdlib, sem importar coord_dispatcher/panel)
+  mantém sessão OpenCode local em `location=<worktree>` com política
+  somente leitura (deny-all + read/glob/grep + question; sem
+  edit/write/bash/shell/subagent), valida modelo/agente/location,
+  aplica teto diário de mensagens/tokens sob lock (`reserva + rollback`),
+  usa resposta estável, guarda histórico/usage em `<state>/mentor/` e
+  audita `mentor_ask` em `approvals.jsonl` (tokens, model_ref,
+  context_sha256, session_id). `clear_session` arquiva o histórico em
+  `<project>-<ts>.json` sem apagar evidência.
+- **Configuração opt-in**: `mentor_enabled=false` por padrão,
+  `mentor_max_messages_per_day=20`, `mentor_max_tokens_per_day=200000`,
+  `mentor_timeout_seconds=120`, `mentor_model_ref` opcional (padrão free
+  `opencode/muse-ember-1.1-free#high`; `opencode-go` só com D-014).
+  Desligado aparece como badge `info` (não pendência nem `warn`).
+  Nenhum botão do mentor executa ação: ele só explica e sugere opções;
+  AUTO-12 permanece desligado e o mentor não ganha autonomia.
 
 ## Correções que nascem das lições do BL-093
 
