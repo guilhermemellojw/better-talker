@@ -3161,13 +3161,26 @@ def _file_count(directory: Path, suffix: str = ".json") -> int:
 
 
 def _scene_decisions_count(root: Path, state: dict,
-                           seats: list[dict]) -> int:
+                           seats: list[dict], config: dict | None = None,
+                           repo_slug: str = "") -> int:
+    """Contagem alinhada a pending_decisions: info/arquivos terminais não contam."""
     known = set((state.get("missions") or {}).keys())
+    queued_ids = set()
+    queue_dir = root / "queue"
+    try:
+        if queue_dir.is_dir():
+            for path in queue_dir.glob("*.json"):
+                data = _read_json(path)
+                if isinstance(data, dict) and data.get("mission_id"):
+                    queued_ids.add(str(data["mission_id"]))
+    except OSError:
+        pass
+    pending = max(0, len(queued_ids - known))
     proposals_dir = root / "proposals"
-    pending = 0
+    seen_proposals = set()
     try:
         if proposals_dir.is_dir():
-            for path in proposals_dir.glob("*.json"):
+            for path in sorted(proposals_dir.glob("*.json")):
                 data = _read_json(path)
                 if not isinstance(data, dict) or \
                         data.get("action") != "propose":
@@ -3175,16 +3188,36 @@ def _scene_decisions_count(root: Path, state: dict,
                 mission = data.get("mission") or {}
                 mission_id = mission.get("mission_id") if \
                     isinstance(mission, dict) else None
-                if mission_id and mission_id in known:
+                if mission_id and (mission_id in known
+                                   or mission_id in queued_ids
+                                   or mission_id in seen_proposals):
                     continue
+                if mission_id:
+                    seen_proposals.add(str(mission_id))
                 pending += 1
     except OSError:
         pass
     waits = _read_json(root / "question-waits.json")
     if isinstance(waits, dict):
         pending += len(waits)
-    pending += _file_count(root / "escalations")
-    pending += _file_count(root / "queue")
+    try:
+        pending_escalations = _pending_escalations(
+            _list_json(root / "escalations"), repo_slug=repo_slug)
+        pending += sum(
+            1 for escalation in pending_escalations
+            if isinstance(escalation, dict)
+            and (escalation.get("data") or {}).get("pr_url"))
+    except Exception:
+        pass
+    cfg = config if isinstance(config, dict) else {}
+    if cfg.get("config_error"):
+        pending += 1
+    dev_window = cfg.get("dev_window") if isinstance(
+        cfg.get("dev_window"), dict) else {}
+    if dev_window.get("active"):
+        pending += 1
+    if cfg.get("coordinator_auto_answer"):
+        pending += 1
     return pending
 
 
@@ -3214,7 +3247,9 @@ def _project_scene_state(project: dict) -> dict:
     }
     levels = _lighting_levels(
         seats=seats,
-        decisions_count=_scene_decisions_count(root, state, seats),
+        decisions_count=_scene_decisions_count(
+            root, state, seats, config=cfg,
+            repo_slug=project.get("github") or ""),
         config=cfg, ops_counts=ops, paused=paused)
     return {"paused": paused, "seats": seats,
             "areas": _scene_areas(levels),
@@ -8083,15 +8118,19 @@ class Handler(BaseHTTPRequestHandler):
                     or not state_dir.is_dir():
                 self._json({"ok": False, "project_id": project["id"],
                             "error": "projeto sem automação configurada",
-                            "items": [], "count": 0})
+                            "items": [], "count": 0,
+                            "attention_count": 0, "info_count": 0})
                 return
             allowed = bool((project.get("capabilities") or {}).get("actions"))
             items = pending_decisions(
                 state_dir, allowed=allowed,
                 repo_slug=project.get("github") or "",
                 project_id=project["id"])
+            attention_count = _decision_attention_count(items)
             self._json({"ok": True, "project_id": project["id"],
-                        "items": items, "count": len(items)})
+                        "items": items, "count": len(items),
+                        "attention_count": attention_count,
+                        "info_count": len(items) - attention_count})
             return
         if path == "/api/config-status":
             registry = safe_load_projects()

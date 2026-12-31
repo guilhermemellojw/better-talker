@@ -2523,9 +2523,21 @@ class PolishObservabilityTest(unittest.TestCase):
             state.mkdir(parents=True)
             (state / "auto.json").write_text(json.dumps({
                 "enabled": True, "workers": 1,
+                "default_model_ref": "opencode/hy4-flash-free",
                 "max_missions_per_day": 10, "max_tokens_per_day": 5000,
                 "max_paid_cost_per_day": 0,
             }))
+            (root / "queue").mkdir()
+            (root / "queue" / "001.json").write_text(json.dumps({
+                "mission_id": "MISS-TL"}))
+            (root / "proposals").mkdir()
+            (root / "proposals" / "p.json").write_text(json.dumps({
+                "action": "propose",
+                "mission": {"mission_id": "MISS-TL"}}))
+            (root / "escalations").mkdir()
+            (root / "escalations" / "e.json").write_text(json.dumps({
+                "pr_url": "https://example.invalid/pull/1",
+                "reason": "CI vermelho"}))
             (state / "state.json").write_text(json.dumps({
                 "missions": {
                     "MISS-TL": {
@@ -2553,6 +2565,10 @@ class PolishObservabilityTest(unittest.TestCase):
             timeline = scene["seats"][0]["timeline"]
             self.assertEqual(timeline[0]["mission_id"], "MISS-TL")
             self.assertEqual(timeline[0]["state"], "COMPLETED")
+            areas = {a["id"]: a["lighting"] for a in scene["areas"]}
+            self.assertEqual(areas["decisions"], "dim")
+            self.assertEqual(areas["infra"], "on")
+            self.assertNotEqual(scene["lighting"], "warn")
 
     def test_daily_usage_bar_and_summary_thresholds(self):
         normal = coord_panel._daily_usage_summary(
@@ -3120,6 +3136,33 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertIn("data-result-decision", coord_panel.PAGE_JS)
         self.assertIn(".result-summary", coord_panel.PAGE_CSS)
         self.assertIn(".result-diff-pre", coord_panel.PAGE_CSS)
+
+
+    def test_decisions_info_vs_warn_and_scene_consistency(self):
+        auto_path = self.state / "dispatcher" / "auto.json"
+        auto_path.write_text(json.dumps({
+            "enabled": True, "workers": 2,
+            "default_model_ref": "opencode/hy4-flash-free",
+            "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+            "max_paid_cost_per_day": 0,
+        }))
+        (self.state / "queue").mkdir(exist_ok=True)
+        (self.state / "queue" / "001.json").write_text(json.dumps({
+            "mission_id": "MISS-RUN"}))
+        status, body = self.get("/api/decisions?project=bt")
+        data = json.loads(body)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["attention_count"], 0)
+        self.assertEqual(data["info_count"], 1)
+        self.assertEqual(data["items"][0]["severity"], "info")
+        self.assertEqual(data["items"][0]["config_key"],
+                         "default_model_ref")
+        status, body = self.get("/api/scene?project=bt")
+        scene = json.loads(body)
+        areas = {a["id"]: a["lighting"] for a in scene["areas"]}
+        self.assertEqual(areas["decisions"], "dim")
+        self.assertEqual(areas["infra"], "on")
 
 
 class BackgroundAndActionsTest(unittest.TestCase):
