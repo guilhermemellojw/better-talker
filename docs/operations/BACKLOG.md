@@ -170,10 +170,10 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 |---|---|---|---|---|
 | 1 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
 | 2 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
-| 3 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | em-ciclo (PR #200) |
+| 3 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
 
 Itens concluídos em 31/12/2026 (BL-115 #190, BL-021 #199, AUTO-2…5,
-AUTO-7…11) permanecem registrados com evidência nas seções próprias
+AUTO-7…12) permanecem registrados com evidência nas seções próprias
 abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ---
@@ -534,9 +534,11 @@ abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Evidência:** testes do resolvedor e integração (default off,
   whitelist, auditoria, limite, PAUSED, ordem antes do timeout);
   calibração supervisionada nas primeiras 2–3 missões com opt-in.
-- **Estado/próxima ação:** `em-ciclo` — implementação no PR #200,
-  aguardando revisão/merge; sem amostras reais de pergunta de produto
-  ainda, whitelist estrutural é fail-closed e não usa NLP de texto livre.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — PR #200 mergeado
+  (`11:42:12Z`); AUTO-12 desligado (`coordinator_auto_answer=false`),
+  sem amostras reais de pergunta de produto ainda, whitelist estrutural
+  é fail-closed e não usa NLP de texto livre. Reabrir somente por novo
+  item/decisão explícita.
 - **Decisão de Guilherme:** desenho/opt-in bounded e merge.
 
 ---

@@ -1,6 +1,8 @@
 # Better Talker — Roadmap estratégico e operacional
 
 > **Fila viva:** a próxima tarefa vem de `docs/operations/BACKLOG.md` (fonte única, 26/12/2026). Este arquivo é histórico/estratégia, não fonte de próxima tarefa.
+>
+> **Referência viva de produto:** a seção [§1 Visão e inegociáveis](#1-visão-e-inegociáveis) (junto com `FREEZE.md` e `VISION.md`) permanece a referência vigente de produto; o restante deste roadmap é registro histórico e não autoriza execução, merge ou release.
 
 **Referência de produto:** 17/11/2026 · **Revisão de governança:** 23/11/2026 · **Reconciliação estratégica:** 25/11/2026 (ROADMAP-STRATEGIC-P2) · **Estado:** proposta estratégica no PR #10; integração pendente · **Owner:** mantenedor do repositório
 
