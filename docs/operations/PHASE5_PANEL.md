@@ -95,7 +95,8 @@ OpenChamber) e pensar em PWA.
   atualizando a cada 3 segundos. A senha vem do ambiente do servidor
   (`PW` ou `OPENCODE_SERVER_PASSWORD`) e nunca vai para a página.
   Para a visão ao vivo funcionar, suba o painel com a senha no
-  ambiente: `PW="$PW" python3 /tmp/coord_panel.py`.
+  ambiente, a partir da raiz do repo:
+  `PW="$PW" python3 .opencode/scripts/coord_panel.py`.
 - PWA: `/manifest.webmanifest`, `/icon.svg` e `/sw.js` (service worker
   só para a casca; `/api/` nunca é cacheado). Instalável como app no
   próprio computador. Acesso pelo celular continua fora: o painel só

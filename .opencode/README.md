@@ -1,6 +1,13 @@
-# Supervisor SHADOW — configuração persistente do Agente S
+# .opencode — supervisor SHADOW, piloto e automação
 
-Configuração **restrita ao projeto**, versionável, no formato nativo do OpenCode v2.
+Este diretório é a **única cópia** do código de automação do projeto
+(`scripts/` e espelho de units em `systemd/`); o layout de estado multi-projeto
+está em [`../docs/operations/LAYOUT.md`](../docs/operations/LAYOUT.md). A
+automação ativa (painel, coordenador, dispatcher, mentor, ops e publicador de
+PR) vive nos mesmos scripts; não há cópia em `~/.local/share/better-talker/`.
+
+A seção abaixo descreve a configuração persistente do supervisor SHADOW e do
+piloto, **restrita ao projeto**, versionável, no formato nativo do OpenCode v2.
 Escopo: supervisão técnica operacional em modo **SHADOW** por interface determinística.
 **Não** ativa ASSISTED/DELEGATED, **não** despacha missões, **não** altera agentes A–E.
 

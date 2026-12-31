@@ -37,7 +37,6 @@ import coord_ledger_authority as cla
 import coord_p14b_authority as p14b_authority
 
 PROTOCOL = "BT-COORD-TRUST-SERVICE-V1"
-SERVICE_SCHEMA = "BT-COORD-TRUST-SERVICE-CONFIG-V1"
 CONSUMER_SCHEMA = "BT-COORD-CONSUMER-REGISTRY-V1"
 TRUST_SCHEMA = "BT-COORD-TRUST-STORE-V1"
 MAX_FRAME_BYTES = 1024 * 1024
@@ -232,13 +231,6 @@ class PeerIdentity:
             raise AuthenticationError("credenciais do consumidor não são do kernel")
         if self.pid <= 0 or self.uid < 0 or self.gid < 0:
             raise AuthenticationError("credenciais de peer inválidas")
-
-
-def peer_identity_from_credentials(pid: int, uid: int, gid: int) -> PeerIdentity:
-    peer = PeerIdentity(
-        pid=int(pid), uid=int(uid), gid=int(gid), source="SCM_CREDENTIALS")
-    peer.validate()
-    return peer
 
 
 @dataclass(frozen=True)
@@ -2174,19 +2166,3 @@ class ServiceClient:
             return response
         finally:
             conn.close()
-
-
-def service_socket_roundtrip(service: TrustService,
-                             action: str, payload: Mapping[str, Any],
-                             *, request_id: Optional[str] = None) -> dict[str, Any]:
-    """Executa um round-trip real em AF_UNIX; usado por testes/CLI."""
-    server = LocalService(service)
-    server.start()
-    try:
-        return ServiceClient(
-            service.config.socket_path,
-            expected_service_uid=service.config.service_uid,
-            expected_service_gid=service.config.service_gid).request(
-            action, payload, request_id=request_id)
-    finally:
-        server.stop()

@@ -1,9 +1,11 @@
-# Publicador de PR da Fase 4 (D-016). PREPARADO DESLIGADO: não vem
-# instalado nem habilitado, e sem pr.json com "enabled": true ao lado
-# do estado o serviço registra "disabled" sem ler token nem rede.
-# Token fine-grained SEM permissão de merge, cifrado como o do
-# OpenCode; roteiro completo em docs/operations/PHASE4_PR_PUBLISHER.md.
-# Ajuste o caminho do repositório se não for ~/Documentos/better-talker/repo.
+# Publicador de PR da Fase 4 (D-016). Unidade instalada e ativa no
+# Fedora do mantenedor; continua fail-closed: sem pr.json com
+# "enabled": true ao lado do estado o serviço registra "disabled" sem
+# ler token nem rede. Token fine-grained SEM permissão de merge,
+# cifrado como o do OpenCode; roteiro completo em
+# docs/operations/PHASE4_PR_PUBLISHER.md. Ativar/desativar é decisão
+# do mantenedor. Ajuste o caminho do repositório se não for
+# ~/Documentos/better-talker/repo.
 [Unit]
 Description=Better Talker — publicador de PR (Fase 4, commit/push/PR, nunca merge)
 After=network-online.target

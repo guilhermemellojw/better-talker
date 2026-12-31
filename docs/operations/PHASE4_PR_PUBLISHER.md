@@ -1,10 +1,12 @@
 # Fase 4 — commit, push e PR pelo agente (D-016)
 
-> Estado: **preparada e DESLIGADA**. Nada aqui liga sozinho: unidade
-> não instalada, sem `pr.json` com `"enabled": true` o ciclo registra
-> `disabled` sem ler token nem rede. Merge/schema/TRUST/release
-> continuam só com autorização expressa de Guilherme — o token desta
-> fase **não tem permissão de merge**. Silêncio nunca é aprovação.
+> **Estado operacional atual:** unidade `better-talker-pr-publisher.service`
+> instalada e ativa no Fedora do mantenedor. O ciclo continua fail-closed:
+> sem `pr.json` com `"enabled": true` registra `disabled` sem ler token nem
+> rede. Merge/schema/TRUST/release continuam só com autorização expressa de
+> Guilherme — o token desta fase **não tem permissão de merge**. Ligar,
+> desligar ou ampliar autonomia é decisão do mantenedor; silêncio nunca é
+> aprovação.
 
 ## O que faz
 

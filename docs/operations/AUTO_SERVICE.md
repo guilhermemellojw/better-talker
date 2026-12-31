@@ -1,10 +1,11 @@
 # Serviço de fila autônoma — Fase 2 da visão do aprovador (D-016)
 
-**Estado: preparado e DESLIGADO.** Nada neste documento está ativo no
-Fedora do mantenedor. A Fase 2 só liga com decisão expressa dele,
-depois da observação da Fase 1 (serviço sombra) sem divergência —
-aumento de autonomia entre fases é decisão do mantenedor (D-016),
-silêncio nunca é aprovação.
+**Estado operacional atual:** unidade `better-talker-dispatcher-auto.service`
+instalada e ativa no Fedora do mantenedor, com `auto.json`
+(`enabled: true`) e limites restaurados (80 missões/dia, 5.000.000 tokens/dia,
+0.5 custo pago/dia). A Fase 2 continua fail-closed sem `auto.json` válido e
+respeita o kill switch `PAUSED`; ligar, desligar ou ampliar autonomia continua
+decisão expressa do mantenedor (D-016), silêncio nunca é aprovação.
 
 Quando ativado, o serviço
 (`.opencode/scripts/coord_dispatcher_auto.py`) vigia a fila por

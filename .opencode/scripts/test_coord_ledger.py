@@ -599,8 +599,7 @@ class LedgerTest(unittest.TestCase):
         conn = sqlite3.connect(old)
         conn.execute("CREATE TABLE missions (mission_id TEXT PRIMARY KEY)")
         conn.execute(
-            "INSERT INTO reservations (agent, session_id, mission_id) VALUES ('B','s','M')"
-            if False else "CREATE TABLE reservations (agent TEXT, session_id TEXT, mission_id TEXT)"
+            "CREATE TABLE reservations (agent TEXT, session_id TEXT, mission_id TEXT)"
         )
         conn.commit()
         conn.close()

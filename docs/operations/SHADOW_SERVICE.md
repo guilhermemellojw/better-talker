@@ -1,5 +1,11 @@
 # Serviço sombra do despachante — Fase 1 da visão do aprovador (D-016)
 
+> **Estado atual:** `better-talker-dispatcher-shadow.service` está instalada,
+> porém `disabled`/inativa (dormint intencional). O módulo
+> `coord_dispatcher_shadow.py` continua importado por `coord_coordinator.py`,
+> `coord_dispatcher_auto.py`, `coord_pr_publisher.py` e testes — **não remover**.
+> O roteiro abaixo permanece como referência de ativação/validação manual.
+
 Dry-run contínuo no Fedora: valida fila, WIP e modelo e registra no
 journal o que despacharia. **Nenhum POST, nunca** — o cliente é somente
 leitura por construção e o script

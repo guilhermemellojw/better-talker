@@ -66,20 +66,36 @@ CHECKPOINT_DIR="$STATE_DIR/checkpoints"
 OUT="$CHECKPOINT_DIR/automation-checkpoint-$STAMP.tar.gz"
 mkdir -p "$CHECKPOINT_DIR"
 
-shopt -s nullglob
-REPO_FILES=(
-  .opencode/scripts/*.py
-  .opencode/scripts/ci_netguard/*.py
-  .opencode/systemd/*.service
-  scripts/checkpoint_automation.sh
-  docs/operations/BACKLOG.md
-  docs/operations/DISPATCHER.md
-  docs/operations/AUTO_SERVICE.md
-  docs/operations/PHASE5_DESIGN.md
-  docs/operations/PHASE5_PANEL.md
-  docs/operations/SHADOW_SERVICE.md
-  docs/operations/PHASE4_PR_PUBLISHER.md
-  docs/operations/SERVICES.md
+mapfile -t REPO_FILES < <(
+  cd "$REPO_PATH"
+  shopt -s nullglob
+  printf '%s\n' \
+    .opencode/scripts/*.py \
+    .opencode/scripts/ci_netguard/*.py \
+    .opencode/systemd/*.service \
+    scripts/checkpoint_automation.sh \
+    docs/COORDINATOR.md \
+    docs/DECISIONS.md \
+    docs/TEAM_COORDINATION.md \
+    docs/ACTIVE_TASKS.md \
+    docs/DELIVERY_POLICY.md \
+    docs/AGENT_HANDOFF.md \
+    docs/FREEZE.md \
+    docs/ROADMAP.md \
+    docs/ROADMAP_STATUS.md \
+    docs/qa-safe-instrument.md \
+    docs/releases/*.md \
+    docs/operations/AGENT_KERNEL.md \
+    docs/operations/BACKLOG.md \
+    docs/operations/DISPATCHER.md \
+    docs/operations/AUTO_SERVICE.md \
+    docs/operations/PHASE5_DESIGN.md \
+    docs/operations/PHASE5_PANEL.md \
+    docs/operations/SHADOW_SERVICE.md \
+    docs/operations/PHASE4_PR_PUBLISHER.md \
+    docs/operations/SERVICES.md \
+    docs/operations/LAYOUT.md \
+    docs/operations/CYCLE_LESSONS_BL098.md
 )
 missing=0
 for f in "${REPO_FILES[@]}"; do

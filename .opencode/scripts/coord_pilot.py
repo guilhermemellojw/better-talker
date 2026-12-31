@@ -49,8 +49,6 @@ EXPECTED_CANONICAL_DIR = "/home/guilherme/Documentos/better-talker"
 EXPERIMENTAL_WORKTREE = "/home/guilherme/Documentos/better-talker-coord-supervisor-shadow"
 # Modelo experimental aprovado pelo mantenedor (substitui hungerg-free).
 EXPERIMENTAL_MODEL = "opencode/hy4-flash-free"
-# Estados de disponibilidade/admissão do contrato unificado (P10 adendo).
-AVAILABILITY_STATES = ("FRESH_UNEXECUTED", "IDLE_TERMINAL", "BUSY", "UNKNOWN")
 OUTCOME_VALUES = ("succeeded", "failed", "interrupted")
 
 

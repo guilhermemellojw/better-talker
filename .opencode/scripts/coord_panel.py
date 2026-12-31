@@ -1493,26 +1493,6 @@ def _ops_counts_from_snap(snap: dict) -> dict:
     }
 
 
-def _ops_counts_from_state(state_dir: Path) -> dict:
-    counts = {}
-    for name, key in (("queue", "queue"), ("proposals", "proposals"),
-                      ("escalations", "escalations")):
-        directory = Path(state_dir) / name
-        try:
-            counts[key] = sum(
-                1 for entry in directory.iterdir()
-                if entry.is_file() and entry.name.endswith(".json")) \
-                if directory.is_dir() else 0
-        except OSError:
-            counts[key] = 0
-    try:
-        import coord_ops
-        counts["dirty"] = len(coord_ops.dirty_worktrees(Path(state_dir)))
-    except Exception:
-        counts["dirty"] = 0
-    return counts
-
-
 def _lighting_levels(*, seats: list[dict], decisions_count: int,
                      config: dict | None, ops_counts: dict | None,
                      paused: bool) -> dict:

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Serviço de fila autônoma do despachante (Fase 2 da visão do
-aprovador, D-016) — preparado DESLIGADO.
+aprovador, D-016) — instalado e ativo no Fedora do mantenedor.
 
 Quando ativado pelo mantenedor, vigia a fila por polling curto e
 despacha uma missão por vez reusando ``dispatch_next`` como está
@@ -8,11 +8,11 @@ despacha uma missão por vez reusando ``dispatch_next`` como está
 fechado automaticamente, troca em limite e pago só pelo critério
 D-014). Muda o gatilho, não a lógica.
 
-Desligado por padrão, em três camadas:
+Fail-closed em três camadas:
 
-1. A unidade systemd não vem instalada nem habilitada; instalar e
-   habilitar é o ato de ativação do mantenedor (roteiro em
-   ``docs/operations/AUTO_SERVICE.md``).
+1. A unidade systemd está instalada e ativa no Fedora do mantenedor;
+   instalar, habilitar, pausar ou desligar continua ato do mantenedor
+   (roteiro em ``docs/operations/AUTO_SERVICE.md``).
 2. Sem o arquivo de configuração ``auto.json`` ao lado do estado — ou
    com ``"enabled": false`` — o ciclo registra ``disabled`` e não lê
    credencial, não consulta a instância e não envia nada. Configuração

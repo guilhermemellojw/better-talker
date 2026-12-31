@@ -203,12 +203,6 @@ def _intent_id(value: Any) -> str:
     return text
 
 
-def intent_path(state_dir: Any, project_id: Any, intent_id: Any) -> Path:
-    pid = _project_id(project_id)
-    iid = _intent_id(intent_id)
-    return intents_dir(state_dir) / f"{pid}-{iid}.json"
-
-
 def _ensure_intents_dir(root: Path) -> Path:
     directory = mentor_dir(root) / "intents"
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)

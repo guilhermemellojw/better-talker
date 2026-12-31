@@ -114,9 +114,6 @@ MAX_ATTEMPTS_CAP = 5  # teto seguro de tentativas por missão (P1.5)
 DEFAULT_NO_PROGRESS_STALL_SECONDS = 300.0
 DEFAULT_REPEAT_THRESHOLD = 3
 MIN_REPEAT_THRESHOLD = 2
-# Falhas do gratuito no mesmo tipo de tarefa para escalar direto ao pago
-# da franquia pela avaliação integrada (D-014); limiar revisável na P1.7.
-EVALUATION_FAILURE_THRESHOLD = 2
 _LIMIT_PATTERNS = (
     "rate limit", "rate_limit", "ratelimit", "too many requests",
     "quota", "usage limit", "limit reached", "limit exceeded",
@@ -125,8 +122,6 @@ _LIMIT_PATTERNS = (
 DEFAULT_QUEUE = os.path.expanduser("~/.local/state/better-talker/queue")
 DEFAULT_STATE = os.path.expanduser(
     "~/.local/state/better-talker/dispatcher/state.json")
-DEFAULT_RESULTS = os.path.expanduser(
-    "~/.local/state/better-talker/results")
 _MISSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{2,80}$")
 
 # QA por risco (P1.6/D-015): lista fechada de caminhos de baixo risco.
@@ -864,14 +859,6 @@ def _paid_candidates(catalog: Any) -> list[dict[str, Any]]:
         0 if e["model_id"] == "deepseek-v4.1-flash" else 1,
         -(e["context_window_tokens"] or 0), e["ref"]))
     return candidates
-
-
-def _evaluation_failures(state: dict[str, Any],
-                         task_type: str) -> list[dict[str, Any]]:
-    return [e for e in state.get("evaluations", [])
-            if e.get("task_type") == task_type
-            and e.get("cost_category") == "free"
-            and e.get("outcome") in ("failure", "blocked", "unknown")]
 
 
 def _usage_counts(state: dict[str, Any]) -> dict[str, int]:

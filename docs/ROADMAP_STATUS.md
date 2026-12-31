@@ -1,6 +1,11 @@
 # Better Talker — Progresso do GitHub
 
-**Status inicial de ativação.** Este arquivo será substituído pelo relatório factual gerado em `scripts/roadmap_status.py` após o workflow `Roadmap status (proposal)` ser integrado e executado na `main`.
+**Acompanhamento do workflow `roadmap-status`.** Este arquivo é um snapshot
+inicial/gerado do progresso observado no GitHub; pode ficar defasado e **não**
+é fila de próxima tarefa (a fila viva é
+[`operations/BACKLOG.md`](operations/BACKLOG.md)) nem autorização de merge,
+release ou execução. A referência viva de produto é
+[`ROADMAP.md`](ROADMAP.md) §1.
 
 O acompanhamento automático não altera o roadmap estratégico, não decide merges e não declara a versão beta concluída. Cada atualização será proposta por um PR de documentação para revisão do mantenedor.
 

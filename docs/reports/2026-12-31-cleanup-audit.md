@@ -5,12 +5,14 @@
 sem instalação no Fedora, sem serviços novos, sem renovação de P52, sem merge
 e sem tocar nas branches `reconcile/*`, worktrees protegidas ou artefatos P53.
 
-**Base:** `origin/main` observado = `f974c752` (Corte B). A branch
-`ui/office-corte-c` (`98eeb329`, Corte C local) e as demais branches foram
-preservadas; esta entrega nasceu na branch
-`chore/cleanup-audit-layout-2026-12-31` baseada em `origin/main`.
-`docs/operations/LAYOUT.md` é a regra vigente. Estado **não migrado**:
-`state.json` e `panel-projects.json` intactos.
+**Base:** `origin/main` = `98eeb329` (Cortes A–D). A branch
+`ui/office-corte-c` (`98eeb329`) e a branch antiga
+`chore/cleanup-audit-layout-2026-12-31` (`f974c752`) foram preservadas; esta
+entrega vive na branch `chore/cleanup-audit-98eeb329`, criada a partir de
+`98eeb329` carregando o trabalho de limpeza. `docs/operations/LAYOUT.md` é a
+regra vigente e descreve o layout **multi-projeto** (registry → `platform/` +
+`projects/<id>/`). Estado **não migrado**: `state.json` e
+`panel-projects.json` intactos.
 
 ## Resumo para decisão
 
@@ -18,15 +20,22 @@ preservadas; esta entrega nasceu na branch
   `.opencode/systemd/better-talker-painel.service`; espelho
   `.opencode/systemd/bt-painel.service` alinhado à unit instalada (sem cópia
   em `~/.local/share/better-talker`); `scripts/checkpoint_automation.sh`
-  reescrito para resolver o registry e gravar em
-  `<state_dir>/checkpoints/` incluindo todos os arquivos ativos; dois JSON em
+  reescrito (registry via `--project <id>`, grava em
+  `<state_dir>/checkpoints/`, inclui todos os módulos/testes/docs/units ativos
+  e não inclui cópia antiga); dois JSON em
   `~/.local/state/better-talker/proposals-archive/` movidos para
   `proposals-arquivo/` (204 arquivos no total, conteúdo idêntico conferido por
   SHA-256); 84 `hs_err_pid*.log` + 44 `replay_pid*.log` (~50 MB, ignorados no
-  git) removidos da raiz; entrada quebrada `/tmp/bt115` removida por
-  `git worktree prune`; linha e seção AUTO-12 atualizadas para concluído/
-  desligado (PR #200 mergeado em 31/12/2026); cabeçalho de `ROADMAP.md`
-  reforçando §1 como referência viva; `ACTIVE_TASKS.md` não foi tocado.
+  git) removidos da raiz; `__pycache__` de `.opencode/scripts`/`ci_netguard`
+  removido; entrada quebrada `/tmp/bt115` removida por `git worktree prune`;
+  funções/constantes mortas confirmadas removidas
+  (`_evaluation_failures`, `EVALUATION_FAILURE_THRESHOLD`, `DEFAULT_RESULTS`,
+  `intent_path`, `_ops_counts_from_state`, `peer_identity_from_credentials`,
+  `service_socket_roundtrip`, `SERVICE_SCHEMA`, `AVAILABILITY_STATES`) e
+  `if False` de `test_coord_ledger.py` removido; headers/docs obsoletos
+  atualizados; linha e seção AUTO-12 atualizadas para concluído/desligado
+  (PR #200 mergeado em 31/12/2026); cabeçalho de `ROADMAP.md` reforçando §1
+  como referência viva; `ACTIVE_TASKS.md` não foi tocado.
 - **(b) Serve e fica:** código ativo de coordenação/painel/ops/mentor e testes;
   6 units instaladas e seus espelhos; docs vivos e dependências de código;
   worktrees preservadas (136, incluindo assentos, branches `reconcile/*`,
@@ -41,16 +50,23 @@ preservadas; esta entrega nasceu na branch
   `~/.local/share/better-talker/coord_panel.py` (já fora do checkpoint),
   migração de estado para `projects/better-talker/` (checklist no Apêndice A).
 - **(d) Regras do novo layout:** `docs/operations/LAYOUT.md` — registry
-  `~/.config/better-talker/panel-projects.json` como fonte única; plataforma
-  em `~/.local/state/better-talker/platform/`; estado por projeto em
-  `~/.local/state/better-talker/projects/<id>/` (modelo alvo); código/units em
-  `<repo_path>/.opencode/` sem cópias em `~/.local/share/`; nenhum script cria
-  diretório fora do `state_dir` do projeto; checkpoints somente via
-  `scripts/checkpoint_automation.sh --project <id>`.
+  `~/.config/better-talker/panel-projects.json` como fonte única (id, name,
+  repo_path, state_dir, backlog_path, capabilities); credencial cifrada
+  compartilhada `~/.config/better-talker/opencode-password.cred`; plataforma em
+  `~/.local/state/better-talker/platform/{endpoint.json,automation-checkpoints/,audits.jsonl}`;
+  estado por projeto em `~/.local/state/better-talker/projects/<id>/`
+  (`dispatcher/`, `queue*/`, `proposals*/`, `escalations*/`, `results/`,
+  `approvals.jsonl`, `question-waits.json`, `endpoint.json`,
+  `worktrees/{seat-leases.json,worker-1..N/}`, `mentor/`, `build-locks/`,
+  `checkpoints/`); código/units em `<repo_path>/.opencode/` sem cópias em
+  `~/.local/share/`; nenhum script cria diretório fora do `state_dir` do
+  projeto; checkpoints somente via `scripts/checkpoint_automation.sh
+  --project <id>`; `coord_ops.py status/archive` é a única higiene de
+  `*-arquivo/`.
 
 ## 1. Fase 0 — Inventário somente leitura
 
-### 1.1 Módulos `.opencode/scripts/*.py` (82 arquivos: 37 de produção + 45 de teste)
+### 1.1 Módulos `.opencode/scripts/*.py` (82 arquivos: 45 `test_*.py` + 37 não-teste, incluindo `demo_communication.py`)
 
 | Módulo | Linhas | Importa | Importado por | Referências (units/CLI/docs/outros) |
 |---|---:|---|---|---|
@@ -94,20 +110,34 @@ preservadas; esta entrega nasceu na branch
 
 **Achados de código:**
 
-- Funções mortas confirmadas por leitura estática (top-level, sem referência
-  em código/docs/units/testes): **0**.
-- `if False`: única ocorrência em `.opencode/scripts/test_coord_ledger.py:603`,
-  expressão condicional de fixture de banco — não é código morto de produção.
-- Referências a `4747`, `Habblaud` e `agentsUrl`: **nenhuma** em código ativo
-  ou docs ativos; `test_coord_panel.py:2614` apenas afirma que `agentsUrl()`
-  não existe no painel. Nenhum resíduo a remover.
-- Helpers duplicados: 67 nomes de função de topo repetidos entre módulos
-  (ex.: `_read_json`, `_log`, `_iso`, `_digest`, `_audit_append`). São locais
-  pequenos/contratos próprios de cada módulo; consolidar mudaria acoplamento
-  e arriscaria comportamento sem defeito concreto — **dorm intencional**,
-  documentado, não alterado.
-- Fallbacks legados existentes (credential/endpoint/estado com defaults)
-  permanecem compatíveis; nenhum deles foi removido nesta fase.
+- Módulos de produção (não-teste): 37 + 45 `test_*.py` = 82; **todos os
+  testes executados pelo CI** (`ci_discover.py:15`, `coord-python.yml`, piso
+  564). Nenhum teste foi removido.
+- Funções/constantes mortas confirmadas por grep + AST + suítes e removidas
+  nesta Fase 1: `coord_dispatcher.py` `_evaluation_failures` (`:869`),
+  `EVALUATION_FAILURE_THRESHOLD` (`:119`), `DEFAULT_RESULTS` (`:128`);
+  `coord_mentor.py` `intent_path` (`:206`); `coord_panel.py`
+  `_ops_counts_from_state` (`:1496`); `coord_trust_service.py`
+  `peer_identity_from_credentials` (`:237`), `service_socket_roundtrip`
+  (`:2179`), `SERVICE_SCHEMA` (`:40`); `coord_pilot.py`
+  `AVAILABILITY_STATES` (`:53`). Zero referências restantes após remoção.
+- `if False`: única ocorrência em `test_coord_ledger.py:601-604` removida
+  (trocada pela instrução SQL sempre executada); `test_coord_ledger.py` verde.
+- Referências a `4747`, `Habblaud` e `agentsUrl()`: **nenhuma** no repo ativo;
+  a asserção anti-regressão `test_coord_panel.py:2614` foi preservada.
+- Helpers duplicados (67 nomes de topo; `canonical_json`/`payload_sha256` em
+  ≥7 módulos; `LocalHttpClient` em `coord_mentor.py`/`coord_question_bridge.py`;
+  `_parse_iso`/`_run_git`/`_seat_key`/`_audit_append`/`archive_artifacts`
+  entre `coord_ops.py`/`coord_panel.py`) **não foram consolidados** nesta
+  entrega: não há teste de equivalência que prove contratos idênticos em todos
+  os usos; permanecem como dorm intencional documentado.
+- `GOVERNANCE_DOCS` divergente: `coord_checkpoint.py:41-42` (5 docs, usado por
+  CI/checkpoint) é preservado sem alteração; `coord_dispatcher.py:135-140`
+  (8 docs) permanece distinto por contrato.
+- CLIs só-testados (`coord_evaluation_report.py`, `coord_prova_p12.py`,
+  `demo_communication.py`): mantidos com seus testes; candidatos a arquivar
+  somente em decisão humana futura, sem remover testes junto.
+- Fallbacks legados (credential/endpoint/estado com defaults) preservados.
 
 ### 1.2 Worktrees (164 entradas registradas: repo + 163 worktrees)
 
@@ -290,21 +320,24 @@ explícita)**, **1 ARQUIVAR (release/main com 2 GB de build ignorado)**.
 
 | Classe | Documentos | Observação / dependência de código |
 |---|---|---|
-| Referência viva de produto | `ROADMAP.md` §1, `FREEZE.md`, `VISION.md` | §1 é referência vigente; cabeçalho de `ROADMAP.md` reforçado. `VISION.md` mantém nota histórica, mas permanece referência de produto. |
-| Operação viva | `BACKLOG.md`, `COORDINATOR.md`, `DECISIONS.md`, `DELIVERY_POLICY.md`, `TEAM_COORDINATION.md`, `AGENT_HANDOFF.md` | `BACKLOG.md` lido por `coord_coordinator.py`, `coord_watcher.py`, `test_coord_seat_worktrees.py`, `coord_panel.py`; demais lidos por `coord_dispatcher.py`/`test_supervisor.py`/CI. |
-| Operação viva (operations/) | `AGENT_KERNEL.md`, `AUTO_SERVICE.md`, `DISPATCHER.md`, `PHASE4_PR_PUBLISHER.md`, `PHASE5_DESIGN.md`, `PHASE5_PANEL.md`, `SHADOW_SERVICE.md`, `SERVICES.md`, `trust-service-deployment.md`, `CYCLE_LESSONS_BL098.md`, `P1_METRICS.md` | Referenciados por units, `coord_dispatcher*.py`, `coord_mentor.py`, `coord_checkpoint.py`, `coord_panel.py`, `coord_ops.py`, `coord_trust_crossuid_harness.py`, CI. |
+| Referência viva de produto | `ROADMAP.md` §1, `FREEZE.md`, `VISION.md` | §1 é referência vigente; cabeçalho de `ROADMAP.md` reforçado. `VISION.md` mantém nota histórica, mas permanece referência de produto. `FREEZE.md` exige processo antes de remover itens congelados. |
+| Governança/operação viva (18 consumidos) | `COORDINATOR.md`, `DECISIONS.md`, `TEAM_COORDINATION.md`, `ACTIVE_TASKS.md`, `DELIVERY_POLICY.md`, `AGENT_KERNEL.md`, `AGENT_HANDOFF.md`, `FREEZE.md`, `BACKLOG.md` (operations), `CYCLE_LESSONS_BL098.md`, `AUTO_SERVICE.md`, `PHASE4_PR_PUBLISHER.md`, `PHASE5_PANEL.md`, `DISPATCHER.md`, `SHADOW_SERVICE.md`, `qa-safe-instrument.md`, `ROADMAP.md`, `ROADMAP_STATUS.md`, `docs/releases/v*.md` | `BACKLOG.md` lido por `coord_coordinator.py`, `coord_watcher.py`, `test_coord_seat_worktrees.py`, `coord_panel.py`; demais lidos por `coord_dispatcher.py`/`test_supervisor.py`/`coord_checkpoint.py`/CI; `docs/releases/v*.md` usado por `android-release.yml:125`. **NÃO mover/apagar.** |
+| Operação viva adicional (operations/) | `PHASE5_DESIGN.md`, `SERVICES.md`, `trust-service-deployment.md`, `P1_METRICS.md`, `LAYOUT.md` (novo) | Referenciados por units, `coord_panel.py`, `coord_ops.py`, `coord_trust_crossuid_harness.py` e docs. |
 | Snapshot congelado | `ACTIVE_TASKS.md` | Dependência de `coord_checkpoint.py`, `coord_dispatcher.py`, `test_supervisor.py`; **não apagar nem atualizar**. |
-| Histórico | `docs/reports/` (87), `docs/audits/` (15), `docs/fixes/` (6), `docs/experiments/` (4), `docs/tickets/` (1), `docs/releases/` (35), `docs/specs/` (4), 67 `.md` na raiz de docs (`F19_*`, `F20_*`, `fase*`) | Registro datado de ciclos/evidências; não é fila nem autorização. Specs web v1 são obsoletas para o produto Android conforme `ACTIVE_TASKS.md`. |
+| Histórico/arquival (0 refs de código; decisão humana) | `docs/audits/` (15), `docs/experiments/` (4), `docs/fixes/` (6), `docs/specs/` (4), `docs/tickets/` (1), `docs/reports/` (87, incluindo este relatório), `docs/releases/` (35, preservar os consumidos), `docs/releases/` históricos, ~50 snapshots datados na raiz de docs (`F19_*`, `F20_*`, `fase*`) | Registro datado de ciclos/evidências; não é fila nem autorização. Specs web v1 são obsoletas para o produto Android conforme `ACTIVE_TASKS.md`. Há 1 link quebrado em `docs/f20-f1-chat-visual-polish-2026-10-05.md`; corrigir só em decisão documental. |
 
 ### 1.4 O QUE SERVE / NÃO FAZ MAIS SENTIDO / CANDIDATOS SEGUROS / DECISÕES HUMANAS
 
-- **O QUE SERVE:** 37 módulos de produção e 45 testes; units ativas
+- **O QUE SERVE:** 37 módulos não-teste e 45 testes; units ativas
   (`bt-painel`, `better-talker-coordenador`, `better-talker-dispatcher-auto`,
-  `better-talker-opencode`, `better-talker-pr-publisher`, e a sombra
-  desligada); docs vivos acima; worktrees preservadas; estado operacional
-  (`state.json`, `results/`, `approvals.jsonl`, `queue/`, `proposals/`,
-  `escalations/`, `*-arquivo/`, `question-waits.json`, `mentor/`,
-  `build-locks/`); `backups/btwork/` enquanto decisão humana não ocorrer.
+  `better-talker-opencode`, `better-talker-pr-publisher`) e a sombra
+  disabled/inativa (módulo importado por coordenador/auto/publicador/testes —
+  **não remover**); docs vivos acima; worktrees preservadas (incluindo
+  `home/p53-c41c-wt`, `documentos/better-talker-beta-testability` e branches
+  `reconcile/*`); estado operacional (`state.json`, `results/`,
+  `approvals.jsonl`, `queue/`, `proposals/`, `escalations/`, `*-arquivo/`,
+  `question-waits.json`, `mentor/`, `build-locks/`); `backups/btwork/`
+  enquanto decisão humana não ocorrer.
 - **O QUE NÃO FAZ MAIS SENTIDO:** unit órfã
   `better-talker-painel.service`; cópia antiga
   `~/.local/share/better-talker/coord_panel.py` (fora de uso, fora do
@@ -314,8 +347,11 @@ explícita)**, **1 ARQUIVAR (release/main com 2 GB de build ignorado)**.
   remover sem decisão).
 - **CANDIDATOS SEGUROS (reversíveis, já autorizados e executados na Fase 1):**
   remoção da unit órfã; exclusão da cópia antiga da lista do checkpoint;
-  consolidação de 2 JSON para `proposals-arquivo/`; remoção dos logs ignorados;
-  `git worktree prune` da entrada quebrada; correção do espelho da unit.
+  consolidação de 2 JSON para `proposals-arquivo/`; remoção dos logs ignorados
+  e `__pycache__`; `git worktree prune` da entrada quebrada; correção do
+  espelho da unit; remoção das funções/constantes mortas e do `if False`;
+  atualização dos headers obsoletos. `scripts/organizacao/` permanece como
+  histórico one-off.
 - **DECISÕES HUMANAS:** 27 worktrees limpos remanescentes (seção 3);
   `backups/btwork` (1,4 GB); política de checkpoints; remoção da cópia em
   `~/.local/share`; migração de estado (Apêndice A).
@@ -326,15 +362,16 @@ explícita)**, **1 ARQUIVAR (release/main com 2 GB de build ignorado)**.
 |---|---|
 | `git rm .opencode/systemd/better-talker-painel.service` | unit órfã apontava para cópia antiga; nenhum serviço instalado a usava. |
 | `.opencode/systemd/bt-painel.service` sincronizado com a unit instalada | `diff` zerado; aponta para `repo/.opencode/scripts/coord_panel.py` e usa credencial `opencode-password`. |
-| `scripts/checkpoint_automation.sh` atualizado | `--project <id>` via registry; grava em `<state_dir>/checkpoints/`; inclui todos os `.py` ativos, `ci_netguard`, units do espelho (sem a órfã), docs de operação, `coord_ops.py`, `coord_mentor.py`, testes, `PHASE5_DESIGN.md`, `better-talker-opencode.service`; sem `~/.local/share/.../coord_panel.py`; validado por `bash -n` e execução em estado isolado + checkpoint real. |
+| `scripts/checkpoint_automation.sh` atualizado | `--project <id>` via registry; grava em `<state_dir>/checkpoints/`; inclui todos os `.py` ativos e testes, `ci_netguard`, units do espelho (sem a órfã), docs ativos (18 + operations + releases), `coord_ops.py`, `coord_mentor.py`, `PHASE5_DESIGN.md`, `better-talker-opencode.service`; sem `~/.local/share/.../coord_panel.py`; validado por `bash -n` e execução em estado isolado (146 entradas, rc=0) + checkpoint real. |
 | Consolidação `proposals-archive/` → `proposals-arquivo/` | 2 arquivos movidos sem colisão; SHA-256 idêntico (`f416aced…`); total 204; diretório vazio removido com `rmdir`. |
 | Logs ignorados da raiz | 84 `hs_err_pid*.log` + 44 `replay_pid*.log` (~50 MB) removidos; `out` inexistente; nenhum `__pycache__` encontrado em `.opencode/scripts`/`ci_netguard`. |
 | `git worktree prune` | removeu `/tmp/bt115` (ausente); 163 worktrees restantes registradas. |
 | `docs/operations/BACKLOG.md` | linha da fila e seção AUTO-12 atualizadas para concluído/desligado (PR #200 mergeado `11:42:12Z`); total de concluídos corrigido para AUTO-2…5 e AUTO-7…12. |
 | `docs/ROADMAP.md` | cabeçalho reforça §1 como referência viva de produto. |
 | `docs/ACTIVE_TASKS.md` | congelado, não alterado. |
-| Código morto | nenhum removido: nenhuma função morta confirmada; duplicações documentadas como dorm intencional. |
-| `docs/operations/LAYOUT.md` | novo layout multi-projeto + regra de escrita. |
+| Código morto | removidos `_evaluation_failures`, `EVALUATION_FAILURE_THRESHOLD`, `DEFAULT_RESULTS`, `intent_path`, `_ops_counts_from_state`, `peer_identity_from_credentials`, `service_socket_roundtrip`, `SERVICE_SCHEMA`, `AVAILABILITY_STATES` e `if False` de `test_coord_ledger.py`; suítes afetadas verdes; duplicações não consolidadas por ausência de teste de equivalência. |
+| Headers/docs obsoletos | atualizados `.opencode/systemd/better-talker-dispatcher-auto.service`, `better-talker-pr-publisher.service`, `coord_dispatcher_auto.py`, `AUTO_SERVICE.md`, `PHASE4_PR_PUBLISHER.md`, `PHASE5_PANEL.md` (`/tmp/coord_panel.py` → repo), `SERVICES.md` (5 ativas + sombra), `SHADOW_SERVICE.md` (disabled/inativa), `.opencode/README.md`, `ROADMAP_STATUS.md`. |
+| `docs/operations/LAYOUT.md` | layout multi-projeto completo (registry, platform, projects/<id>, worktrees/seat-leases, checkpoints por projeto) + regra de escrita. |
 
 ## 3. Fase 2 — Decisão humana (somente relatório, nada removido)
 
@@ -381,23 +418,23 @@ ficou como **ARQUIVAR/decisão humana**, não como remoção simples.
 
 | Item | Tamanho | Conteúdo | Opção sugerida |
 |---|---:|---|---|
-| `backup_1018_1624` | 77 MB | `better-talker.db`, `better-talker.db-shm`, `better-talker.db-wal` |
-| `backup_1792192776` | 111 MB | `better-talker.db`, `settings.preferences_pb` |
-| `backup_a34_23fixb_1792252718` | 0 MB | `better-talker.db`, `better-talker.db-shm`, `better-talker.db-wal` |
-| `backup_a34_23fixb_1792252756` | 76 MB | `better-talker.db` |
-| `backup_a34_25fixc_1792248026` | 76 MB | `better-talker.db`, `settings.preferences_pb` |
-| `backup_fixa_1792232166` | 111 MB | `better-talker.db`, `settings.preferences_pb` |
-| `backup_g1_1792256045` | 77 MB | `better-talker.db`, `better-talker.db-wal` |
-| `backup_makeover_1792261303` | 77 MB | `better-talker.db` |
-| `backup_md_1792264744` | 77 MB | `better-talker.db` |
-| `backup_pages_1792258544` | 77 MB | `better-talker.db`, `better-talker.db-wal` |
-| `backup_piper_1792263099` | 77 MB | `better-talker.db` |
-| `backup_play_1792233827` | 111 MB | `better-talker.db`, `settings.preferences_pb` |
-| `backup_ptbr_1792227063` | 111 MB | `better-talker.db`, `settings.preferences_pb` |
-| `backup_rc12_1792268767` | 77 MB | `better-talker.db`, `datastore.tar` |
-| `backup_rc1_1792257439` | 77 MB | `better-talker.db` |
-| `backup_uxs_1792259453` | 77 MB | `better-talker.db` |
-| `backups` | 131 MB | `a34-2026-10-31-1449.zip`, `a34-live-2026-10-30.db`, `a34-restore-audit.txt` |
+| `backup_1018_1624` | 77 MB | `better-talker.db`, `better-talker.db-shm`, `better-talker.db-wal` | PRESERVAR (validar) |
+| `backup_1792192776` | 111 MB | `better-talker.db`, `settings.preferences_pb` | PRESERVAR (validar) |
+| `backup_a34_23fixb_1792252718` | 0 MB | `better-talker.db`, `better-talker.db-shm`, `better-talker.db-wal` | PRESERVAR (validar) |
+| `backup_a34_23fixb_1792252756` | 76 MB | `better-talker.db` | PRESERVAR (validar) |
+| `backup_a34_25fixc_1792248026` | 76 MB | `better-talker.db`, `settings.preferences_pb` | PRESERVAR (validar) |
+| `backup_fixa_1792232166` | 111 MB | `better-talker.db`, `settings.preferences_pb` | PRESERVAR (validar) |
+| `backup_g1_1792256045` | 77 MB | `better-talker.db`, `better-talker.db-wal` | PRESERVAR (validar) |
+| `backup_makeover_1792261303` | 77 MB | `better-talker.db` | PRESERVAR (validar) |
+| `backup_md_1792264744` | 77 MB | `better-talker.db` | PRESERVAR (validar) |
+| `backup_pages_1792258544` | 77 MB | `better-talker.db`, `better-talker.db-wal` | PRESERVAR (validar) |
+| `backup_piper_1792263099` | 77 MB | `better-talker.db` | PRESERVAR (validar) |
+| `backup_play_1792233827` | 111 MB | `better-talker.db`, `settings.preferences_pb` | PRESERVAR (validar) |
+| `backup_ptbr_1792227063` | 111 MB | `better-talker.db`, `settings.preferences_pb` | PRESERVAR (validar) |
+| `backup_rc12_1792268767` | 77 MB | `better-talker.db`, `datastore.tar` | PRESERVAR (validar) |
+| `backup_rc1_1792257439` | 77 MB | `better-talker.db` | PRESERVAR (validar) |
+| `backup_uxs_1792259453` | 77 MB | `better-talker.db` | PRESERVAR (validar) |
+| `backups` | 131 MB | `a34-2026-10-31-1449.zip`, `a34-live-2026-10-30.db`, `a34-restore-audit.txt` | PRESERVAR (validar) |
 
 Sugestão: **PRESERVAR** os backups de banco recentes até validação humana;
 **ARQUIVAR** (mover para storage frio) os antigos/duplicados; **REMOVER**
@@ -415,8 +452,17 @@ somente após autorização explícita. Nada foi movido ou apagado.
 
 ## 4. Fase 3 — Layout multi-projeto anti-bagunça
 
-**Regra vigente:** `docs/operations/LAYOUT.md`. **Nenhuma migração de estado
-foi feita** (`state.json`, `panel-projects.json`, diretórios atuais intactos).
+**Regra vigente:** `docs/operations/LAYOUT.md`, no modelo **multi-projeto**:
+registry `~/.config/better-talker/panel-projects.json` como fonte única;
+credencial compartilhada `opencode-password.cred`; plataforma em
+`~/.local/state/better-talker/platform/` (`endpoint.json`,
+`automation-checkpoints/`, `audits.jsonl`); um diretório por projeto em
+`~/.local/state/better-talker/projects/<id>/` (`dispatcher/`, `queue*/`,
+`proposals*/`, `escalations*/`, `results/`, `approvals.jsonl`,
+`question-waits.json`, `endpoint.json`, `worktrees/{seat-leases.json,worker-1..N/}`,
+`mentor/`, `build-locks/`, `checkpoints/`); código/units no `repo_path`.
+**Nenhuma migração de estado foi feita** (`state.json`, `panel-projects.json`,
+diretórios atuais intactos).
 
 ### Auditoria de caminhos (mkdir/mktemp/TemporaryDirectory/absolutos)
 
@@ -427,10 +473,13 @@ foi feita** (`state.json`, `panel-projects.json`, diretórios atuais intactos).
 - **Corrigido:** espelho `.opencode/systemd/bt-painel.service` (apontava para
   cópia obsoleta; agora igual à unit instalada que aponta para o repo).
 - **Removido:** unit órfã `better-talker-painel.service`.
-- **Conformes:** `coord_panel.py`, `coord_ops.py`, `coord_mentor.py`,
+- **Conformes:** `coord_panel.py` (lê o registry em
+  `~/.config/better-talker/panel-projects.json` e `/api/building` já mostra uma
+  sala por projeto), `coord_ops.py`, `coord_mentor.py`,
   `coord_dispatcher*.py`, `coord_question_bridge.py`, `coord_build_gate.py`,
-  `coord_seat_worktrees.py` usam `BETTER_TALKER_STATE_DIR`/`state_dir` do
-  projeto e testes isolam `HOME`/`TMPDIR` via `ci_netguard`.
+  `coord_seat_worktrees.py` (deriva assentos de `state_root(state_path)`) usam
+  `BETTER_TALKER_STATE_DIR`/`state_dir` do projeto e testes isolam
+  `HOME`/`TMPDIR` via `ci_netguard`.
 - **Conformes no estado atual, revisar na migração:** `coord_watcher.py`,
   `coord_checkpoint.py`, `coord_pilot.py`, `coord_dispatcher_shadow.py`,
   `coord_dispatcher.py`, `coord_coordinator.py` têm defaults em
@@ -443,7 +492,8 @@ foi feita** (`state.json`, `panel-projects.json`, diretórios atuais intactos).
   sem criar o caminho.
 - **Fora da automação:** `scripts/safe-instrument.sh` e `scripts/stt-wer.sh`
   gravam `qa-results/` no repo e no device ADB; são ferramentas manuais
-  host-only, não executadas nesta entrega.
+  host-only, não executadas nesta entrega. `scripts/organizacao/` contém
+  one-offs históricos de 10/12/2026; mantidos como histórico.
 - **Higiene única:** `coord_ops.py status/archive` é a ferramenta canônica de
   fila/propostas/escalações para `*-arquivo/`; a consolidação pontual de
   `proposals-archive/` foi movimento idêntico e não criou segundo
@@ -451,19 +501,39 @@ foi feita** (`state.json`, `panel-projects.json`, diretórios atuais intactos).
 
 ## 5. Verificação
 
-- Suítes Python executadas com `HOME`/`TMPDIR`/`XDG_STATE_HOME` isolados e
-  `PYTHONPATH=.opencode/scripts/ci_netguard` (sem sudo; sem rede):
-  `ci_discover.py` (piso 564), `test_coord_trust_service.py` (piso 41),
-  `test_supervisor.py` (piso 167), `test_coord_checkpoint_kernel.py` e as
-  demais suítes de coordenação; resultados brutos nos commits/CI do PR.
-- `bash -n scripts/checkpoint_automation.sh` e teste do checkpoint em
-  `state_dir` temporário; depois checkpoint real via script.
+- `python3 -m py_compile .opencode/scripts/*.py`: OK; `bash -n
+  scripts/checkpoint_automation.sh`: OK; `git diff --check`: limpo.
+- 45 arquivos `test_*.py` executados individualmente com `HOME`/`TMPDIR`/
+  `XDG_STATE_HOME` isolados e `PYTHONPATH=.opencode/scripts/ci_netguard`:
+  28 arquivos passam integralmente (incluindo `test_coord_dispatcher.py`
+  118/118, `test_coord_dispatcher_auto.py` 34/34, `test_coord_mentor.py`
+  12/12, `test_coord_panel.py` 105/105, `test_coord_ops.py` 12/12,
+  `test_coord_trust_service.py` 41/41, `test_coord_checkpoint_kernel.py`
+  5/5, `test_supervisor.py` 167/167); 17 arquivos falham localmente apenas
+  pela checagem de caminho canônico fixo `/home/guilherme/Documentos/better-talker`
+  (no workspace local essa raiz contém `repo/`, enquanto o CI cria symlink
+  `/home/guilherme/Documentos/better-talker -> workspace`).
+- `ci_discover.py` (piso 564): em namespace isolado com bind do repo no
+  caminho canônico + `HOME`/`TMPDIR` isolados, **976 testes**, 969 aprovados;
+  os 7 erros restantes são do harness cross-UID de `test_coord_trust_crossuid`
+  que não consegue `chown` para UIDs 65533/65534 dentro do user namespace
+  local (limitação do ambiente, não do código); esse arquivo executado
+  diretamente fora do namespace passa **17/17**.
+- `coord_trust_cross_uid_probe.py`: RC=0 (bloqueio de rede/esperado);
+  `test_coord_trust_service.py`: 41/41; `test_supervisor.py`: 167/167.
+- Checkpoint: execução em registry/estado temporários `RC=0` (146 entradas,
+  sem `local/share`, inclui `coord_ops.py`, `coord_mentor.py`,
+  `PHASE5_DESIGN.md`, `better-talker-opencode.service`, `LAYOUT.md`); depois
+  checkpoint real ao final via script.
 - `node --check` em `firestore-tests/test/rules.test.js`,
-  `storage-tests/test/rules.test.js` e `public/sw.js`.
-- `sha256sum -c` nos manifestos preservados (R15, R4, P53-P53-ACCEL-C etc.).
-- Limitações: não houve `sudo`, `unshare`/`setpriv` serão exercidos pelo CI
-  do PR (runner descartável); nenhum serviço, instalação, merge ou push na
-  main foi feito por esta entrega.
+  `storage-tests/test/rules.test.js` e `public/sw.js`: OK.
+- `sha256sum -c` nos manifestos preservados (R15, R4, P53-ACCEL-C e
+  backups de estado não tocados): OK.
+- Limitações: não houve `sudo`, instalação, serviços novos, merge, push na
+  main ou migração de estado; CI do PR executará `coord-python` com
+  `unshare`/`setpriv` no runner descartável. `rm -rf` não foi usado em
+  worktree; `/tmp/opencode/cleanup-wt` é worktree temporária de trabalho e
+  será removida via `git worktree remove` ao final.
 
 ## Apêndice A — Checklist de migração futura do better-talker (raiz → `projects/better-talker/`)
 
@@ -474,8 +544,13 @@ Executar **somente** em janela própria com autorização humana; manter
    `results/`, `mentor/`, `queue/`, `proposals/`, `escalations/`,
    `*-arquivo/`, `worktrees/`, `build-locks/`, `coord-pilot/`, `coord-p12/`,
    `checkpoints/`) e gerar manifesto SHA-256 antes/depois.
-2. **Criar** `platform/` e `projects/better-talker/`; decidir o que pertence à
-   plataforma (painel/config compartilhada) vs. ao projeto.
+2. **Criar** `~/.local/state/better-talker/platform/{endpoint.json,automation-checkpoints/,audits.jsonl}`
+   e `~/.local/state/better-talker/projects/better-talker/`; decidir o que
+   pertence à plataforma (painel/endpoint/auditoria compartilhada) vs. ao
+   projeto (`dispatcher/`, `queue*/`, `proposals*/`, `escalations*/`,
+   `results/`, `approvals.jsonl`, `question-waits.json`, `endpoint.json`,
+   `worktrees/{seat-leases.json,worker-1..N/}`, `mentor/`, `build-locks/`,
+   `checkpoints/`).
 3. **Atualizar o registry** `~/.config/better-talker/panel-projects.json`:
    `state_dir: ~/.local/state/better-talker/projects/better-talker` (uma
    única mudança atômica, após backup do registry).
@@ -487,10 +562,15 @@ Executar **somente** em janela própria com autorização humana; manter
    `systemctl --user daemon-reload` só na janela autorizada.
 5. **Migrar dados** com parada controlada dos serviços e movimento
    reversível (rename/cópia + hash): `dispatcher/auto.json`,
-   `dispatcher/coordinator.json`, `state.json`, `approvals.jsonl`, `mentor/`,
-   `worktrees/worker-1..3` (atualizar `git worktree repair`/registro após
-   mover), leases/locks, `queue*/`, `proposals*/`, `escalations*/`,
-   `results/`, `build-locks/`, `coord-pilot/`, `coord-p12/`, checkpoints.
+   `dispatcher/coordinator.json`, `dispatcher/state.json`,
+   `dispatcher/pr-state.json`, `*.lock`, `endpoint.json` (projeto vs
+   plataforma), `approvals.jsonl`, `question-waits.json`, `mentor/`,
+   `worktrees/worker-1..3` e `worktrees/seat-leases.json` (atualizar
+   `git worktree repair`/registro após mover), leases/locks, `queue*/`,
+   `proposals*/`, `escalations*/`, `results/`, `build-locks/`, `coord-pilot/`,
+   `coord-p12/`, `checkpoints/`; preservar `opencode-password.cred` em
+   `~/.config/better-talker/` e verificar que não há cópia em
+   `~/.local/share/better-talker/`.
 6. **Revisar defaults legados** em `coord_watcher.py`, `coord_checkpoint.py`,
    `coord_pilot.py`, `coord_dispatcher*.py`, `coord_coordinator.py` para
    resolverem o registry/`BETTER_TALKER_STATE_DIR` sem caminho fixo.

@@ -1,10 +1,10 @@
 # Serviço de fila autônoma do despachante (Fase 2 da visão do
-# aprovador, D-016). PREPARADO DESLIGADO: esta unidade não vem
-# instalada nem habilitada, e sem auto.json com "enabled": true ao
-# lado do estado o serviço registra "disabled" e não envia nada.
-# Ativação, orçamento e teste do kill switch em
-# docs/operations/AUTO_SERVICE.md. Ajuste o caminho do repositório
-# se ele não estiver em ~/Documentos/better-talker/repo.
+# aprovador, D-016). Unidade instalada e ativa no Fedora do mantenedor;
+# continua fail-closed: sem auto.json com "enabled": true ao lado do
+# estado o serviço registra "disabled" e não envia nada. Ativar/desativar,
+# orçamento e teste do kill switch em docs/operations/AUTO_SERVICE.md.
+# Ajuste o caminho do repositório se ele não estiver em
+# ~/Documentos/better-talker/repo.
 [Unit]
 Description=Better Talker — despachante autônomo (Fase 2, fila que anda sozinha)
 After=network.target
