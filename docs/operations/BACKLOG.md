@@ -216,7 +216,13 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   ampliada, sem novas chamadas ao LLM).
 - **Evidência:** discovery com contrato `ReferenceTarget`, matriz de
   testes e diff proposto antes de qualquer BUILD.
-- **Estado/próxima ação:** `pronto` para discovery somente leitura.
+- **Paths expandidos na BUILD:** além dos paths da UX, `MainActivity.kt`
+  (host que injeta `onOpenReference` e abre os leitores reais) e
+  `docs/operations/BL021_REFERENCE_TARGET.md` (contrato/fronteira TRUST).
+- **Estado/próxima ação:** `em-ciclo` — discovery concluído
+  (`MISS-BL021-DISCOVERY-002`); implementação UX-REF-1D no PR #199 com
+  `ReferenceTarget` exato, host expandido e contrato TRUST documentado;
+  aguardando revisão/merge.
 - **Decisão de Guilherme:** construir (após discovery) e merge.
 
 ### BL-117 — Roteamento inteligente e continuidade (issue #117, P-53)
