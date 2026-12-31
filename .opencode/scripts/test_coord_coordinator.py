@@ -700,6 +700,7 @@ class ExplainStateTest(unittest.TestCase):
         self.assertEqual(queued[0]["status"], "queued")
         self.assertEqual(out2["counts"]["pending_proposals"], 0)
         self.assertEqual(out2["counts"]["queued"], 1)
+        self.assertEqual(out2["counts"]["queued_pending"], 1)
         self.assertIn("já está na fila", queued[0]["human_decision"])
 
     def test_explain_state_paused_active_cycles_and_no_dir_creation(self):

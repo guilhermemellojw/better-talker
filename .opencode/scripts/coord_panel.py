@@ -388,17 +388,91 @@ def _open_prs(repo_slug=DEFAULT_GITHUB_REPO):
     return value if value is not None else []
 
 
+_ROLE_LABELS = {
+    "diagnostico": "Diagnóstico",
+    "implementacao": "Implementação",
+    "revisao": "Revisão",
+    "correcao": "Correção",
+    "publicacao": "Publicação",
+    "coordenacao": "Coordenação",
+    "execucao": "Execução",
+    "sem_missao": "Sem missão",
+}
+
+
+def _role_norm(value) -> str:
+    decomposed = unicodedata.normalize("NFKD", str(value or ""))
+    return "".join(ch for ch in decomposed
+                   if not unicodedata.combining(ch)).lower()
+
+
+def _mission_role(mission: dict | None) -> dict:
+    """Papel da missão derivado de coordinator.stage/task_type/agent."""
+    mission = mission if isinstance(mission, dict) else {}
+    role = "sem_missao"
+    source = "sem_missao"
+    coordinator = mission.get("coordinator")
+    if isinstance(coordinator, dict) and coordinator.get("stage"):
+        stage = _role_norm(coordinator.get("stage"))
+        mapping = {
+            "diagnostico": "diagnostico",
+            "implementacao": "implementacao",
+            "revisao": "revisao",
+            "correcao": "correcao",
+            "publicacao": "publicacao",
+            "pronto_para_pr": "publicacao",
+            "coordenacao": "coordenacao",
+        }
+        if stage in mapping:
+            role = mapping[stage]
+            source = "coordinator.stage"
+    task_type = _role_norm(mission.get("task_type"))
+    if role == "sem_missao" and task_type:
+        for needle, key in (("diagnost", "diagnostico"),
+                            ("implement", "implementacao"),
+                            ("revis", "revisao"),
+                            ("correc", "correcao"),
+                            ("correcao", "correcao"),
+                            ("public", "publicacao"),
+                            ("pronto_para_pr", "publicacao"),
+                            ("coordena", "coordenacao")):
+            if needle in task_type:
+                role = key
+                source = "task_type"
+                break
+    if role == "sem_missao":
+        agent = _role_norm(mission.get("agent"))
+        if agent in ("coordenador", "coordenacao", "coord"):
+            role = "coordenacao"
+            source = "agent"
+        elif mission.get("mission_id"):
+            role = "execucao"
+            source = "agent"
+    return {"role": role, "role_label": _ROLE_LABELS.get(role, "Execução"),
+            "role_source": source}
+
+
 def _collect_missions(state: dict) -> list[dict]:
     missions = []
     for mission_id, mission in (state.get("missions") or {}).items():
         if not isinstance(mission, dict):
             continue
-        missions.append({
+        coord_raw = mission.get("coordinator")
+        coord = {}
+        if isinstance(coord_raw, dict):
+            coord = {key: coord_raw.get(key) for key in
+                     ("stage", "item_id", "cycle_id", "source_mission_id",
+                      "step", "author_agent")
+                     if coord_raw.get(key) is not None}
+        model = mission.get("model")
+        model_ref = (model.get("ref") if isinstance(model, dict)
+                     else model) or mission.get("model_ref")
+        record = {
             "mission_id": mission_id,
             "state": mission.get("state"),
             "agent": mission.get("agent"),
             "attempt": mission.get("attempt"),
-            "model": (mission.get("model") or {}).get("ref"),
+            "model": model_ref,
             "block_reason": mission.get("block_reason"),
             "result_file": mission.get("result_file"),
             "when": (mission.get("finished_at")
@@ -412,7 +486,14 @@ def _collect_missions(state: dict) -> list[dict]:
             "question_policy": mission.get("question_policy", "allow"),
             "question_auto_answer": mission.get(
                 "question_auto_answer", "off"),
-        })
+            "task_type": mission.get("task_type"),
+            "execution_profile": mission.get("execution_profile"),
+            "paths": list(mission.get("paths") or [])
+            if isinstance(mission.get("paths"), list) else [],
+            "coordinator": coord,
+        }
+        record.update(_mission_role(record))
+        missions.append(record)
     missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
     return missions
 
@@ -1327,10 +1408,13 @@ def _timeline_entries(missions: list[dict], limit: int = 8) -> list[dict]:
             result_file = Path(str(result_file)).name
         when = (mission.get("finished_at") or mission.get("dispatched_at")
                 or mission.get("updated_at") or mission.get("when") or "")
+        role = _mission_role(mission)
         entries.append({
             "mission_id": str(mission.get("mission_id") or ""),
             "state": str(mission.get("state") or ""),
             "agent": mission.get("agent"),
+            "role": role["role"],
+            "role_label": role["role_label"],
             "attempt": mission.get("attempt"),
             "model": str(model or ""),
             "when": str(when),
@@ -1357,6 +1441,7 @@ def _scene_seats_from_snap(snap: dict,
         own = [m for m in missions
                if isinstance(m, dict) and _mission_seat_id(m) == seat_id]
         timeline = _timeline_entries(own)
+        role = _mission_role(mission) if mission else _mission_role({})
         seats.append({
             "id": seat_id,
             "label": f"Assento {index}",
@@ -1371,6 +1456,9 @@ def _scene_seats_from_snap(snap: dict,
             "agent": mission.get("agent"),
             "model": mission.get("model") or mission.get("model_ref"),
             "attempt": mission.get("attempt"),
+            "role": role["role"],
+            "role_label": role["role_label"],
+            "role_source": role["role_source"],
             "elapsed_seconds": (_elapsed_seconds(mission)
                                 if status["state"] in ("working", "dispatching")
                                 else None),
@@ -1380,6 +1468,7 @@ def _scene_seats_from_snap(snap: dict,
             "dirty_files": [],
             "inactive": False,
             "timeline": _timeline_entries(own),
+            "dossier": _seat_dossier_safe(project, seat_id),
         })
     return seats
 
@@ -1594,6 +1683,124 @@ def _archive_zone_html(snap: dict, ops: dict, project: dict | None) -> str:
         'target="_blank" rel="noopener">Ver status de operações</a></div>')
 
 
+def _seat_dossier_html(seat: dict, project: dict | None = None) -> str:
+    seat_id = str(seat.get("id") or "")
+    label = str(seat.get("label") or seat_id)
+    role_label = str(seat.get("role_label") or "Sem missão")
+    dossier = seat.get("dossier")
+    if not isinstance(dossier, dict):
+        dossier = _seat_dossier_safe(project, seat_id)
+    counts = dossier.get("counts") if isinstance(
+        dossier.get("counts"), dict) else {}
+    items = dossier.get("items") if isinstance(
+        dossier.get("items"), list) else []
+    verdicts = counts.get("verdicts") if isinstance(
+        counts.get("verdicts"), dict) else {}
+    verdict_text = " · ".join(
+        f"{_esc(key)}: {_esc(value)}" for key, value in sorted(verdicts.items()))
+    count_bits = [
+        f'{_esc(int(counts.get("missions") or 0))} missão(ões)',
+        f'{_esc(int(counts.get("results") or 0))} resultado(s)',
+        f'{_esc(int(counts.get("proposals") or 0))} proposta(s)',
+        f'{_esc(int(counts.get("approvals") or 0))} auditoria(s)',
+    ]
+    item_html: list[str] = []
+    for item in items[:8]:
+        if not isinstance(item, dict):
+            continue
+        kind = str(item.get("kind") or "")
+        role = str(item.get("role_label") or "")
+        kind_label = {"mission": "Missão", "result": "Resultado",
+                      "proposal": "Proposta", "approval": "Auditoria"
+                      }.get(kind, kind or "Evento")
+        bits = []
+        if item.get("mission_id"):
+            bits.append(f'<span class="mono">{_esc(item.get("mission_id"))}</span>')
+        if kind == "mission":
+            if item.get("state"):
+                bits.append(_esc(item.get("state")))
+            if item.get("verdict"):
+                bits.append(f'veredito {_esc(item.get("verdict"))}')
+        elif kind == "result":
+            if item.get("verdict"):
+                bits.append(f'veredito {_esc(item.get("verdict"))}')
+            if item.get("file"):
+                bits.append(f'<span class="mono">{_esc(item.get("file"))}</span>')
+        elif kind == "proposal":
+            if item.get("status"):
+                bits.append(_esc(item.get("status")))
+            if item.get("item_id"):
+                bits.append(f'item {_esc(item.get("item_id"))}')
+        elif kind == "approval":
+            if item.get("action"):
+                bits.append(_esc(item.get("action")))
+            if item.get("enqueued") is False:
+                bits.append("sem enfileirar")
+        if item.get("date"):
+            bits.append(f'<time>{_esc(_local_time(item.get("date")))}</time>')
+        item_html.append(
+            f'<li class="dossier-item" data-dossier-item-kind="{_esc(kind)}">'
+            f'<span class="badge info">{_esc(kind_label)}</span> '
+            + (f'<span class="dossier-role">{_esc(role)}</span> · '
+               if role else "")
+            + " · ".join(bits) + '</li>')
+    if item_html:
+        body = ('<ul class="dossier-items" aria-label="Memória derivada">'
+                + "".join(item_html) + '</ul>')
+    else:
+        body = ('<p class="empty" data-dossier-empty>Sem memória derivada '
+                'para este assento ainda.</p>')
+    note_bits = []
+    if verdict_text:
+        note_bits.append(f'Vereditos: {verdict_text}')
+    if dossier.get("truncated"):
+        note_bits.append("limitado a 12 itens / 12 mil caracteres")
+    note_html = (f'<p class="meta" data-dossier-truncated>'
+                 f'{_esc(" · ".join(note_bits))}</p>'
+                 if note_bits else "")
+    pid = str((project or {}).get("id") or "")
+    api_href = (f'/api/seat-dossier?project={urllib.parse.quote(pid)}'
+                f'&seat={urllib.parse.quote(seat_id)}') if pid else ""
+    link_html = (f'<a class="link-btn" href="{_esc(api_href)}" '
+                 'target="_blank" rel="noopener">Abrir JSON somente leitura'
+                 '</a>' if api_href else "")
+    digest = str(dossier.get("digest") or "")
+    return (
+        f'<details class="seat-dossier" data-seat-dossier="{_esc(seat_id)}" '
+        f'data-dossier-digest="{_esc(digest)}">'
+        f'<summary>Dossiê de memória · {_esc(label)} · {_esc(role_label)}'
+        '</summary>'
+        '<p class="meta">Somente leitura e determinístico; derivado de '
+        'state.json, results/ (+vereditos), proposals/ e approvals.jsonl. '
+        'Não persistido, sem LLM e sem escrita.</p>'
+        f'<p class="meta" data-dossier-counts>{" · ".join(count_bits)}</p>'
+        f'{note_html}{body}<p class="meta">{link_html}</p></details>')
+
+
+def _coordination_explain_html(coord: dict) -> str:
+    coord = coord if isinstance(coord, dict) else {}
+    counts = []
+    if coord.get("pending_decisions"):
+        counts.append(f'{coord.get("pending_decisions")} decisão(ões)')
+    if coord.get("pending_proposals"):
+        counts.append(f'{coord.get("pending_proposals")} proposta(s)')
+    if coord.get("active_missions"):
+        counts.append(f'{coord.get("active_missions")} missão(ões) ativa(s)')
+    if coord.get("queued"):
+        counts.append(f'{coord.get("queued")} na fila')
+    lines = "".join(f'<li>{_esc(line)}</li>'
+                    for line in (coord.get("explanation") or [])[:4]
+                    if isinstance(line, str))
+    body = f'<ul class="coord-explain-list">{lines}</ul>' if lines else ""
+    return (
+        '<section class="coordination-explain" data-coordination-explain '
+        f'data-coordination-state="{_esc(coord.get("state") or "")}">'
+        '<p class="meta"><b>Coordenação:</b> '
+        f'{_esc(coord.get("state_label") or "Coordenação")} · '
+        f'{_esc(" · ".join(counts) or "sem pendências")}</p>'
+        f'{body}</section>')
+
+
 def _agent_scene(snap: dict, project: dict | None = None, *,
                  seats: list[dict] | None = None,
                  decisions: list[dict] | None = None) -> str:
@@ -1620,8 +1827,13 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         config=cfg, ops_counts=ops, paused=paused)
     area_lighting = levels["areas"]
     overall = levels["overall"]
+    coord_state = _coordination_state(
+        project, snap=snap, decisions=decisions, config=cfg,
+        attention_count=_decision_attention_count(decisions))
     avatars = []
     desks = []
+    seat_positions = {}
+    active_delegations = []
     for index, seat in enumerate(seats):
         state = str(seat.get("state") or "idle")
         working = state in ("working", "dispatching")
@@ -1645,40 +1857,64 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         seat_id = str(seat.get("id") or f"worker-{index + 1}")
         mission_id = str(seat.get("mission_id") or "")
         model_label = _seat_model_label(seat)
+        if seat.get("role") and seat.get("role_label"):
+            role_key = str(seat.get("role"))
+            role_label = str(seat.get("role_label"))
+        else:
+            role = _mission_role(seat)
+            role_key = role["role"]
+            role_label = role["role_label"]
         detail = f" · {mission_id}" if mission_id else ""
         bubble = (f'<span class="bubble">{_esc(mission_id)}</span>'
                   if working and mission_id else "")
         body_label = str(index + 1)
+        seat_positions[seat_id] = (left, top)
+        if working and mission_id:
+            active_delegations.append({
+                "seat_id": seat_id, "mission_id": mission_id,
+                "role_label": role_label, "left": left, "top": top,
+            })
         avatars.append(
             f'<button type="button" class="{cls}" '
             f'data-seat="{_esc(seat_id)}" '
             f'data-model="{_esc(model_label)}" '
             f'data-state="{_esc(state)}" '
+            f'data-role="{_esc(role_key)}" '
+            f'data-role-label="{_esc(role_label)}" '
             f'data-model-action="seat" '
             f'data-mission="{_esc(mission_id)}" '
             f'data-project-id="{_esc((project or {}).get("id") or "")}" '
             f'aria-label="Modelo do assento {_esc(seat_id)}" '
-            f'title="Modelo do assento {_esc(seat_id)}{_esc(detail)}" '
+            f'aria-describedby="seat-role-{_esc(seat_id)}" '
+            f'title="Modelo do assento {_esc(seat_id)} · papel '
+            f'{_esc(role_label)}{_esc(detail)}" '
             f'style="left:{left};top:{top}">{bubble}'
             '<span class="head"></span>'
             f'<span class="body" style="background:'
             f'{_esc((project or {}).get("color") or "#5b7fa6")}">'
             f'{_esc(body_label)}</span>'
-            '<span class="legs"></span></button>')
+            '<span class="legs"></span>'
+            f'<span class="doll-role" id="seat-role-{_esc(seat_id)}" '
+            f'data-role-label>{_esc(role_label)}</span></button>')
     status_items = []
     timeline_blocks = []
+    dossier_blocks = []
     project_id = str((project or {}).get("id") or "")
     for seat in seats:
         seat_id = str(seat.get("id") or "")
+        role_label = str(seat.get("role_label") or "Sem missão")
         status_items.append(
             f'<li data-seat-row="{_esc(seat_id)}">'
             f'<span class="status-dot {_esc(seat.get("state"))}" '
             f'data-seat-dot="{_esc(seat_id)}" aria-hidden="true"></span>'
             f'<b>{_esc(seat.get("label") or seat_id)}</b>'
             f'<span class="mono">{_esc(seat_id)}</span>'
+            f'<span class="seat-role" data-seat-role="{_esc(seat_id)}">'
+            f'{_esc(role_label)}</span>'
             f'<span data-seat-status="{_esc(seat_id)}">'
             f'{_esc(seat.get("text") or _SEAT_STATE_LABELS.get(str(seat.get("state")), "Ocioso"))}'
             '</span></li>')
+        dossier_blocks.append(_seat_dossier_html(seat, project))
         entries = seat.get("timeline")
         if not isinstance(entries, list):
             entries = _timeline_entries(
@@ -1698,6 +1934,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
                 meta = []
                 if entry.get("agent"):
                     meta.append(f'agente {_esc(entry["agent"])}')
+                if entry.get("role_label"):
+                    meta.append(f'papel {_esc(entry["role_label"])}')
                 if entry.get("attempt") is not None:
                     meta.append(f'tentativa {_esc(entry["attempt"])}')
                 if entry.get("model"):
@@ -1742,6 +1980,63 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
                      + int(ops.get("proposals") or 0)
                      + int(ops.get("escalations") or 0)
                      + int(ops.get("dirty") or 0))
+    coord_button = (
+        '<button type="button" class="coordination-doll" '
+        'data-coordination-character="center" '
+        'data-drawer-open="decisions" aria-controls="zone-decisions" '
+        'aria-expanded="false" '
+        f'data-coord-state="{_esc(coord_state["state"])}" '
+        f'data-coordination-state="{_esc(coord_state["state"])}" '
+        f'aria-label="Coordenação — {_esc(coord_state["state_label"])}. '
+        'Abrir Mesa de Decisões e explain_state" '
+        f'title="Coordenação — {_esc(coord_state["state_label"])} · '
+        'clique abre a Mesa de Decisões e explain_state" '
+        'aria-haspopup="dialog">'
+        '<span class="coord-crown" aria-hidden="true">◆</span>'
+        '<span class="coord-head" aria-hidden="true"></span>'
+        '<span class="coord-body" aria-hidden="true">C</span>'
+        '<span class="coord-label">Coordenação</span>'
+        f'<span class="coord-state-label" data-coordination-label>'
+        f'{_esc(coord_state["state_label"])}</span></button>')
+    if active_delegations:
+        defs = []
+        for item in active_delegations:
+            x = str(item["left"]).replace("%", "")
+            y = str(item["top"]).replace("%", "")
+            defs.append(
+                f'<g data-delegation-arrow data-from="coordination" '
+                f'data-to-seat="{_esc(item["seat_id"])}" '
+                f'data-mission-id="{_esc(item["mission_id"])}">'
+                f'<title>Delegação da coordenação para '
+                f'{_esc(item["seat_id"])}: {_esc(item["mission_id"])} '
+                f'({_esc(item["role_label"])})</title>'
+                f'<line x1="50" y1="34" x2="{_esc(x)}" y2="{_esc(y)}" '
+                'marker-end="url(#delegation-arrowhead)"/></g>')
+        deleg_label = (
+            'Delegação da coordenação para '
+            + ", ".join(f'{item["seat_id"]} ({item["mission_id"]})'
+                        for item in active_delegations))
+        deleg_desc = (
+            'Setas somente visuais, atualizadas pelo /api/scene; '
+            'não clicáveis e sem ação automática.')
+    else:
+        defs = []
+        deleg_label = "Delegação da coordenação: nenhum assento ativo"
+        deleg_desc = ("Sem missão ativa para delegar; setas somente "
+                      "visuais e não clicáveis.")
+    delegation_svg = (
+        '<svg class="delegation-arrows" id="delegation-arrows" '
+        'data-delegation-arrows role="img" viewBox="0 0 100 100" '
+        'preserveAspectRatio="none" '
+        f'aria-label="{_esc(deleg_label)}">'
+        '<title>Delegação da coordenação</title>'
+        f'<desc>{_esc(deleg_desc)}</desc>'
+        '<defs><marker id="delegation-arrowhead" viewBox="0 0 10 10" '
+        'refX="8" refY="5" markerWidth="6" markerHeight="6" '
+        'orient="auto-start-reverse">'
+        '<path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs>'
+        + "".join(defs) + '</svg>')
+    coord_explain_html = _coordination_explain_html(coord_state)
     return f"""
 <section class="panel scene-panel project-room lighting-{overall}" id="house"
  data-lighting="{_esc(overall)}" data-region-inner="room"
@@ -1777,10 +2072,12 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
      <polygon points="720,190 380,30 380,110 720,270" fill="#93a9c0"/>
      {''.join(desks)}
     </svg>
+    {delegation_svg}
     <div class="scene-overlay">
      <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
      <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
      <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+     {coord_button}
      {''.join(avatars)}
     </div>
    </div>
@@ -1788,6 +2085,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     aria-label="Estado dos assentos">{"".join(status_items)}</ul>
    <div class="seat-timelines" data-seat-timelines
     aria-label="Linha do tempo por assento">{"".join(timeline_blocks)}</div>
+   <div class="seat-dossiers" data-seat-dossiers
+    aria-label="Dossiês de memória por assento">{"".join(dossier_blocks)}</div>
   </section>
   <section class="room-zone zone-drawer area-decisions lighting-{area_lighting['decisions']}"
    id="zone-decisions" data-area="decisions" data-zone-drawer="decisions"
@@ -1797,6 +2096,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     <div class="zone-head-actions">{decision_pill}
      <button type="button" class="btn-icon zone-drawer-close"
       data-drawer-close aria-label="Fechar Mesa de Decisões">✕</button></div></div>
+   {coord_explain_html}
    {mentor_html}
    {decisions_html}
   </section>
@@ -4006,6 +4306,431 @@ def _seat_worktree_status(state_dir: Path, seat_id: str) -> dict:
         return {"dirty": False, "dirty_files": [], "dirty_count": 0}
 
 
+SEAT_DOSSIER_MAX_ITEMS = 12
+SEAT_DOSSIER_MAX_CHARS = 12_000
+SEAT_DOSSIER_SOURCES = ["state.json", "results/", "proposals/",
+                        "approvals.jsonl"]
+
+
+def _dossier_fallback_clean(value, depth: int = 0):
+    if depth > 10:
+        return "<limite>"
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            low = str(key or "").lower()
+            if any(part in low for part in
+                   ("password", "passwd", "credential", "secret",
+                    "api_key", "apikey", "authorization")) or \
+                    low in ("pw", "token", "auth"):
+                continue
+            out[str(key)] = _dossier_fallback_clean(item, depth + 1)
+        return out
+    if isinstance(value, list):
+        return [_dossier_fallback_clean(item, depth + 1)
+                for item in value[:100]]
+    if isinstance(value, tuple):
+        return [_dossier_fallback_clean(item, depth + 1)
+                for item in value[:100]]
+    if isinstance(value, str):
+        text = re.sub(
+            r"/(?:home|Users|root|tmp|var|etc|opt|usr|srv|mnt|media|proc|sys|dev)/"
+            r"[^\s,;)\]}\"'`]+", "<caminho-absoluto>", value)
+        text = re.sub(r"(?i)\b(password|passwd|pw|token|credential|secret|"
+                      r"api[_-]?key)\s*[:=]\s*\S+", "<redigido>", text)
+        return text[:4000]
+    if isinstance(value, (int, float, bool)) or value is None:
+        return value
+    return _dossier_fallback_clean(str(value), depth + 1)
+
+
+def _dossier_sanitize(value):
+    try:
+        import coord_mentor
+        return coord_mentor.sanitize_context(value)
+    except Exception:
+        return _dossier_fallback_clean(value)
+
+
+def _dossier_model_ref(mission: dict) -> str | None:
+    model = mission.get("model")
+    if isinstance(model, dict):
+        model = model.get("ref") or model.get("model_id")
+    model = model or mission.get("model_ref")
+    return str(model) if model else None
+
+
+def seat_dossier(state_dir: Path = STATE_DIR, seat_id: str = "", *,
+                 project_id: str = "") -> dict:
+    """Dossiê de memória do assento: somente leitura e determinístico.
+
+    Deriva de state.json, results/ (+vereditos), proposals/ e
+    approvals.jsonl; não cria <state>/memory/, não grava nada, não chama
+    LLM. Itens e tamanho são limitados; segredos e paths absolutos do
+    host são sanitizados. O digest identifica o conteúdo derivado.
+    """
+    root = Path(state_dir)
+    seat = str(seat_id or "").strip()
+    if not re.fullmatch(r"worker-[1-9][0-9]*", seat):
+        return {"ok": False, "error": "assento inválido"}
+    state = _read_json(root / "dispatcher" / "state.json")
+    state = state if isinstance(state, dict) else {}
+    raw_missions = state.get("missions")
+    raw_missions = raw_missions if isinstance(raw_missions, dict) else {}
+    seat_missions = []
+    for mid, record in raw_missions.items():
+        if not isinstance(record, dict):
+            continue
+        if _seat_key(record.get("worktree")) != seat:
+            continue
+        when = (record.get("finished_at") or record.get("dispatched_at")
+                or record.get("updated_at") or "")
+        seat_missions.append((str(mid), when, record))
+    seat_missions.sort(key=lambda item: (str(item[1]), item[0]), reverse=True)
+    seat_mission_ids = {mid for mid, _when, _record in seat_missions}
+
+    mission_rows: list[dict] = []
+    result_rows: list[dict] = []
+    verdicts: dict[str, int] = {}
+    results_total = 0
+    seen_results: set[tuple[str, str]] = set()
+    for mid, when, record in seat_missions:
+        role = _mission_role(record)
+        result_name = ""
+        raw_result = record.get("result_file")
+        if raw_result:
+            result_name = Path(str(raw_result)).name
+        verdict = None
+        if result_name:
+            results_total += 1
+            safe_path, safe_name, error = _safe_result_path(result_name, root)
+            if not error and safe_path is not None and safe_path.is_file():
+                try:
+                    text = safe_path.read_text(encoding="utf-8",
+                                               errors="replace")[:50000]
+                except OSError:
+                    text = ""
+                verdict = _result_verdict(text)
+                if verdict:
+                    verdicts[verdict] = verdicts.get(verdict, 0) + 1
+        if len(mission_rows) < 6:
+            mission_rows.append({
+                "kind": "mission",
+                "date": str(when or ""),
+                "mission_id": mid,
+                "state": record.get("state"),
+                "agent": record.get("agent"),
+                "role": role["role"],
+                "role_label": role["role_label"],
+                "task_type": record.get("task_type"),
+                "model_ref": _dossier_model_ref(record),
+                "paths": list(record.get("paths") or [])
+                if isinstance(record.get("paths"), list) else [],
+                "result_file": result_name or None,
+                "verdict": verdict,
+            })
+            if result_name:
+                key = (mid, result_name)
+                if key not in seen_results:
+                    seen_results.add(key)
+                    result_rows.append({
+                        "kind": "result",
+                        "date": str(when or ""),
+                        "mission_id": mid,
+                        "role": role["role"],
+                        "role_label": role["role_label"],
+                        "file": result_name,
+                        "verdict": verdict,
+                    })
+    # propostas relevantes (pendentes em proposals/)
+    proposals_rows: list[dict] = []
+    proposals_total = 0
+    proposals_dir = root / "proposals"
+    queue_ids: set[str] = set()
+    queue_dir = root / "queue"
+    if queue_dir.is_dir():
+        try:
+            for path in sorted(queue_dir.glob("*.json")):
+                data = _read_json(path)
+                if isinstance(data, dict) and data.get("mission_id"):
+                    queue_ids.add(str(data["mission_id"]))
+        except OSError:
+            pass
+    if proposals_dir.is_dir():
+        try:
+            proposal_files = sorted(proposals_dir.glob("*.json"))
+        except OSError:
+            proposal_files = []
+        for path in proposal_files:
+            data = _read_json(path)
+            if not isinstance(data, dict):
+                continue
+            mission = data.get("mission") if isinstance(
+                data.get("mission"), dict) else {}
+            mid = str(mission.get("mission_id") or "")
+            if mid not in seat_mission_ids and \
+                    _seat_key(mission.get("worktree")) != seat:
+                continue
+            proposals_total += 1
+            if len(proposals_rows) >= 5:
+                continue
+            coord = mission.get("coordinator") if isinstance(
+                mission.get("coordinator"), dict) else {}
+            role = _mission_role(mission)
+            try:
+                date = datetime.datetime.fromtimestamp(
+                    path.stat().st_mtime,
+                    tz=datetime.timezone.utc).isoformat(timespec="seconds")
+            except OSError:
+                date = ""
+            status = "pending"
+            if mid in raw_missions:
+                status = "already_registered"
+            elif mid in queue_ids:
+                status = "queued"
+            proposals_rows.append({
+                "kind": "proposal",
+                "date": date,
+                "file": path.name,
+                "action": data.get("action"),
+                "status": status,
+                "mission_id": mid,
+                "item_id": str(coord.get("item_id")
+                               or mission.get("item_id") or ""),
+                "stage": str(coord.get("stage")
+                             or mission.get("task_type") or ""),
+                "role": role["role"],
+                "role_label": role["role_label"],
+                "risk": mission.get("risk"),
+            })
+    # auditoria recente relevante ao assento
+    approvals_rows: list[dict] = []
+    approvals_total = 0
+    audit_path = root / "approvals.jsonl"
+    if audit_path.is_file():
+        try:
+            lines = audit_path.read_text(encoding="utf-8",
+                                         errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            row_mid = str(row.get("mission_id") or "")
+            row_mids = row.get("mission_ids") if isinstance(
+                row.get("mission_ids"), list) else []
+            relevant = row_mid in seat_mission_ids or any(
+                str(mid) in seat_mission_ids for mid in row_mids)
+            if not relevant:
+                continue
+            approvals_total += 1
+            if len(approvals_rows) >= 6:
+                continue
+            entry = {
+                "kind": "approval",
+                "date": str(row.get("at") or ""),
+                "action": row.get("action"),
+                "mission_id": row_mid or None,
+                "mission_ids": [str(mid) for mid in row_mids
+                                if str(mid) in seat_mission_ids],
+                "authorized_by": row.get("authorized_by"),
+                "intent_id": row.get("intent_id"),
+                "proposal_name": row.get("proposal_name"),
+                "model_ref": row.get("model_ref"),
+                "tokens": row.get("tokens"),
+                "risk": row.get("risk"),
+                "state": row.get("state"),
+                "enqueued": row.get("enqueued"),
+            }
+            approvals_rows.append(
+                {key: value for key, value in entry.items()
+                 if value is not None})
+    combined = mission_rows + result_rows + proposals_rows + approvals_rows
+    combined.sort(key=lambda item: (
+        str(item.get("date") or ""), str(item.get("kind") or ""),
+        str(item.get("mission_id") or item.get("file") or "")),
+        reverse=True)
+    truncated = len(combined) > SEAT_DOSSIER_MAX_ITEMS
+    items = combined[:SEAT_DOSSIER_MAX_ITEMS]
+    counts = {
+        "missions": len(seat_missions),
+        "results": results_total,
+        "proposals": proposals_total,
+        "approvals": approvals_total,
+        "verdicts": dict(sorted(verdicts.items())),
+    }
+    payload = {
+        "ok": True,
+        "mode": "seat_dossier_read_only",
+        "read_only": True,
+        "persisted": False,
+        "project_id": str(project_id or ""),
+        "seat": seat,
+        "sources": list(SEAT_DOSSIER_SOURCES),
+        "limits": {"max_items": SEAT_DOSSIER_MAX_ITEMS,
+                   "max_chars": SEAT_DOSSIER_MAX_CHARS},
+        "counts": counts,
+        "items": items,
+        "truncated": truncated,
+    }
+    clean = _dossier_sanitize(payload)
+    if not isinstance(clean, dict):
+        clean = _dossier_fallback_clean(payload)
+    clean["truncated"] = bool(clean.get("truncated"))
+    def encoded(obj) -> str:
+        return json.dumps(obj, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":"))
+    while len(clean.get("items") or []) > 0 and \
+            len(encoded(clean)) > SEAT_DOSSIER_MAX_CHARS - 200:
+        clean["items"].pop()
+        clean["truncated"] = True
+    clean["digest"] = hashlib.sha256(
+        encoded(clean).encode("utf-8")).hexdigest()
+    return clean
+
+
+def _seat_dossier_safe(project: dict | None, seat_id: str) -> dict:
+    pid = str((project or {}).get("id") or "")
+    state_dir = (project or {}).get("state_dir")
+    if state_dir and Path(str(state_dir)).is_dir():
+        try:
+            return seat_dossier(Path(str(state_dir)), seat_id,
+                                project_id=pid)
+        except Exception as exc:
+            fallback = _dossier_fallback_clean({"ok": False, "seat": seat_id,
+                                                "error": str(exc)})
+            return {
+                "ok": False, "mode": "seat_dossier_read_only",
+                "read_only": True, "persisted": False,
+                "project_id": pid, "seat": seat_id,
+                "sources": list(SEAT_DOSSIER_SOURCES),
+                "limits": {"max_items": SEAT_DOSSIER_MAX_ITEMS,
+                           "max_chars": SEAT_DOSSIER_MAX_CHARS},
+                "counts": {"missions": 0, "results": 0, "proposals": 0,
+                           "approvals": 0, "verdicts": {}},
+                "items": [], "truncated": False,
+                "error": fallback.get("error") or "dossiê indisponível",
+            }
+    return {
+        "ok": True, "mode": "seat_dossier_read_only", "read_only": True,
+        "persisted": False, "project_id": pid, "seat": seat_id,
+        "sources": list(SEAT_DOSSIER_SOURCES),
+        "limits": {"max_items": SEAT_DOSSIER_MAX_ITEMS,
+                   "max_chars": SEAT_DOSSIER_MAX_CHARS},
+        "counts": {"missions": 0, "results": 0, "proposals": 0,
+                   "approvals": 0, "verdicts": {}},
+        "items": [], "truncated": False,
+    }
+
+
+def seat_dossier_api(project_id: str | None = None, seat_id: str = "",
+                     registry: dict | None = None) -> dict:
+    registry = registry or safe_load_projects()
+    project = get_project(registry, project_id)
+    if project is None:
+        return {"ok": False, "error": "projeto não encontrado"}
+    if not (project.get("capabilities") or {}).get("automation") or \
+            not project.get("state_dir"):
+        return {"ok": False, "project_id": project["id"],
+                "error": "projeto sem automação configurada"}
+    payload = seat_dossier(Path(project["state_dir"]), seat_id,
+                           project_id=project["id"])
+    payload["project_id"] = project["id"]
+    return payload
+
+
+def _coordination_state(project: dict | None = None,
+                        snap: dict | None = None,
+                        decisions: list[dict] | None = None,
+                        config: dict | None = None,
+                        attention_count: int | None = None) -> dict:
+    """Estado real da Coordenação para o personagem central/summary."""
+    snap = snap if isinstance(snap, dict) else {}
+    cfg = config if isinstance(config, dict) else snap.get("config_status")
+    if not isinstance(cfg, dict):
+        cfg = {}
+    explain = _mentor_coordinator_explain(project) if project else {
+        "ok": False, "read_only": True, "paused": False,
+        "config": {}, "counts": {}, "explanation": [],
+        "active_missions": [],
+    }
+    counts = explain.get("counts") if isinstance(
+        explain.get("counts"), dict) else {}
+    active_missions = explain.get("active_missions") if isinstance(
+        explain.get("active_missions"), list) else []
+    pending_props = int(counts.get("pending_proposals") or 0)
+    ready = int(counts.get("ready_for_pr") or 0)
+    active = int(counts.get("active_missions") or 0)
+    queued = int(counts.get("queued_pending",
+                            counts.get("queued") or 0) or 0)
+    if not counts:
+        pending_props = len(snap.get("pending_proposals") or [])
+        ready = 0
+        active = sum(1 for seat in (snap.get("missions") or [])
+                     if isinstance(seat, dict)
+                     and seat.get("state") in _ACTIVE_STATES)
+        queued = len(snap.get("pending_queue") or [])
+    if attention_count is None:
+        if isinstance(decisions, list):
+            attention_count = _decision_attention_count(decisions)
+        else:
+            attention_count = int(counts.get("attention_count") or 0)
+    attention_count = int(attention_count or 0)
+    paused = bool(snap.get("paused")) or bool(cfg.get("paused")) or \
+        bool(explain.get("paused"))
+    config_error = cfg.get("config_error") or (
+        (explain.get("config") or {}).get("error")
+        if isinstance(explain.get("config"), dict) else None)
+    if paused:
+        state_key = "paused"
+        state_label = "Coordenação pausada"
+    elif config_error:
+        state_key = "blocked"
+        state_label = "Coordenação bloqueada"
+    elif pending_props or ready or attention_count:
+        state_key = "waiting"
+        state_label = "Aguardando decisão humana"
+    elif active or queued:
+        state_key = "monitoring"
+        state_label = "Acompanhando missões"
+    else:
+        state_key = "idle"
+        state_label = "Coordenação ociosa"
+    explanation = explain.get("explanation") if isinstance(
+        explain.get("explanation"), list) else []
+    clean_explain = _dossier_sanitize([
+        str(line) for line in explanation[:4] if isinstance(line, str)])
+    if not isinstance(clean_explain, list):
+        clean_explain = []
+    return {
+        "id": "coordination",
+        "role": "coordenacao",
+        "role_label": "Coordenação",
+        "state": state_key,
+        "state_label": state_label,
+        "paused": paused,
+        "pending_decisions": attention_count,
+        "pending_proposals": pending_props,
+        "ready_for_pr": ready,
+        "active_missions": active,
+        "queued": queued,
+        "mission_ids": [str(item.get("mission_id") or "")
+                        for item in active_missions[:8]
+                        if isinstance(item, dict)],
+        "not_a_seat": True,
+        "read_only": True,
+        "explain_ok": bool(explain.get("ok")),
+        "drawer": "decisions",
+        "explanation": clean_explain,
+    }
+
+
 def _project_seats(project: dict, snap: dict | None = None,
                    missions: list[dict] | None = None) -> list[dict]:
     caps = project.get("capabilities") or {}
@@ -4051,6 +4776,7 @@ def _project_seats(project: dict, snap: dict | None = None,
             else:
                 text = "Ocioso"
         timeline = _timeline_entries(own)
+        role = _mission_role(mission) if mission else _mission_role({})
         seats.append({
             "id": seat_id,
             "label": f"Assento {index}",
@@ -4065,6 +4791,9 @@ def _project_seats(project: dict, snap: dict | None = None,
             "agent": (mission or {}).get("agent"),
             "model": (mission or {}).get("model"),
             "attempt": (mission or {}).get("attempt"),
+            "role": role["role"],
+            "role_label": role["role_label"],
+            "role_source": role["role_source"],
             "elapsed_seconds": (_elapsed_seconds(mission)
                                 if state_name in ("working", "dispatching")
                                 else None),
@@ -4074,6 +4803,7 @@ def _project_seats(project: dict, snap: dict | None = None,
             "dirty_files": dirty_files,
             "inactive": bool(dirty and active is None),
             "timeline": timeline,
+            "dossier": _seat_dossier_safe(project, seat_id),
         })
     return seats
 
@@ -4156,6 +4886,9 @@ def _project_scene_state(project: dict) -> dict:
             seats=[], decisions_count=0, config={}, ops_counts={},
             paused=False)
         return {"paused": False, "seats": [],
+                "coordination": _coordination_state(
+                    None, snap={"paused": False, "config_status": {}},
+                    config={}, attention_count=0),
                 "areas": _scene_areas(levels),
                 "lighting": levels["overall"]}
     root = Path(project["state_dir"])
@@ -4173,13 +4906,17 @@ def _project_scene_state(project: dict) -> dict:
         "dirty": sum(1 for seat in seats
                      if seat.get("dirty") or seat.get("state") == "dirty"),
     }
+    decision_count = _scene_decisions_count(
+        root, state, seats, config=cfg,
+        repo_slug=project.get("github") or "")
     levels = _lighting_levels(
-        seats=seats,
-        decisions_count=_scene_decisions_count(
-            root, state, seats, config=cfg,
-            repo_slug=project.get("github") or ""),
+        seats=seats, decisions_count=decision_count,
         config=cfg, ops_counts=ops, paused=paused)
+    coordination = _coordination_state(
+        project, snap={"paused": paused, "config_status": cfg},
+        config=cfg, attention_count=decision_count)
     return {"paused": paused, "seats": seats,
+            "coordination": coordination,
             "areas": _scene_areas(levels),
             "lighting": levels["overall"]}
 
@@ -5305,6 +6042,7 @@ def agents_api(project_id: str | None = None,
     if project is None:
         return {"project_id": None, "paused": False,
                 "seats": [], "all_seats": [],
+                "coordination": None,
                 "areas": [], "lighting": "dim"}
     scene = _project_scene_state(project)
     all_seats = list(scene["seats"])
@@ -5317,6 +6055,7 @@ def agents_api(project_id: str | None = None,
         "paused": scene["paused"],
         "seats": scene["seats"],
         "all_seats": all_seats,
+        "coordination": scene.get("coordination"),
         "areas": scene["areas"],
         "lighting": scene["lighting"],
     }
@@ -5641,6 +6380,61 @@ body.zone-drawer-open{overflow:hidden}
  font-size:.78rem;color:var(--muted);border-top:1px dashed var(--line);
  padding-top:.25rem}
 .timeline-list time{color:var(--text);font-variant-numeric:tabular-nums}
+/* Corte D: coordenação, papéis, dossiê e delegação */
+.delegation-arrows{position:absolute;inset:0;width:100%;height:100%;
+ pointer-events:none;z-index:2;overflow:visible}
+.delegation-arrows line{stroke:#fbbf24;stroke-width:1.4;
+ stroke-dasharray:2.2 1.6;vector-effect:non-scaling-stroke}
+#delegation-arrowhead path{fill:#fbbf24}
+.coordination-doll{position:absolute;left:50%;top:32%;
+ transform:translate(-50%,-100%);width:58px;height:auto;padding:0;
+ margin:0;background:none;border:0;border-radius:0;min-height:0;
+ color:#fff7ed;font:inherit;font-weight:700;line-height:1.1;
+ text-align:center;cursor:pointer;z-index:4;display:block}
+.coordination-doll:hover{background:none}
+.coordination-doll .coord-crown{display:block;font-size:.72rem;line-height:1;
+ color:#fbbf24;text-shadow:0 0 6px #f59e0b88}
+.coordination-doll .coord-head{display:block;width:26px;height:26px;
+ border-radius:50%;background:#fde7c5;margin:0 auto;
+ box-shadow:inset 0 5px 0 #7c3aed,0 0 0 2px #fbbf24}
+.coordination-doll .coord-body{display:block;width:38px;height:32px;
+ border-radius:8px;margin:1px auto 0;line-height:32px;
+ background:linear-gradient(135deg,#6d28d9,#2563eb);
+ box-shadow:0 0 16px #8b5cf688}
+.coordination-doll .coord-label{display:block;font-size:.62rem;
+ margin-top:.1rem;color:#ede9fe;text-shadow:0 1px 2px #000}
+.coordination-doll .coord-state-label{display:block;font-size:.56rem;
+ font-weight:600;color:#fbbf24;white-space:normal;max-width:7.5rem;
+ margin:0 auto}
+.coordination-doll[data-coord-state="paused"]{filter:grayscale(.75) brightness(.7)}
+.coordination-doll[data-coord-state="waiting"] .coord-body{
+ box-shadow:0 0 18px #f59e0bcc}
+.coordination-doll[data-coord-state="blocked"] .coord-body{
+ background:linear-gradient(135deg,#991b1b,#7f1d1d)}
+.coord-explain{background:var(--bg);border:1px solid #6d28d955;
+ border-radius:8px;padding:.45rem .55rem;margin:0 0 .55rem;font-size:.8rem;
+ color:var(--muted)}
+.coord-explain p{margin:0 0 .2rem;color:var(--text)}
+.coord-explain-list{margin:.2rem 0 0;padding-left:1rem}
+.coord-explain-list li{margin:.15rem 0;overflow-wrap:anywhere}
+.avatar .doll-role{position:absolute;left:50%;bottom:-1.2rem;
+ transform:translateX(-50%);font-size:.58rem;line-height:1.1;
+ background:#1e293bf0;border:1px solid #ffffff33;border-radius:999px;
+ padding:.08rem .35rem;color:#e2e8f0;white-space:nowrap;max-width:6rem;
+ overflow:hidden;text-overflow:ellipsis}
+.seat-status .seat-role{font-size:.72rem;font-weight:700;border-radius:999px;
+ padding:.07rem .4rem;background:#1e3a5f;color:#bfdbfe;white-space:nowrap}
+.seat-dossiers{display:grid;gap:.4rem;margin-top:.55rem}
+.seat-dossier{border:1px solid var(--line);border-radius:8px;
+ background:var(--bg);padding:.35rem .5rem}
+.seat-dossier summary{font-size:.82rem;font-weight:700;
+ color:var(--accent-soft);cursor:pointer}
+.seat-dossier .meta{margin:.3rem 0}
+.dossier-items{list-style:none;margin:.4rem 0 0;padding:0;display:grid;
+ gap:.3rem;max-height:14rem;overflow:auto}
+.dossier-item{font-size:.76rem;color:var(--muted);border-top:1px dashed var(--line);
+ padding-top:.25rem;overflow-wrap:anywhere}
+.dossier-role{font-weight:700;color:var(--text)}
 .scene-legend{list-style:none;display:flex;flex-wrap:wrap;gap:.4rem;
  margin:.65rem 0 0;padding:0;font-size:.76rem;color:var(--muted)}
 .scene-legend li{display:inline-flex;align-items:center;gap:.3rem;
@@ -6422,14 +7216,19 @@ PAGE_JS = r"""
       avatar.style.left = spot.x;
       avatar.style.top = spot.y;
       const missionId = info.mission_id || '';
+      const roleLabel = info.role_label || 'Sem missão';
       avatar.dataset.seat = seatId;
       avatar.dataset.model = seatModelLabel(info.model);
       avatar.dataset.state = state;
+      avatar.dataset.role = info.role || 'sem_missao';
+      avatar.dataset.roleLabel = roleLabel;
       avatar.dataset.mission = missionId;
       avatar.dataset.modelAction = 'seat';
       avatar.disabled = false;
       avatar.setAttribute('aria-label', 'Modelo do assento ' + seatId);
-      avatar.title = 'Modelo do assento ' + seatId + (missionId ? ' · ' + missionId : '');
+      avatar.title = 'Modelo do assento ' + seatId + ' · papel ' + roleLabel + (missionId ? ' · ' + missionId : '');
+      const roleEl = avatar.querySelector('.doll-role');
+      if (roleEl) roleEl.textContent = roleLabel;
       const oldBubble = avatar.querySelector('.bubble');
       if ((state === 'working' || state === 'dispatching') && missionId) {
         let bubble = oldBubble;
@@ -6446,7 +7245,66 @@ PAGE_JS = r"""
       if (status) status.textContent = info.text || SEAT_STATE_LABELS[state];
       const dot = document.querySelector('[data-seat-dot="' + seatId + '"]');
       if (dot) dot.className = 'status-dot ' + state;
+      const roleStatus = document.querySelector('[data-seat-role="' + seatId + '"]');
+      if (roleStatus) roleStatus.textContent = roleLabel;
     });
+    updateCoordination(scene.coordination || {});
+    updateDelegation(seats);
+  }
+  function updateCoordination(coord) {
+    const doll = document.querySelector('[data-coordination-character]');
+    if (!doll) return;
+    const state = String(coord && coord.state || 'idle');
+    const label = String(coord && coord.state_label || 'Coordenação ociosa');
+    doll.dataset.coordState = state;
+    doll.dataset.coordinationState = state;
+    const labelEl = doll.querySelector('[data-coordination-label]');
+    if (labelEl) labelEl.textContent = label;
+    const aria = 'Coordenação — ' + label + '. Abrir Mesa de Decisões e explain_state';
+    doll.setAttribute('aria-label', aria);
+    doll.title = 'Coordenação — ' + label + ' · clique abre a Mesa de Decisões e explain_state';
+  }
+  function updateDelegation(seats) {
+    const svg = document.querySelector('[data-delegation-arrows]');
+    if (!svg) return;
+    $$('[data-delegation-arrow]', svg).forEach(group => group.remove());
+    const list = Array.isArray(seats) ? seats : [];
+    const ns = 'http://www.w3.org/2000/svg';
+    const active = [];
+    list.forEach((seat, index) => {
+      const state = String(seat && seat.state || 'idle');
+      const missionId = String(seat && seat.mission_id || '');
+      if (!missionId || (state !== 'working' && state !== 'dispatching')) return;
+      const spot = seatSpot(seat, index, list.length);
+      const x2 = parseFloat(spot.x) || 50;
+      const y2 = parseFloat(spot.y) || 60;
+      const group = document.createElementNS(ns, 'g');
+      group.setAttribute('data-delegation-arrow', '');
+      group.setAttribute('data-from', 'coordination');
+      group.setAttribute('data-to-seat', String(seat.id || ''));
+      group.setAttribute('data-mission-id', missionId);
+      const title = document.createElementNS(ns, 'title');
+      const role = seat.role_label ? ' (' + seat.role_label + ')' : '';
+      title.textContent = 'Delegação da coordenação para ' + String(seat.id || '') + ': ' + missionId + role;
+      group.appendChild(title);
+      const line = document.createElementNS(ns, 'line');
+      line.setAttribute('x1', '50');
+      line.setAttribute('y1', '34');
+      line.setAttribute('x2', String(x2));
+      line.setAttribute('y2', String(y2));
+      line.setAttribute('marker-end', 'url(#delegation-arrowhead)');
+      group.appendChild(line);
+      svg.appendChild(group);
+      active.push(String(seat.id || '') + ' (' + missionId + ')');
+    });
+    const label = active.length
+      ? 'Delegação da coordenação para ' + active.join(', ')
+      : 'Delegação da coordenação: nenhum assento ativo';
+    svg.setAttribute('aria-label', label);
+    const desc = svg.querySelector('desc');
+    if (desc) desc.textContent = active.length
+      ? 'Setas somente visuais, atualizadas pelo /api/scene; não clicáveis e sem ação automática.'
+      : 'Sem missão ativa para delegar; setas somente visuais e não clicáveis.';
   }
 
   const SEAT_STATE_LABELS = {
@@ -10129,6 +10987,16 @@ class Handler(BaseHTTPRequestHandler):
                 return
             payload = scene_api(project_id, registry)
             self._json(payload, 200 if payload.get("ok") else 404)
+            return
+        if path == "/api/seat-dossier":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            if project_id and get_project(registry, project_id) is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            seat = (query.get("seat") or query.get("id") or [""])[0]
+            payload = seat_dossier_api(project_id, seat, registry)
+            self._json(payload, 200)
             return
         if path == "/api/attention":
             self._json(attention_api())

@@ -1353,6 +1353,9 @@ def explain_state(state_path: Optional[str] = None, *,
             "missions": len(missions),
             "active_missions": len(active_missions),
             "queued": len(queued),
+            "queued_pending": sum(
+                1 for item in queued
+                if item.get("mission_id") not in missions),
             "proposals": len(proposal_files),
             "pending_proposals": len(pending),
             "ready_for_pr": len(ready),

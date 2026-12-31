@@ -3438,6 +3438,325 @@ class OfficeFirstLandingTest(unittest.TestCase):
             self.assertIn("data-attention-count", empty)
 
 
+class OfficeCorteDTest(unittest.TestCase):
+    def _fixture(self, tmp):
+        root = pathlib.Path(tmp)
+        repo = root / "repo"
+        repo.mkdir()
+        state = root / "state"
+        for sub in ("dispatcher", "results", "proposals", "queue",
+                    "worktrees/worker-1", "worktrees/worker-2"):
+            (state / sub).mkdir(parents=True, exist_ok=True)
+        (state / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "workers": 2,
+            "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+            "max_paid_cost_per_day": 0,
+        }))
+        diag_file = state / "results" / "MISS-DIAG-001.md"
+        diag_file.write_text(
+            "# Resultado — MISS-DIAG-001\n\n---\n"
+            "RESULTADO MISS-DIAG-001 — Veredito: APROVADO\n",
+            encoding="utf-8")
+        (state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-REV-001": {
+                    "mission_id": "MISS-REV-001", "state": "RUNNING",
+                    "agent": "B", "attempt": 1,
+                    "task_type": "revisao-produto",
+                    "execution_profile": "review",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md"],
+                    "coordinator": {"stage": "revisao",
+                                    "item_id": "BL-901",
+                                    "cycle_id": "BL-901-ciclo-1"},
+                    "dispatched_at": "2026-12-31T10:00:00+00:00",
+                    "model": {"ref": "opencode/revisor-free"},
+                },
+                "MISS-DIAG-001": {
+                    "mission_id": "MISS-DIAG-001", "state": "COMPLETED",
+                    "agent": "A", "attempt": 1,
+                    "task_type": "diagnostico-produto",
+                    "execution_profile": "docs",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md",
+                              "/home/alguem/segredo/segredo.md"],
+                    "coordinator": {"stage": "diagnostico",
+                                    "item_id": "BL-900",
+                                    "cycle_id": "BL-900-ciclo-1"},
+                    "result_file": str(diag_file),
+                    "finished_at": "2026-12-30T10:00:00+00:00",
+                    "model": {"ref": "opencode/diag-free"},
+                },
+                "MISS-IMP-001": {
+                    "mission_id": "MISS-IMP-001", "state": "COMPLETED",
+                    "agent": "C", "attempt": 1,
+                    "task_type": "implementacao-produto",
+                    "execution_profile": "code",
+                    "worktree": str(state / "worktrees" / "worker-2"),
+                    "paths": ["app/src/Foo.kt"],
+                    "coordinator": {"stage": "implementacao",
+                                    "item_id": "BL-902",
+                                    "cycle_id": "BL-902-ciclo-1"},
+                    "finished_at": "2026-12-30T11:00:00+00:00",
+                    "model": {"ref": "opencode/impl-free"},
+                },
+            },
+            "evaluations": [],
+        }), encoding="utf-8")
+        (state / "proposals" / "p.json").write_text(json.dumps({
+            "action": "propose", "proposal_id": "prop-cd",
+            "mission": {
+                "mission_id": "MISS-PROP-CD-001", "agent": "C",
+                "worktree": str(state / "worktrees" / "worker-1"),
+                "task_type": "implementacao-produto",
+                "paths": ["app/src/Foo.kt"],
+                "coordinator": {"stage": "implementacao",
+                                "item_id": "BL-903"},
+            },
+        }), encoding="utf-8")
+        (state / "approvals.jsonl").write_text(
+            json.dumps({"action": "approve_batch",
+                        "mission_ids": ["MISS-DIAG-001"],
+                        "authorized_by": "painel", "risk": "low",
+                        "at": "2026-12-31T09:00:00+00:00",
+                        "password": "hunter2", "token": "tok-xyz-segredo",
+                        "path": "/home/alguem/segredo/arquivo"})
+            + "\n"
+            + json.dumps({"action": "resume_mission",
+                          "mission_id": "MISS-IMP-001",
+                          "authorized_by": "painel",
+                          "at": "2026-12-31T09:10:00+00:00"})
+            + "\n"
+            + json.dumps({"action": "mentor_ask", "tokens": 12,
+                          "at": "2026-12-31T09:20:00+00:00"})
+            + "\n", encoding="utf-8")
+        project = {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(repo),
+            "state_dir": str(state), "github": "",
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+        registry = {"version": 1, "default_project": "bt",
+                    "projects": [project], "source": "test"}
+        return state, project, registry
+
+    def test_roles_and_dossier_are_derived_readonly_sanitized(self):
+        self.assertEqual(coord_panel._mission_role({
+            "coordinator": {"stage": "revisao"}, "task_type": "x",
+            "agent": "B"})["role_label"], "Revisão")
+        self.assertEqual(coord_panel._mission_role({
+            "task_type": "diagnostico-produto", "agent": "A"})["role"],
+            "diagnostico")
+        self.assertEqual(coord_panel._mission_role({"agent": "coordenador"})[
+            "role"], "coordenacao")
+        self.assertEqual(coord_panel._mission_role({})["role_label"],
+                         "Sem missão")
+        with tempfile.TemporaryDirectory() as tmp:
+            state, project, registry = self._fixture(tmp)
+            state_before = (state / "dispatcher" / "state.json").read_bytes()
+            files_before = sorted(str(p.relative_to(state))
+                                  for p in state.rglob("*") if p.is_file())
+            dossier = coord_panel.seat_dossier(
+                state, "worker-1", project_id="bt")
+            self.assertTrue(dossier["ok"])
+            self.assertEqual(dossier["mode"], "seat_dossier_read_only")
+            self.assertTrue(dossier["read_only"])
+            self.assertFalse(dossier["persisted"])
+            self.assertEqual(dossier["project_id"], "bt")
+            self.assertEqual(dossier["seat"], "worker-1")
+            self.assertIn("state.json", dossier["sources"])
+            self.assertEqual(dossier["counts"]["missions"], 2)
+            self.assertEqual(dossier["counts"]["results"], 1)
+            self.assertEqual(dossier["counts"]["proposals"], 1)
+            self.assertEqual(dossier["counts"]["approvals"], 1)
+            self.assertEqual(dossier["counts"]["verdicts"], {"aprovado": 1})
+            kinds = {item.get("kind") for item in dossier["items"]}
+            self.assertTrue({"mission", "result", "proposal",
+                             "approval"}.issubset(kinds), kinds)
+            roles = {item.get("role_label") for item in dossier["items"]}
+            self.assertIn("Revisão", roles)
+            self.assertIn("Diagnóstico", roles)
+            self.assertEqual(len(dossier["digest"]), 64)
+            repeat = coord_panel.seat_dossier(
+                state, "worker-1", project_id="bt")
+            self.assertEqual(repeat["digest"], dossier["digest"])
+            self.assertEqual(repeat["items"], dossier["items"])
+            blob = json.dumps(dossier, ensure_ascii=False)
+            for forbidden in ("hunter2", "tok-xyz-segredo",
+                              "/home/alguem", '"password"', '"token"'):
+                self.assertNotIn(forbidden, blob)
+            self.assertIn("<caminho-absoluto>", blob)
+            other = coord_panel.seat_dossier(
+                state, "worker-2", project_id="bt")
+            self.assertEqual(other["counts"]["missions"], 1)
+            self.assertEqual(other["counts"]["approvals"], 1)
+            other_blob = json.dumps(other, ensure_ascii=False)
+            self.assertNotIn("MISS-REV-001", other_blob)
+            self.assertNotIn("MISS-DIAG-001", other_blob)
+            self.assertIn("Implementação", other_blob)
+            # somente leitura: nenhum arquivo novo, sem <state>/memory
+            files_after = sorted(str(p.relative_to(state))
+                                 for p in state.rglob("*") if p.is_file())
+            self.assertEqual(files_after, files_before)
+            self.assertFalse((state / "memory").exists())
+            self.assertEqual(
+                (state / "dispatcher" / "state.json").read_bytes(),
+                state_before)
+            api = coord_panel.seat_dossier_api("bt", "worker-1", registry)
+            self.assertTrue(api["ok"])
+            self.assertEqual(api["digest"], dossier["digest"])
+            self.assertFalse(coord_panel.seat_dossier_api(
+                "bt", "invalido", registry)["ok"])
+
+    def test_dossier_is_bounded_in_items_and_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            state = root / "state"
+            for sub in ("dispatcher", "results", "proposals", "approvals"):
+                (state / sub).mkdir(parents=True, exist_ok=True)
+            (state / "queue").mkdir()
+            missions = {}
+            results = []
+            for index in range(20):
+                mid = f"MISS-CAP-{index:03d}"
+                result_name = f"{mid}.md"
+                rpath = state / "results" / result_name
+                rpath.write_text(
+                    f"RESULTADO {mid} — Veredito: APROVADO\n",
+                    encoding="utf-8")
+                missions[mid] = {
+                    "mission_id": mid, "state": "COMPLETED", "agent": "A",
+                    "task_type": "revisao-produto",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md"],
+                    "coordinator": {"stage": "revisao",
+                                    "item_id": f"BL-{index}"},
+                    "result_file": str(rpath),
+                    "finished_at": f"2026-12-31T10:{index:02d}:00+00:00",
+                }
+                results.append(mid)
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": missions, "evaluations": []}))
+            for index in range(10):
+                (state / "proposals" / f"p{index}.json").write_text(
+                    json.dumps({"action": "propose",
+                                "mission": {
+                                    "mission_id": f"MISS-PROP-{index:03d}",
+                                    "worktree": str(state / "worktrees" /
+                                                    "worker-1"),
+                                    "task_type": "implementacao-produto",
+                                    "coordinator": {"stage": "implementacao",
+                                                    "item_id": f"BL-{index}"}}}))
+            lines = []
+            for index in range(10):
+                lines.append(json.dumps({
+                    "action": "approve_batch",
+                    "mission_ids": [results[index]],
+                    "authorized_by": "painel",
+                    "at": f"2026-12-31T09:{index:02d}:00+00:00"}))
+            (state / "approvals.jsonl").write_text(
+                "\n".join(lines) + "\n", encoding="utf-8")
+            dossier = coord_panel.seat_dossier(state, "worker-1",
+                                               project_id="bt")
+            self.assertTrue(dossier["ok"])
+            self.assertTrue(dossier["truncated"])
+            self.assertLessEqual(len(dossier["items"]),
+                                 coord_panel.SEAT_DOSSIER_MAX_ITEMS)
+            self.assertLessEqual(
+                len(json.dumps(dossier, ensure_ascii=False)),
+                coord_panel.SEAT_DOSSIER_MAX_CHARS)
+            self.assertEqual(dossier["counts"]["missions"], 20)
+            self.assertEqual(dossier["counts"]["results"], 20)
+            self.assertEqual(dossier["counts"]["proposals"], 10)
+            self.assertEqual(dossier["counts"]["approvals"], 10)
+
+    def test_scene_and_agents_expose_coordination_roles_arrow_and_dossier(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state, project, registry = self._fixture(tmp)
+            scene = coord_panel.scene_api("bt", registry)
+            self.assertTrue(scene["ok"])
+            seats = {seat["id"]: seat for seat in scene["seats"]}
+            self.assertEqual(seats["worker-1"]["role"], "revisao")
+            self.assertEqual(seats["worker-1"]["role_label"], "Revisão")
+            self.assertEqual(seats["worker-2"]["role"], "implementacao")
+            self.assertEqual(seats["worker-2"]["role_label"],
+                             "Implementação")
+            self.assertTrue(seats["worker-1"]["dossier"]["ok"])
+            self.assertTrue(seats["worker-1"]["dossier"]["read_only"])
+            coord = scene["coordination"]
+            self.assertTrue(coord["not_a_seat"])
+            self.assertTrue(coord["read_only"])
+            self.assertEqual(coord["role"], "coordenacao")
+            self.assertEqual(coord["role_label"], "Coordenação")
+            self.assertEqual(coord["state"], "waiting")
+            self.assertIn("Aguardando decisão humana",
+                          coord["state_label"])
+            self.assertEqual(coord["drawer"], "decisions")
+            self.assertTrue(coord["explain_ok"])
+            self.assertNotIn("coordination", seats)
+            agents = coord_panel.agents_api("bt", registry)
+            self.assertEqual(agents["coordination"]["state"], "waiting")
+            self.assertEqual({seat["id"]: seat["role"]
+                              for seat in agents["seats"]},
+                             {"worker-1": "revisao",
+                              "worker-2": "implementacao"})
+            with tempfile.TemporaryDirectory() as tmp2:
+                state2, project2, registry2 = self._fixture(tmp2)
+                (state2 / "PAUSED").write_text("pausado\n")
+                paused_scene = coord_panel.scene_api("bt", registry2)
+                self.assertEqual(paused_scene["coordination"]["state"],
+                                 "paused")
+                self.assertIn("pausada",
+                              paused_scene["coordination"]["state_label"])
+            snap = coord_panel.snapshot(state)
+            room = coord_panel._agent_scene(snap, project)
+            self.assertIn('data-coordination-character="center"', room)
+            self.assertIn('data-coord-state="waiting"', room)
+            self.assertIn('data-drawer-open="decisions"', room)
+            self.assertIn("Coordenação — Aguardando decisão humana",
+                          room)
+            self.assertIn("data-coordination-explain", room)
+            self.assertIn("Coordenação:", room)
+            coord_part = room.split('class="coordination-doll"', 1)[1]                 .split("</button>", 1)[0]
+            self.assertNotIn("data-seat=", coord_part)
+            self.assertNotIn("<form", coord_part)
+            self.assertIn('data-seat="worker-1"', room)
+            self.assertIn('data-role="revisao"', room)
+            self.assertIn('data-role-label="Revisão"', room)
+            self.assertIn('aria-describedby="seat-role-worker-1"', room)
+            self.assertIn('id="seat-role-worker-1"', room)
+            self.assertIn("papel Revisão", room)
+            self.assertIn('data-seat-row="worker-1"', room)
+            self.assertNotIn('data-seat-row="coordination"', room)
+            self.assertIn("data-delegation-arrows", room)
+            self.assertIn('role="img"', room)
+            self.assertIn("data-delegation-arrow", room)
+            self.assertIn('data-to-seat="worker-1"', room)
+            self.assertIn('data-mission-id="MISS-REV-001"', room)
+            self.assertIn("Delegação da coordenação para worker-1",
+                          room)
+            self.assertIn('data-seat-dossier="worker-1"', room)
+            self.assertIn("Dossiê de memória", room)
+            self.assertIn("aprovado", room)
+            self.assertIn(
+                'href="/api/seat-dossier?project=bt&amp;seat=worker-1"',
+                room)
+            self.assertNotIn("hunter2", room)
+            self.assertNotIn("/home/alguem", room)
+            self.assertIn(".coordination-doll", coord_panel.PAGE_CSS)
+            self.assertIn(".delegation-arrows", coord_panel.PAGE_CSS)
+            self.assertIn(".seat-dossier", coord_panel.PAGE_CSS)
+            self.assertIn("pointer-events:none", coord_panel.PAGE_CSS)
+            js = coord_panel.PAGE_JS
+            for marker in ("updateCoordination", "updateDelegation",
+                           "data-delegation-arrow",
+                           "role_label", "data-coordination-character"):
+                self.assertIn(marker, js, marker)
+            self.assertNotIn("/seat-note", js)
+            self.assertNotIn("/seat-note", coord_panel.PAGE_CSS)
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -4097,6 +4416,55 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertFalse(data["ok"])
         self.assertIn("somente leitura", data["message"])
 
+
+    def test_seat_dossier_and_scene_corte_d_endpoints(self):
+        import hashlib
+        state_file = self.state / "dispatcher" / "state.json"
+        before = hashlib.sha256(state_file.read_bytes()).hexdigest()
+        status, body = self.get(
+            "/api/seat-dossier?project=bt&seat=worker-1")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["mode"], "seat_dossier_read_only")
+        self.assertTrue(data["read_only"])
+        self.assertFalse(data["persisted"])
+        self.assertEqual(data["seat"], "worker-1")
+        self.assertEqual(len(data["digest"]), 64)
+        self.assertFalse((self.state / "memory").exists())
+        self.assertEqual(
+            hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
+        status, body = self.get(
+            "/api/seat-dossier?project=bt&seat=invalido")
+        self.assertFalse(json.loads(body)["ok"])
+        status, body = self.get(
+            "/api/seat-dossier?project=ha&seat=worker-1")
+        self.assertFalse(json.loads(body)["ok"])
+        self.assertEqual(self.get(
+            "/api/seat-dossier?project=nope&seat=worker-1")[0], 404)
+        status, body = self.get("/api/scene?project=bt")
+        scene = json.loads(body)
+        self.assertTrue(scene["ok"])
+        self.assertTrue(scene["coordination"]["not_a_seat"])
+        self.assertNotIn("coordination",
+                         [seat["id"] for seat in scene["seats"]])
+        for seat in scene["seats"]:
+            self.assertIn("role", seat)
+            self.assertIn("role_label", seat)
+            self.assertIn("dossier", seat)
+            self.assertFalse(seat["dossier"]["persisted"])
+        status, body = self.get("/api/agents?project=bt")
+        agents = json.loads(body)
+        self.assertTrue(agents["coordination"]["read_only"])
+        status, body = self.get("/?project=bt")
+        self.assertIn("data-coordination-character", body)
+        self.assertIn("data-delegation-arrows", body)
+        self.assertIn("data-seat-dossier", body)
+        status, data = self.post_json("/seat-note", {
+            "project": "bt", "seat": "worker-1", "note": "x"})
+        self.assertEqual(status, 404)
+        self.assertEqual(
+            hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
 
     def test_mentor_intent_and_forward_endpoints_and_readonly_project(self):
         import hashlib

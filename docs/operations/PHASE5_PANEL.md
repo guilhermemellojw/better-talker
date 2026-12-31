@@ -57,6 +57,14 @@ Prova do corte: ciclo inteiro aprovado só pelo painel, sem terminal.
 - Nada de ação automática nova: a atenção global e o drawer continuam
   usando os mesmos endpoints POST com confirmação (`askConfirm`).
 
+## Corte D — Coordenação, papéis por missão, dossiê e delegação
+
+- **Coordenação no centro**: personagem distinto dos bonecos worker (`class="coordination-doll"`, `data-coordination-character="center"`), sem virar assento de missão (`not_a_seat=true` nos APIs). Estado real derivado de `coordinator.explain_state`/`pending_decisions` (ociosa, aguardando decisão humana, acompanhando missões, pausada ou bloqueada); clique abre a Mesa de Decisões/`explain_state`, sem ação automática.
+- **Papéis por missão**: derivados de `coordinator.stage`, `task_type` e `agent` (`Diagnóstico`, `Implementação`, `Revisão`, `Correção`, `Publicação`, `Coordenação`, `Execução`, `Sem missão`), expostos no boneco (badge + `aria-describedby` + tooltip), na linha do tempo, em `/api/scene` e `/api/agents`.
+- **Dossiê de memória por assento**: `seat_dossier` **somente leitura e determinístico**, derivado de `state.json`, `results/` (+vereditos), `proposals/` e `approvals.jsonl`; limitado a 12 itens / 12 mil caracteres, sanitizado (sem PW/password/token/credential/paths absolutos), sem `<state>/memory/`, sem LLM e sem POST de escrita. Exposto em `details.seat-dossier` (com digest e link JSON) e em `GET /api/seat-dossier?project=...&seat=worker-N`, além de resumo em `/api/scene`/`/api/agents`.
+- **Seta de delegação**: SVG acessível (`role="img"` + `aria-label`/`title`/`desc`, `pointer-events:none`) ligando a Coordenação aos assentos com missão ativa; recalculada pelo `/api/scene` (`updateDelegation`), sem clique executável.
+- **Superfície**: sem novo endpoint POST (`/seat-note` não existe) e sem mutação de `state.json`/`queue/`.
+
 ## Visual animado, sessão ao vivo e PWA (29/12/2026)
 
 Pedido do mantenedor: painel animado com agentes trabalhando numa
