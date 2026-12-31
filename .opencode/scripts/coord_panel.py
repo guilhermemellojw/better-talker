@@ -1606,6 +1606,19 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     project_name = (project or {}).get("name") or (snap.get("project_name") or "")
     subtitle = f' · {_esc(project_name)}' if project_name else ""
     decisions_html = _decisions_block(snap, decisions, allowed=allowed)
+    attention_count = _decision_attention_count(decisions)
+    info_count = len(decisions) - attention_count
+    mentor_result = _mentor_result_summary(snap, project)
+    mentor_html = _mentor_html(
+        snap, project, result=mentor_result, decisions=decisions,
+        config=cfg, ops_counts=ops)
+    if attention_count:
+        decision_pill = (
+            f'<span class="pill warn">{attention_count}</span>')
+    elif info_count:
+        decision_pill = f'<span class="pill info">{info_count}</span>'
+    else:
+        decision_pill = '<span class="pill ok">0</span>'
     zone_pill = ("Fila pausada" if paused else "Fila ativa")
     return f"""
 <section class="panel scene-panel project-room lighting-{overall}" id="house"
@@ -1643,7 +1656,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    data-area="decisions" data-lighting="{area_lighting['decisions']}"
    aria-labelledby="area-decisions-title">
    <div class="zone-head"><h3 id="area-decisions-title">Mesa de Decisões</h3>
-    <span class="pill {'warn' if decisions else 'ok'}">{len(decisions)}</span></div>
+    {decision_pill}</div>
+   {mentor_html}
    {decisions_html}
   </section>
   <section class="room-zone area-infra lighting-{area_lighting['infra']}"
@@ -2444,6 +2458,389 @@ def _decisions_block(snap: dict, decisions: list[dict],
         '<h3 id="decisions-title"><span>O que precisa de mim agora</span>'
         f'<span class="decision-pills">{pills}</span></h3>'
         f'{body}<div class="decisions-footer">{archive}</div></div>')
+
+
+# ------------------------------------------------- AUTO-6 mentor determinístico
+
+def _mentor_result_options(verdict: str | None) -> list[str]:
+    if verdict == "aprovado":
+        return [
+            "Revisar o diff/CI e, se concordar, autorizar o merge "
+            "expressamente no painel (o mentor não mergeia).",
+            "Se houver dúvida, abrir o resultado integral antes de decidir.",
+        ]
+    if verdict == "aprovado_com_ressalvas":
+        return [
+            "Ler as ressalvas no resultado integral e decidir se elas "
+            "precisam de correção antes do merge.",
+            "Autorizar o merge expressamente só depois de aceitar as "
+            "ressalvas; o mentor não decide nem mergeia.",
+        ]
+    if verdict == "reprovado":
+        return [
+            "Corrigir os defeitos apontados e pedir nova revisão.",
+            "Não mergear enquanto o veredito for REPROVADO.",
+        ]
+    if verdict == "defeito_confirmado":
+        return [
+            "Avaliar a proposta de implementação do delta mínimo.",
+            "Pedir novo diagnóstico se o escopo ainda estiver ambíguo.",
+        ]
+    if verdict == "defeito_nao_confirmado":
+        return [
+            "Repriorizar ou fechar o item se o defeito não se confirmou.",
+            "Pedir mais evidência antes de abrir implementação.",
+        ]
+    return [
+        "Abrir o resultado integral e revisar manualmente antes de decidir.",
+        "Nenhuma ação automática será tomada sem autorização humana.",
+    ]
+
+
+def _mentor_decision_explanation(decision: dict) -> dict:
+    kind = str(decision.get("kind") or "")
+    title = str(decision.get("title") or "")
+    summary = str(decision.get("summary") or "")
+    target = decision.get("target") if isinstance(
+        decision.get("target"), dict) else {}
+    mission_id = str(decision.get("mission_id") or "")
+    if kind == "proposal":
+        file_name = str(target.get("file") or "")
+        what = (f"Há uma proposta aguardando aprovação humana "
+                f"({mission_id or file_name or title}).")
+        why = ("O coordenador gerou uma proposta de missão; nada é "
+               "enfileirado sem aprovação explícita do mantenedor.")
+        options = [
+            "Revisar escopo, paths, risco e modelo no cartão da proposta.",
+            "Aprovar no cartão se concordar (ato humano) ou ajustar/"
+            "rejeitar mantendo a fila sob controle.",
+        ]
+    elif kind == "question":
+        what = (f"O agente pausou a missão {mission_id or '—'} para "
+                f"uma pergunta: {title or summary or 'sem título'}.")
+        why = ("A pergunta está pendente e o fluxo humano/timeout do "
+               "AUTO-10 aguarda uma decisão.")
+        options = [
+            "Responder à pergunta no cartão correspondente ou interromper "
+            "a sessão e escalar.",
+            "Manter a política da missão; o mentor não responde perguntas.",
+        ]
+    elif kind == "merge_pr":
+        pr_url = str(target.get("pr_url") or "")
+        what = f"Há PR pronto para decisão humana de merge ({pr_url or title})."
+        why = summary or ("Escalação de PR com CI verde aguarda autorização "
+                          "expressa do mantenedor.")
+        options = [
+            "Revisar o PR e o CI; usar 'Fazer merge' no painel somente com "
+            "autorização expressa (o mentor não mergeia).",
+            "Fechar o PR sem merge se não for seguir.",
+        ]
+    elif kind == "dirty_worktree":
+        seat = str(target.get("seat") or "")
+        what = f"Há worktree suja no assento {seat or '—'}: {summary}."
+        why = ("Edições locais não reconciliadas impedem o assento de "
+               "iniciar novos ciclos com segurança.")
+        options = [
+            "Reconciliar manualmente com coord_ops.py reconcile "
+            "(preserva diff/branch sem checkout/reset/clean).",
+            "Não alocar o assento enquanto a worktree estiver suja.",
+        ]
+    elif kind == "config_alert":
+        key = str(decision.get("config_key") or "")
+        if key == "paused":
+            what = "A fila está pausada (PAUSED presente)."
+            why = "O kill switch impede novas missões até uma decisão humana."
+            options = [
+                "Retomar a fila no painel se a pausa não for mais necessária.",
+                "Manter pausada até o problema operacional ser resolvido.",
+            ]
+        elif key == "dev_window":
+            what = f"DEV-WINDOW ativa: {summary}"
+            why = ("A janela amplia limites temporariamente e precisa ser "
+                   "encerrada/restaurada pela decisão humana.")
+            options = ["Restaurar os limites ao encerrar a janela de desenvolvimento."]
+        elif key == "coordinator_auto_answer":
+            what = f"AUTO-12 ligado: {summary}"
+            why = ("A resposta automática limitada exige opt-in supervisionado "
+                   "e monitoramento de approvals.jsonl.")
+            options = [
+                "Manter AUTO-12 desligado ou revisar o opt-in supervisionado.",
+                "Monitorar approvals.jsonl durante qualquer missão de prova.",
+            ]
+        elif key == "config_error":
+            what = f"Configuração inválida: {summary}"
+            why = "A configuração atual não permite operar com segurança."
+            options = ["Corrigir auto.json/coordinator.json antes de operar."]
+        else:
+            what = title or summary or "Há um alerta de configuração."
+            why = summary or "A configuração efetiva precisa de revisão humana."
+            options = ["Revisar a configuração no painel antes de operar."]
+    else:
+        what = title or summary or "Há uma pendência aguardando decisão humana."
+        why = summary or "A pendência não pode ser decidida automaticamente."
+        options = ["Revisar a pendência no painel e decidir manualmente."]
+    return {"what": what, "why": why, "options": options}
+
+
+def _mentor_info_notes(decisions: list[dict]) -> list[dict]:
+    notes = []
+    for decision in decisions:
+        if _decision_is_attention(decision):
+            continue
+        kind = str(decision.get("kind") or "")
+        key = str(decision.get("config_key") or "")
+        title = str(decision.get("title") or "")
+        summary = str(decision.get("summary") or "")
+        if key == "default_model_ref":
+            ref = str((decision.get("target") or {}).get(
+                "default_model_ref") or "?")
+            explanation = (
+                f"Modelo padrão global fixo ({ref}): a rotação ponderada "
+                "AUTO-9 fica desligada. É um aviso informativo, não uma "
+                "pendência e não bloqueia a fila.")
+            options = [
+                "Opcional: voltar ao modo automático no diálogo de modelo "
+                "para reativar a rotação AUTO-9.",
+            ]
+        else:
+            explanation = summary or title or "Aviso informativo."
+            options = []
+        notes.append({
+            "id": str(decision.get("id") or ""),
+            "kind": kind,
+            "config_key": key or None,
+            "title": title,
+            "severity": "info",
+            "explanation": explanation,
+            "options": options,
+        })
+    return notes
+
+
+def mentor_brief(snap: dict, *, project: dict | None = None,
+                 result: dict | None = None,
+                 decisions: list[dict] | None = None,
+                 config: dict | None = None,
+                 ops_counts: dict | None = None) -> dict:
+    """Explicação determinística e somente leitura para a Mesa de Decisões.
+
+    Consome result_summary, pending_decisions, config_status e ops_status.
+    Nunca chama LLM/rede, nunca altera estado/config e nunca executa ação.
+    """
+    if decisions is None:
+        stored = snap.get("pending_decisions")
+        if isinstance(stored, list):
+            decisions = stored
+        else:
+            cfg_for_decisions = config if isinstance(config, dict) else None
+            if cfg_for_decisions is None:
+                cfg_for_decisions = snap.get("config_status")
+            if not isinstance(cfg_for_decisions, dict):
+                cfg_for_decisions = config_status(None, snap=snap)
+            decisions = _decisions_from_snap(
+                snap, allowed=True, config=cfg_for_decisions, dirty=[],
+                project_id=(project or {}).get("id") or "")
+    cfg = config if isinstance(config, dict) else snap.get("config_status")
+    if not isinstance(cfg, dict):
+        cfg = config_status(None, snap=snap)
+    ops = ops_counts if isinstance(ops_counts, dict) else _ops_counts_from_snap(snap)
+    attention = [d for d in decisions if _decision_is_attention(d)]
+    info = [d for d in decisions if not _decision_is_attention(d)]
+    info_notes = _mentor_info_notes(info)
+    decision_details = []
+    decision_options = []
+    decision_what = []
+    decision_why = []
+    for decision in attention:
+        explanation = _mentor_decision_explanation(decision)
+        decision_details.append({
+            "id": str(decision.get("id") or ""),
+            "kind": str(decision.get("kind") or ""),
+            "severity": str(decision.get("severity") or "warn"),
+            "title": str(decision.get("title") or ""),
+            "explanation": explanation["what"],
+            "why": explanation["why"],
+            "options": explanation["options"],
+        })
+        decision_what.append(explanation["what"])
+        decision_why.append(explanation["why"])
+        decision_options.extend(explanation["options"])
+    result_data = result if isinstance(result, dict) else None
+    result_what = ""
+    result_why = ""
+    result_options = []
+    if result_data:
+        verdict = result_data.get("verdict") or "sem veredito explícito"
+        mission = result_data.get("mission_id") or "missão sem id"
+        state_name = result_data.get("state") or "estado desconhecido"
+        risk = result_data.get("risk") or "risco não registrado"
+        profile = result_data.get("execution_profile") or "perfil não registrado"
+        paths = ", ".join(str(p) for p in (result_data.get("paths") or []))
+        diff_text = str(result_data.get("diff_stat") or "").strip()
+        result_what = (
+            f"Último resultado de {mission}: veredito {verdict} "
+            f"(estado {state_name}, perfil {profile}, risco {risk}); "
+            f"arquivos: {paths or '—'}.")
+        if diff_text:
+            result_what += f" Diff compacto: {diff_text}."
+        result_why = (
+            f"Decisão indicada pelo contrato: "
+            f"{result_data.get('decision_hint') or 'revisar manualmente'}.")
+        result_options = _mentor_result_options(result_data.get("verdict"))
+    what_parts = []
+    if result_what:
+        what_parts.append(result_what)
+    if decision_what:
+        what_parts.append(" ".join(decision_what))
+    elif not result_what:
+        what_parts.append(
+            "Não há decisões humanas pendentes nem resultado novo para "
+            "explicar na Mesa de Decisões.")
+    if info_notes:
+        what_parts.append(
+            f"Há {len(info_notes)} aviso(s) informativo(s) não bloqueante(s).")
+    why_parts = []
+    if result_why:
+        why_parts.append(result_why)
+    why_parts.extend(decision_why)
+    for note in info_notes:
+        why_parts.append(note["explanation"])
+    if not why_parts:
+        why_parts.append(
+            "Nada pendente: a fila e a configuração atual não exigem "
+            "decisão humana agora.")
+    options = []
+    for option in [*result_options, *decision_options]:
+        if option and option not in options:
+            options.append(option)
+    for note in info_notes:
+        for option in note["options"]:
+            if option not in options:
+                options.append(option)
+    if not options:
+        options.append(
+            "Inspecionar propostas/resultados no painel e decidir "
+            "manualmente; nenhuma ação automática foi tomada.")
+    if attention:
+        headline = (
+            f"{len(attention)} decisão(ões) precisam de decisão humana"
+            + (f"; {len(info_notes)} aviso(s) informativo(s)." if info_notes else "."))
+    elif info_notes:
+        headline = (
+            f"Nenhuma decisão pendente; {len(info_notes)} aviso(s) "
+            "informativo(s) — nada bloqueia a fila.")
+    else:
+        headline = "Nenhuma decisão pendente na Mesa de Decisões."
+    dev = cfg.get("dev_window") if isinstance(cfg.get("dev_window"), dict) else {}
+    cfg_summary = {
+        "rotation_active": bool(cfg.get("rotation_active")),
+        "default_model_ref": cfg.get("default_model_ref"),
+        "dev_window_active": bool(dev.get("active")),
+        "dev_window_until": dev.get("until"),
+        "coordinator_auto_answer": bool(cfg.get("coordinator_auto_answer")),
+        "question_timeout_seconds": cfg.get(
+            "question_timeout_seconds", 900),
+        "paused": bool(cfg.get("paused")),
+        "daily_usage": cfg.get("daily_usage"),
+    }
+    ops_summary = {
+        "queue": int(ops.get("queue") or 0),
+        "proposals": int(ops.get("proposals") or 0),
+        "escalations": int(ops.get("escalations") or 0),
+        "dirty": int(ops.get("dirty") or 0),
+    }
+    return {
+        "mode": "deterministic_read_only",
+        "read_only": True,
+        "llm": False,
+        "autonomy": False,
+        "headline": headline,
+        "what_happened": " ".join(what_parts),
+        "why": " ".join(why_parts),
+        "options": options,
+        "decisions": decision_details,
+        "info_notes": info_notes,
+        "result": result_data,
+        "config": cfg_summary,
+        "ops_status": ops_summary,
+    }
+
+
+def _mentor_result_summary(snap: dict,
+                           project: dict | None = None) -> dict | None:
+    results = snap.get("results") or []
+    if not results or not isinstance(results[0], dict):
+        return None
+    name = str(results[0].get("file") or "")
+    state_dir = (project or {}).get("state_dir")
+    if not name or not state_dir:
+        return None
+    safe_path, safe_name, error = _safe_result_path(name, Path(state_dir))
+    if error or safe_path is None or not safe_path.is_file():
+        return None
+    return result_summary(safe_name, state_dir=Path(state_dir))
+
+
+def _mentor_html(snap: dict, project: dict | None = None, *,
+                 result: dict | None = None,
+                 decisions: list[dict] | None = None,
+                 config: dict | None = None,
+                 ops_counts: dict | None = None,
+                 brief: dict | None = None) -> str:
+    brief = brief or mentor_brief(
+        snap, project=project, result=result, decisions=decisions,
+        config=config, ops_counts=ops_counts)
+    option_items = "".join(
+        f'<li>{_esc(option)}</li>' for option in brief.get("options") or [])
+    decision_items = []
+    for detail in brief.get("decisions") or []:
+        opts = "".join(f'<li>{_esc(opt)}</li>'
+                       for opt in detail.get("options") or [])
+        decision_items.append(
+            '<li class="mentor-decision" data-mentor-decision>'
+            f'<p><b>{_esc(detail.get("title") or detail.get("kind"))}</b></p>'
+            f'<p class="meta">{_esc(detail.get("explanation") or "")}</p>'
+            f'<p class="meta">{_esc(detail.get("why") or "")}</p>'
+            f'<ul class="mentor-options">{opts}</ul></li>')
+    info_items = "".join(
+        f'<li data-mentor-info-note><b>{_esc(note.get("title") or "Aviso")}</b> '
+        f'{_esc(note.get("explanation") or "")}</li>'
+        for note in brief.get("info_notes") or [])
+    result_html = ""
+    result_data = brief.get("result")
+    if isinstance(result_data, dict):
+        verdict = result_data.get("verdict") or "sem veredito"
+        result_html = (
+            '<p class="meta" data-mentor-result><b>Resultado de referência:</b> '
+            f'{_esc(result_data.get("mission_id") or "—")} · '
+            f'{_esc(verdict)} · risco {_esc(result_data.get("risk") or "—")} · '
+            f'{_esc(result_data.get("decision_hint") or "")}</p>')
+    return (
+        '<section class="mentor-panel" data-mentor-panel '
+        'data-mentor-mode="deterministic_read_only" '
+        'aria-labelledby="mentor-title">'
+        '<div class="mentor-head"><h4 id="mentor-title">Mentor · leitura '
+        'determinística</h4><span class="pill info">somente leitura · sem LLM'
+        '</span></div>'
+        f'<p class="mentor-headline"><b>{_esc(brief.get("headline") or "")}'
+        '</b></p>'
+        '<p class="hint">Explicação local a partir de result_summary, '
+        'pending_decisions, config_status e ops_status. Sem LLM, sem custo e '
+        'sem autonomia: o mentor não aprova, não enfileira, não mergeia e não '
+        'altera estado/config.</p>'
+        '<div class="mentor-grid">'
+        '<div class="mentor-block" data-mentor-what><h5>O que aconteceu</h5>'
+        f'<p>{_esc(brief.get("what_happened") or "")}</p></div>'
+        '<div class="mentor-block" data-mentor-why><h5>Por quê</h5>'
+        f'<p>{_esc(brief.get("why") or "")}</p></div>'
+        '<div class="mentor-block" data-mentor-options><h5>Opções reais</h5>'
+        f'<ul class="mentor-options">{option_items}</ul></div></div>'
+        f'{result_html}'
+        + (f'<ul class="mentor-decisions">{"".join(decision_items)}</ul>'
+           if decision_items else "")
+        + (f'<ul class="mentor-info-notes" data-mentor-info-notes>'
+           f'{info_items}</ul>' if info_items else "")
+        + '</section>')
 
 
 def _attention_html(snap: dict, project: dict | None = None, *,
@@ -3325,6 +3722,26 @@ def _building_data(registry: dict | None = None,
                 datetime.timezone.utc).isoformat(timespec="seconds")}
 
 
+def mentor_api(project_id: str | None = None,
+               registry: dict | None = None) -> dict:
+    """Mentor determinístico somente leitura (AUTO-6 / Frente 3)."""
+    registry = registry or safe_load_projects()
+    project = get_project(registry, project_id)
+    if project is None:
+        return {"ok": False, "error": "projeto não encontrado"}
+    snap = _project_snapshot(project)
+    if snap is None:
+        return {"ok": False,
+                "error": "projeto sem automação configurada"}
+    result = _mentor_result_summary(snap, project)
+    brief = mentor_brief(
+        snap, project=project, result=result,
+        decisions=snap.get("pending_decisions"),
+        config=snap.get("config_status"),
+        ops_counts=_ops_counts_from_snap(snap))
+    return {"ok": True, "project_id": project["id"], "mentor": brief}
+
+
 def building_api(registry: dict | None = None,
                  overview: dict | None = None) -> dict:
     return _building_data(registry, overview)
@@ -4154,6 +4571,27 @@ dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
 .decision-pills{display:inline-flex;flex-wrap:wrap;gap:.35rem;align-items:center}
 .decision-card.severity-info{border-color:#3b82f655;background:var(--bg-elev-2)}
 .decision-card.severity-danger{border-color:#b91c1c88}
+.mentor-panel{background:var(--bg);border:1px solid #1d4ed855;
+ border-radius:var(--radius-sm);padding:.6rem .7rem;margin:0 0 .6rem}
+.mentor-head{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
+ justify-content:space-between;margin-bottom:.35rem}
+.mentor-head h4{font-size:.88rem;margin:0}
+.mentor-headline{font-size:.84rem;margin:.25rem 0}
+.mentor-grid{display:grid;gap:.5rem;
+ grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));
+ margin:.5rem 0}
+.mentor-block{background:var(--bg-elev-2);border:1px solid var(--line);
+ border-radius:8px;padding:.45rem .55rem;min-width:0}
+.mentor-block h5{font-size:.72rem;text-transform:uppercase;
+ letter-spacing:.04em;color:var(--muted);margin:0 0 .22rem}
+.mentor-block p{font-size:.82rem;margin:0;color:var(--text);
+ overflow-wrap:anywhere}
+.mentor-options,.mentor-decisions,.mentor-info-notes{margin:.35rem 0 0;
+ padding-left:1.1rem;font-size:.81rem;color:var(--muted)}
+.mentor-options li,.mentor-decisions li,.mentor-info-notes li{margin:.2rem 0;
+ overflow-wrap:anywhere}
+.mentor-decisions{padding-left:1.2rem}
+.mentor-decision p{margin:.15rem 0;color:var(--text)}
 .question-card .question-field{margin:.4rem 0}
 .question-card .question-options{border:1px solid var(--line);
  border-radius:8px;padding:.35rem .5rem;margin:.25rem 0}
@@ -8171,6 +8609,15 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/building":
             self._json(building_api())
+            return
+        if path == "/api/mentor":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            if project_id and get_project(registry, project_id) is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            payload = mentor_api(project_id, registry)
+            self._json(payload, 200)
             return
         if path == "/api/scene":
             registry = safe_load_projects()

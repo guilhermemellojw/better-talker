@@ -2615,6 +2615,227 @@ class PolishObservabilityTest(unittest.TestCase):
         self.assertGreaterEqual(coord_panel.PAGE_JS.count("fetch(sceneUrl()"), 2)
 
 
+class MentorReadonlyTest(unittest.TestCase):
+    def _result(self):
+        return {
+            "verdict": "aprovado",
+            "mission_id": "MISS-R-001",
+            "agent": "A",
+            "execution_profile": "code",
+            "state": "COMPLETED",
+            "attempt": 1,
+            "model": "opencode/hy4-flash-free",
+            "cost": 0.0,
+            "tokens": 100.0,
+            "paths": ["a.kt"],
+            "diff_stat": "a.kt | 2 +-",
+            "risk": "low",
+            "decision_hint": "pronto para merge (exige autorização expressa)",
+            "result_file": "MISS-R-001.md",
+            "truncated": False,
+        }
+
+    def _decisions(self):
+        return [
+            {"id": "proposal:p.json", "kind": "proposal",
+             "severity": "warn", "title": "BL-1 · diagnostico",
+             "summary": "docs", "mission_id": "MISS-P-001",
+             "action": "approve", "actions": ["approve"],
+             "target": {"file": "p.json"}},
+            {"id": "merge_pr:https://x/pull/1", "kind": "merge_pr",
+             "severity": "warn", "title": "PR pronto", "summary": "CI verde",
+             "action": "merge", "actions": ["merge"],
+             "target": {"pr_url": "https://x/pull/1"}},
+            {"id": "dirty_worktree:worker-1", "kind": "dirty_worktree",
+             "severity": "warn", "title": "Worktree suja",
+             "summary": "1 arquivo", "action": "reconcile",
+             "actions": ["reconcile"],
+             "target": {"seat": "worker-1"}},
+            {"id": "config:default_model_ref", "kind": "config_alert",
+             "config_key": "default_model_ref", "severity": "info",
+             "title": "Modelo padrão fixo (informativo)",
+             "summary": "rotação AUTO-9 desligada",
+             "actions": [], "action": None,
+             "target": {"default_model_ref": "opencode/hy4-flash-free"}},
+        ]
+
+    def _config(self):
+        return {
+            "rotation_active": False,
+            "default_model_ref": "opencode/hy4-flash-free",
+            "dev_window": {"active": False},
+            "coordinator_auto_answer": False,
+            "question_timeout_seconds": 900,
+            "paused": False,
+            "daily_usage": {"percent": 10.0, "level": "normal"},
+        }
+
+    def test_mentor_brief_consumes_contract_and_is_read_only_deterministic(self):
+        decisions = self._decisions()
+        result = self._result()
+        snap = {"pending_decisions": decisions, "results": []}
+        brief = coord_panel.mentor_brief(
+            snap, result=result, decisions=decisions, config=self._config(),
+            ops_counts={"queue": 1, "proposals": 1, "escalations": 0,
+                        "dirty": 1})
+        self.assertEqual(brief["mode"], "deterministic_read_only")
+        self.assertTrue(brief["read_only"])
+        self.assertFalse(brief["llm"])
+        self.assertFalse(brief["autonomy"])
+        self.assertTrue(brief["headline"].startswith("3 decisão(ões)"))
+        self.assertIn("aviso(s) informativo(s)", brief["headline"])
+        self.assertIn("MISS-R-001", brief["what_happened"])
+        self.assertIn("aprovado", brief["what_happened"])
+        self.assertIn("a.kt", brief["what_happened"])
+        self.assertIn("Decisão indicada", brief["why"])
+        options = " ".join(brief["options"])
+        self.assertIn("autorizar o merge", options)
+        self.assertIn("coord_ops.py reconcile", options)
+        self.assertIn("cartão da proposta", options)
+        self.assertEqual(len(brief["decisions"]), 3)
+        self.assertEqual(len(brief["info_notes"]), 1)
+        self.assertIn("rotação", brief["info_notes"][0]["explanation"].lower())
+        self.assertEqual(brief["result"], result)
+        self.assertEqual(brief["ops_status"],
+                         {"queue": 1, "proposals": 1, "escalations": 0,
+                          "dirty": 1})
+        self.assertFalse(brief["config"]["rotation_active"])
+        self.assertEqual(brief["config"]["default_model_ref"],
+                         "opencode/hy4-flash-free")
+        self.assertEqual(brief["config"]["daily_usage"]["percent"], 10.0)
+        again = coord_panel.mentor_brief(
+            snap, result=result, decisions=decisions, config=self._config(),
+            ops_counts={"queue": 1, "proposals": 1, "escalations": 0,
+                        "dirty": 1})
+        self.assertEqual(brief, again)
+
+    def test_mentor_html_is_read_only_escaped_and_inside_decisions_zone(self):
+        bad_decision = {
+            "id": "proposal:evil", "kind": "proposal", "severity": "warn",
+            "title": "<script>alert(1)</script>",
+            "summary": "<img src=x onerror=1>",
+            "mission_id": "MISS-EVIL", "actions": ["approve"],
+            "action": "approve", "target": {"file": "evil.json"},
+        }
+        bad_result = dict(self._result(),
+                          mission_id="<img src=x onerror=2>",
+                          paths=["<script>p</script>"])
+        snap = {"pending_decisions": [bad_decision], "results": []}
+        html = coord_panel._mentor_html(
+            snap, result=bad_result, decisions=[bad_decision],
+            config=self._config())
+        for needle in ("data-mentor-panel",
+                       'data-mentor-mode="deterministic_read_only"',
+                       "Mentor · leitura determinística", "O que aconteceu",
+                       "Por quê", "Opções reais", "Sem LLM", "sem autonomia",
+                       "somente leitura"):
+            self.assertIn(needle, html)
+        self.assertNotIn("<script>alert(1)</script>", html)
+        self.assertNotIn("<img src=x onerror=1>", html)
+        self.assertNotIn("<img src=x onerror=2>", html)
+        self.assertNotIn("<script>p</script>", html)
+        self.assertIn("&lt;script&gt;alert(1)&lt;/script&gt;", html)
+        self.assertNotIn("<form", html)
+        self.assertNotIn("<button", html)
+        self.assertNotIn('action="/', html)
+        # dentro da zona decisions da sala
+        room_snap = {
+            "paused": False, "usage": {}, "auto_config": {"workers": 1},
+            "coordinator_config": {}, "pending_queue": [],
+            "pending_proposals": [], "pending_decisions": [bad_decision],
+            "escalations": [], "results": [], "missions": [],
+            "config_status": coord_panel.config_status(None, snap={
+                "auto_config": {"workers": 1}, "usage": {}, "paused": False,
+                "coordinator_config": {}}),
+        }
+        room = coord_panel._agent_scene(room_snap, {
+            "id": "bt", "name": "BT", "monogram": "BT", "color": "#3b82f6",
+            "capabilities": {"automation": True, "actions": True}})
+        self.assertIn("data-mentor-panel", room)
+        decisions_pos = room.find('data-area="decisions"')
+        mentor_pos = room.find('data-mentor-panel')
+        decisions_block_pos = room.find("decisions-block")
+        self.assertLess(decisions_pos, mentor_pos)
+        self.assertLess(mentor_pos, decisions_block_pos)
+
+    def test_mentor_info_only_paused_and_empty(self):
+        info = {"id": "config:default_model_ref", "kind": "config_alert",
+                "config_key": "default_model_ref", "severity": "info",
+                "title": "Modelo padrão fixo (informativo)",
+                "summary": "rotação AUTO-9 desligada",
+                "actions": [], "action": None,
+                "target": {"default_model_ref": "opencode/x"}}
+        info_brief = coord_panel.mentor_brief(
+            {"pending_decisions": [info]}, decisions=[info],
+            config=self._config())
+        self.assertTrue(info_brief["headline"].startswith(
+            "Nenhuma decisão pendente"))
+        self.assertIn("1 aviso(s) informativo(s)", info_brief["headline"])
+        self.assertNotIn("decisão(ões) precisam",
+                         info_brief["headline"])
+        self.assertEqual(info_brief["decisions"], [])
+        self.assertEqual(len(info_brief["info_notes"]), 1)
+        self.assertIn("modo automático", " ".join(info_brief["options"]))
+        paused = {"id": "config:paused", "kind": "config_alert",
+                  "config_key": "paused", "severity": "danger",
+                  "title": "Fila pausada", "summary": "PAUSED presente",
+                  "actions": ["resume"], "action": "resume",
+                  "target": {}}
+        paused_cfg = dict(self._config(), paused=True)
+        paused_brief = coord_panel.mentor_brief(
+            {"pending_decisions": [paused]}, decisions=[paused],
+            config=paused_cfg)
+        self.assertTrue(paused_brief["headline"].startswith(
+            "1 decisão(ões)"))
+        self.assertIn("Retomar a fila", " ".join(paused_brief["options"]))
+        empty_brief = coord_panel.mentor_brief(
+            {"pending_decisions": []}, decisions=[], config=self._config())
+        self.assertEqual(empty_brief["headline"],
+                         "Nenhuma decisão pendente na Mesa de Decisões.")
+        self.assertIn("Inspecionar propostas",
+                      " ".join(empty_brief["options"]))
+
+    def test_mentor_result_summary_reads_latest_result_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "dispatcher").mkdir()
+            (root / "results").mkdir()
+            result_path = root / "results" / "MISS-MENTOR-001.md"
+            result_path.write_text(
+                "# Resultado — MISS-MENTOR-001\n\n- agente: A\n"
+                "- tentativa: 1\n\n---\n"
+                "RESULTADO MISS-MENTOR-001 — Veredito: APROVADO\n",
+                encoding="utf-8")
+            (root / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {
+                    "MISS-MENTOR-001": {
+                        "mission_id": "MISS-MENTOR-001", "agent": "A",
+                        "state": "COMPLETED", "attempt": 1,
+                        "paths": [], "risk": "low",
+                        "result_file": str(result_path),
+                    },
+                },
+                "evaluations": [],
+            }))
+            snap = {"results": [{"file": "MISS-MENTOR-001.md"}]}
+            project = {"id": "bt", "state_dir": str(root),
+                       "capabilities": {"automation": True, "actions": True}}
+            summary = coord_panel._mentor_result_summary(snap, project)
+            self.assertEqual(set(summary),
+                             set(coord_panel.RESULT_SUMMARY_KEYS))
+            self.assertEqual(summary["verdict"], "aprovado")
+            self.assertEqual(summary["mission_id"], "MISS-MENTOR-001")
+            brief = coord_panel.mentor_brief(
+                {"pending_decisions": []}, result=summary,
+                decisions=[], config=self._config())
+            self.assertEqual(brief["result"], summary)
+            self.assertIn("MISS-MENTOR-001", brief["what_happened"])
+            self.assertIsNone(coord_panel._mentor_result_summary(
+                {"results": [{"file": "../state.json"}]}, project))
+            self.assertIsNone(coord_panel._mentor_result_summary(
+                {"results": [{"file": "nao-existe.md"}]}, project))
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -3163,6 +3384,39 @@ class HandlerHttpTest(unittest.TestCase):
         areas = {a["id"]: a["lighting"] for a in scene["areas"]}
         self.assertEqual(areas["decisions"], "dim")
         self.assertEqual(areas["infra"], "on")
+
+
+    def test_mentor_api_read_only_and_no_state_mutation(self):
+        state_path = self.state / "dispatcher" / "state.json"
+        before = state_path.read_text()
+        status, body = self.get("/api/mentor?project=bt")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["project_id"], "bt")
+        mentor = data["mentor"]
+        self.assertEqual(mentor["mode"], "deterministic_read_only")
+        self.assertTrue(mentor["read_only"])
+        self.assertFalse(mentor["llm"])
+        self.assertFalse(mentor["autonomy"])
+        self.assertIn("headline", mentor)
+        self.assertIn("what_happened", mentor)
+        self.assertIn("options", mentor)
+        self.assertEqual(mentor["result"]["result_file"], "R1.md")
+        self.assertEqual(state_path.read_text(), before)
+        status, body = self.get("/api/mentor")
+        self.assertTrue(json.loads(body)["ok"])
+        status, body = self.get("/api/mentor?project=ha")
+        self.assertFalse(json.loads(body)["ok"])
+        self.assertEqual(self.get("/api/mentor?project=nope")[0], 404)
+        status, body = self.get("/?project=bt")
+        self.assertIn("data-mentor-panel", body)
+        self.assertIn('data-mentor-mode="deterministic_read_only"', body)
+        self.assertIn("Mentor · leitura determinística", body)
+        self.assertIn("O que aconteceu", body)
+        self.assertIn("Opções reais", body)
+        self.assertNotIn("<form", body.split("data-mentor-panel", 1)[1]
+                         .split("</section>", 1)[0])
 
 
 class BackgroundAndActionsTest(unittest.TestCase):

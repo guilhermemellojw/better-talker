@@ -53,6 +53,17 @@ abrir terminal para a automação andar.
   ensina no caminho e desenvolve raciocínio antes de virar missão.
 - Conversa mora no painel; proposta nascida da conversa entra na
   mesma caixa de aprovação.
+- **Frente 3 implementada — mentor determinístico na Mesa de Decisões
+  (`data-mentor-panel` / `GET /api/mentor`)**: consome o contrato
+  `result_summary` (15 chaves), `pending_decisions`, `config_status` e
+  `ops_status`; explica em PT-BR acessível o que aconteceu, por quê e
+  quais opções humanas reais existem. É estritamente somente leitura:
+  `mode=deterministic_read_only`, sem LLM, sem custo, sem rede
+  adicional, sem autonomia (não aprova, não enfileira, não mergeia,
+  não altera config/estado). Avisos `info` (ex.: `default_model_ref`)
+  aparecem como notas informativas, não como pendências.
+- Conversa livre assistida por LLM fica como extensão separada, com
+  opt-in explícito, teto próprio de tokens e aprovação D-016.
 
 ## Correções que nascem das lições do BL-093
 
