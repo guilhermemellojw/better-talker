@@ -5864,7 +5864,7 @@ def _tasks_tv_html(tv: dict | None) -> str:
         '<aside class="tasks-tv" data-tasks-tv role="region" '
         f'aria-label="{_esc(aria)}" data-task-count="{len(active)}">'
         '<div class="tv-frame"><div class="tv-head">'
-        '<span title="Tasks TV (apelido): monitor das missões ativas agora">📺 Missões ao vivo</span><span class="tv-live" title="Atualização ao vivo">● AO VIVO</span>'
+        '<span title="Tasks TV (monitor ao vivo)">📺 Tarefas de hoje</span><span class="tv-live" title="Atualização ao vivo">● AO VIVO</span>'
         '</div>'
         f'<div class="tv-feed" data-tasks-tv-feed>{feed}</div>'
         f'<div class="tv-foot" data-tasks-tv-summary>{_esc(summary)}</div>'
@@ -9517,9 +9517,31 @@ PAGE_JS = r"""
       btn.removeAttribute('aria-selected');
     });
   }
-  async function loadLazyFragment(name, projectId) {
+  function captureFragmentState(host) {
+    const details = {};
+    $$('details[data-persist-key]', host).forEach(d => { details[d.dataset.persistKey] = d.open; });
+    const active = document.activeElement;
+    const focus = (active && host.contains(active) && active.id) ? {id: active.id, start: active.selectionStart, end: active.selectionEnd} : null;
+    return {scrollTop: host.scrollTop, details, focus};
+  }
+  function restoreFragmentState(host, state) {
+    if (!state) return;
+    $$('details[data-persist-key]', host).forEach(d => { if (state.details && d.dataset.persistKey in state.details) d.open = !!state.details[d.dataset.persistKey]; });
+    host.scrollTop = state.scrollTop || 0;
+    if (state.focus && state.focus.id) {
+      const el = document.getElementById(state.focus.id);
+      if (el && host.contains(el) && typeof el.focus === 'function') {
+        try { el.focus({preventScroll:true}); if (typeof state.focus.start === 'number' && el.setSelectionRange) el.setSelectionRange(state.focus.start, state.focus.end); } catch (_) {}
+      }
+    }
+  }
+  async function loadLazyFragment(name, projectId, opts) {
     const host = document.querySelector('[data-lazy-fragment="' + name + '"]');
-    if (!host || host.dataset.loaded === '1' || host.dataset.loading === '1') return;
+    const force = !!(opts && opts.force);
+    if (!host || host.dataset.loading === '1') return;
+    if (host.dataset.loaded === '1' && !force) return;
+    const preserve = !!(opts && opts.preserveState);
+    const state = preserve ? captureFragmentState(host) : null;
     host.dataset.loading = '1';
     try {
       const params = new URLSearchParams();
@@ -9527,15 +9549,18 @@ PAGE_JS = r"""
       params.set('name', name);
       const r = await fetch('/api/panel-fragment?' + params.toString(), {cache:'no-store'});
       if (!r.ok) throw new Error('http ' + r.status);
-      host.innerHTML = await r.text();
+      const html = await r.text();
+      if (preserve && host.dataset.loaded === '1' && host.innerHTML === html) return;
+      host.innerHTML = html;
       host.dataset.loaded = '1';
       if (name === 'timeline' && typeof initTimelineReplay === 'function') initTimelineReplay();
       if (name === 'ops') {
         if (typeof restoreDetails === 'function') restoreDetails(host);
         if (typeof applyMissionFilters === 'function') applyMissionFilters();
       }
+      if (preserve) restoreFragmentState(host, state);
     } catch (_) {
-      host.innerHTML = '<p class="empty">Não foi possível carregar. Tente abrir novamente.</p>';
+      if (host.dataset.loaded !== '1') host.innerHTML = '<p class="empty">Não foi possível carregar. Tente abrir novamente.</p>';
     } finally {
       host.dataset.loading = '0';
     }
@@ -9646,49 +9671,85 @@ PAGE_JS = r"""
       agentsRefreshing = false;
     }
   }
+  function decisionsUrl() {
+    const projectId = document.body.dataset.project || '';
+    return '/api/decisions' + (projectId ? ('?project=' + encodeURIComponent(projectId)) : '');
+  }
+  function updateAttentionBadges(decisions) {
+    if (!decisions || typeof decisions !== 'object') return;
+    const count = Number(decisions.attention_count || decisions.count || 0);
+    const zero = count <= 0;
+    $$('[data-nav-attention]').forEach(el => {
+      el.textContent = String(count);
+      el.classList.toggle('zero', zero);
+    });
+    const btn = $('[data-attention-count]');
+    if (btn) {
+      btn.dataset.attentionCount = String(count);
+      const label = count === 1 ? '1 precisa de você' : (count + ' precisa de você');
+      const num = btn.querySelector('.hud-attention-number');
+      if (num) num.textContent = String(count);
+      const txt = btn.querySelector('.hud-attention-text');
+      if (txt) txt.textContent = count === 1 ? 'precisa de você' : 'precisa de você';
+      btn.classList.toggle('warn', count > 0);
+      btn.classList.toggle('calm', count <= 0);
+      btn.setAttribute('aria-label', label + '. Abrir Mesa de Decisões');
+      btn.title = label + ' — abrir Mesa de Decisões';
+    }
+  }
+  async function refreshOpenFragments(projectId) {
+    const names = [];
+    if (openZoneDrawer === 'ops') names.push('ops');
+    if (openZoneDrawer === 'timeline') names.push('timeline');
+    for (const name of names) {
+      const host = document.querySelector('[data-lazy-fragment="' + name + '"]');
+      if (host && host.dataset.loaded === '1') await loadLazyFragment(name, projectId, {force:true, preserveState:true});
+    }
+  }
   async function refreshAll() {
-    if (refreshing) return;
+    if (refreshing || document.hidden) return;
     refreshing = true;
     const refreshButton = $('#refresh-now');
     if (refreshButton) { refreshButton.disabled = true; refreshButton.classList.add('busy'); }
     try {
+      const projectId = document.body.dataset.project || '';
       const htmlUrl = location.pathname + location.search;
-      const [htmlResponse, agentsResponse] = await Promise.all([
+      const [htmlResponse, sceneResponse, decisionsResponse] = await Promise.all([
         fetch(htmlUrl, {cache: 'no-store', headers: {'Accept': 'text/html'}}),
-        fetch(sceneUrl(), {cache: 'no-store'})
+        fetch(sceneUrl(), {cache: 'no-store'}),
+        fetch(decisionsUrl(), {cache: 'no-store'})
       ]);
-      if (!htmlResponse.ok || !agentsResponse.ok) throw new Error('http');
-      const [html, scene] = await Promise.all([htmlResponse.text(), agentsResponse.json()]);
-      const freshDoc = new DOMParser().parseFromString(html, 'text/html');
-      const regions = $$('[data-region]').map(el => el.dataset.region);
-      regions.forEach(name => swapRegion(name, freshDoc));
-      syncZoneDrawer();
-      syncSeatDetail();
-      ['missions-count', 'results-count'].forEach(id => {
-        const current = document.getElementById(id);
-        const fresh = freshDoc.getElementById(id);
-        if (current && fresh && current.textContent !== fresh.textContent) current.textContent = fresh.textContent;
-      });
-      const freshBadge = freshDoc.querySelector('[data-nav-attention]');
-      if (freshBadge) {
-        const badgeText = freshBadge.textContent.trim();
-        const zero = freshBadge.classList.contains('zero');
-        $$('[data-nav-attention]').forEach(el => {
-          el.textContent = badgeText;
-          el.classList.toggle('zero', zero);
-        });
+      if (!sceneResponse.ok) throw new Error('http');
+      const scene = await sceneResponse.json();
+      let decisions = null;
+      if (decisionsResponse.ok) { try { decisions = await decisionsResponse.json(); } catch (_) {} }
+      let freshDoc = null;
+      if (htmlResponse.ok) {
+        const html = await htmlResponse.text();
+        freshDoc = new DOMParser().parseFromString(html, 'text/html');
+        // atualiza só regiões leves (fora dos fragmentos lazy pesados)
+        ['attention-strip-region','usage-region','tasks-board-region','attention-region','budget-region','queue-region','prs-region']
+          .forEach(name => swapRegion(name, freshDoc));
+        const freshBadge = freshDoc.querySelector('[data-nav-attention]');
+        if (freshBadge) {
+          const badgeText = freshBadge.textContent.trim();
+          const zero = freshBadge.classList.contains('zero');
+          $$('[data-nav-attention]').forEach(el => { el.textContent = badgeText; el.classList.toggle('zero', zero); });
+        }
+        if (freshDoc.querySelector('[data-mentor-pending]')) {
+          clearTimeout(mentorPollTimer);
+          mentorPollTimer = setTimeout(() => { if (!document.hidden) refreshAll(); }, 1500);
+        }
       }
+      updateAttentionBadges(decisions);
       updateScene(scene);
       updateSeatCards(scene.all_seats || []);
       if (modelCatalog) fillModelPickers(modelCatalog);
       else loadModelCatalog();
       applyMissionFilters();
-      if (freshDoc.querySelector('[data-mentor-pending]')) {
-        clearTimeout(mentorPollTimer);
-        mentorPollTimer = setTimeout(() => {
-          if (!document.hidden) refreshAll();
-        }, 1500);
-      }
+      await refreshOpenFragments(projectId);
+      syncZoneDrawer();
+      syncSeatDetail();
       setConn(true, new Date());
     } catch (_) {
       setConn(false);

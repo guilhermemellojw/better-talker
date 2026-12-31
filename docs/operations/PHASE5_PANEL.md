@@ -324,3 +324,14 @@ OpenChamber) e pensar em PWA.
 - **Pendente no C:** refresh incremental (evitar recarga total a cada 8s),
   dedupe completo de representações/navegação e ajuste de testes de contrato
   para o conteúdo lazy.
+
+## PR C.2 — refresh incremental e reconciliação lazy
+
+- **Refresh incremental:** `refreshAll()` deixa de fazer swap full-page;
+  atualiza `/api/scene` + `/api/decisions` (+ resumo leve) e recalcula
+  badges/atenção. Com drawer `ops|timeline` aberto, recarrega o fragmento em
+  background preservando scroll/foco/estado de `<details>`.
+- **Timers/visibilidade:** refresh automático permanece pausado quando
+  `document.hidden`.
+- **Rótulo canônico:** monitor ao vivo passa a exibir “Tarefas de hoje”
+  (tooltip mantém “Tasks TV”).
