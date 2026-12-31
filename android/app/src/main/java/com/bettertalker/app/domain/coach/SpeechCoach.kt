@@ -27,7 +27,8 @@ fun formatCoachDuration(seconds: Int): String {
 }
 
 private fun sectionRef(sectionTitles: List<String>): String {
-    val title = sectionTitles.firstOrNull { it.isNotBlank() }
+    val title = sectionTitles.getOrNull(1)?.takeIf { it.isNotBlank() }
+        ?: sectionTitles.firstOrNull()?.takeIf { it.isNotBlank() }
     return if (title != null) "“$title”" else "o trecho atual"
 }
 
@@ -84,20 +85,16 @@ fun buildCoachFeedback(
     val ref = sectionRef(sectionTitles)
 
     val good = buildList {
-        if (hasSpeech && metrics.wpm > 0 && metrics.wpm in lowWpm..highWpm) {
+        if (transcriptReliable && metrics.wpm > 0 &&
+            metrics.wpm in lowWpm..highWpm
+        ) {
             add(
-                "O ritmo ficou dentro da faixa de referência " +
-                    "(${lowWpm}–${highWpm} wpm, estimado pela transcrição: " +
-                    "${metrics.wpm} wpm). Se a transcrição não corresponder ao que " +
-                    "você disse, desconsidere este ponto."
+                "Ritmo dentro da faixa de referência " +
+                    "(${lowWpm}–${highWpm} wpm; você fez ${metrics.wpm})."
             )
         }
-        if (!partial && hasSpeech && coveragePercent >= 80) {
-            add(
-                "A transcrição registrou os pontos principais do texto " +
-                    "($coveragePercent% de cobertura estimada, sujeita à " +
-                    "qualidade do reconhecimento)."
-            )
+        if (transcriptReliable && !partial && coveragePercent >= 80) {
+            add("Boa cobertura do texto (${coveragePercent}%).")
         }
         if (!partial && hasSpeech && targetSec > 0 &&
             abs(metrics.speechDurationSec - targetSec) <= 30
@@ -110,8 +107,13 @@ fun buildCoachFeedback(
                     "de uma meta de ${formatCoachDuration(targetSec)}."
             )
         }
-        if (hasSpeech && metrics.fillerTotal <= 2) {
-            add("Poucas muletas registradas na transcrição.")
+        if (transcriptReliable && metrics.fillerTotal <= 2) {
+            add("Poucas muletas.")
+        }
+        if (hasSpeech && metrics.sessionDurationSec >
+            metrics.speechDurationSec + 5
+        ) {
+            add("As pausas ficaram fora do ritmo — o wpm considera só o tempo de fala.")
         }
         if (isEmpty()) {
             add(
@@ -124,11 +126,13 @@ fun buildCoachFeedback(
     }
 
     val adjust = buildList {
-        add(
-            "A transcrição não está confiável para verificar palavras, " +
-                "cobertura ou muletas; confira o que você realmente disse " +
-                "antes de aplicar estas orientações."
-        )
+        if (!transcriptReliable) {
+            add(
+                "A transcrição não está confiável para verificar palavras, " +
+                    "cobertura ou muletas; confira o que você realmente disse " +
+                    "antes de aplicar estas orientações."
+            )
+        }
         if (!hasSpeech) {
             add("Não recebi fala suficiente para analisar. Verifique o microfone e tente de novo.")
         }
@@ -149,9 +153,8 @@ fun buildCoachFeedback(
         if (lowCoverage) {
             val missing = metrics.missingTerms.take(3).joinToString(", ")
             add(
-                "A transcrição não registrou cerca de ${100 - coveragePercent}% " +
-                    "do texto (estimativa)" +
-                    (if (missing.isNotBlank()) "; confira se disse: $missing." else ".")
+                "Faltou cobrir ${100 - coveragePercent}% do texto" +
+                    if (missing.isNotBlank()) "; verifique: $missing." else "."
             )
         }
         if (manyFillers && topFiller != null) {
@@ -218,7 +221,7 @@ fun buildCoachFeedback(
         adjust = adjust,
         pattern = pattern,
         exercise = exercise,
-        transcriptReliable = false,
+        transcriptReliable = transcriptReliable,
     )
 }
 
