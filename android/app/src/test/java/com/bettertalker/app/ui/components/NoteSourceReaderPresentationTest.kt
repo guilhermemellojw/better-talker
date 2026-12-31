@@ -49,4 +49,12 @@ class NoteSourceReaderPresentationTest {
     fun acaoUsaNomenclaturaConsistente() {
         assertEquals("Consultar fonte", sourceReaderActionLabel())
     }
+
+    @Test
+    fun interpretacaoNaoEhRotuladaComoTextoDaFonte() {
+        assertEquals(
+            "Interpretação — não é o texto da fonte",
+            SOURCE_READER_INTERPRETATION_LABEL,
+        )
+    }
 }

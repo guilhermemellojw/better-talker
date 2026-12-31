@@ -16,7 +16,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
+import com.bettertalker.app.data.bible.BibleReferenceOccurrence
 import com.bettertalker.app.data.publication.PublicationReferenceOccurrence
+import java.net.URLDecoder
 import java.net.URLEncoder
 
 /** Blocos markdown (títulos, N/I, listas, checklist, citação). Compartilhado editor/chat. */
@@ -168,13 +170,143 @@ fun parseBlocks(md: String): List<MdBlock> {
     return out
 }
 
-/** UX-REF-1A2 — link bíblico inline já mapeado para o texto-fonte. */
+/** UX-REF-1D — âncora documental do alvo no texto renderizado. */
+data class ReferenceAnchor(
+    val blockIndex: Int,
+    val occurrenceIndex: Int,
+    val start: Int,
+    val endExclusive: Int,
+    val sourceText: String,
+    val messageId: String? = null,
+)
+
+/**
+ * UX-REF-1D — alvo de navegação do chat para um leitor local.
+ *
+ * Carrega somente o endereço/ocorrência exata no texto renderizado; nunca
+ * conteúdo recuperado, versículo ou trecho fabricado. Abrir a referência é
+ * navegação de leitura, não certificado de apoio factual/TRUST.
+ */
+sealed interface ReferenceTarget {
+    val displayLabel: String
+    val anchor: ReferenceAnchor
+
+    data class Bible(
+        val occurrence: BibleReferenceOccurrence,
+        override val anchor: ReferenceAnchor,
+    ) : ReferenceTarget {
+        override val displayLabel: String get() = occurrence.raw
+    }
+
+    data class Publication(
+        val occurrence: PublicationReferenceOccurrence,
+        override val anchor: ReferenceAnchor,
+    ) : ReferenceTarget {
+        override val displayLabel: String get() = occurrence.raw
+    }
+}
+
+/** UX-REF-1A2/1D — link bíblico inline com a ocorrência exata, sem redetecção. */
 data class InlineBibleLink(
     val start: Int,
     val endExclusive: Int,
-    val tag: String,
-    val label: String,
+    val id: String,
+    val occurrence: BibleReferenceOccurrence,
+    val sourceText: String,
+    val blockIndex: Int = 0,
+    val occurrenceIndex: Int = 0,
+) {
+    val label: String get() = occurrence.raw
+}
+
+/** Scheme próprio, sem colisão com links markdown/jw.org. */
+const val BIBLE_LINK_URI_PREFIX = "bettertalker-bible://open?i="
+
+internal fun bibleLinkUri(id: String): String =
+    BIBLE_LINK_URI_PREFIX + URLEncoder.encode(id, "UTF-8")
+
+internal fun InlineBibleLink.toReferenceTarget(
+    messageId: String? = null,
+): ReferenceTarget = ReferenceTarget.Bible(
+    occurrence = occurrence,
+    anchor = ReferenceAnchor(
+        blockIndex = blockIndex,
+        occurrenceIndex = occurrenceIndex,
+        start = start,
+        endExclusive = endExclusive,
+        sourceText = sourceText,
+        messageId = messageId,
+    ),
 )
+
+internal fun PublicationDisplayLink.toReferenceTarget(
+    messageId: String? = null,
+): ReferenceTarget = ReferenceTarget.Publication(
+    occurrence = occurrence,
+    anchor = ReferenceAnchor(
+        blockIndex = blockIndex,
+        occurrenceIndex = occurrenceIndex,
+        start = start,
+        endExclusive = endExclusive,
+        sourceText = sourceText,
+        messageId = messageId,
+    ),
+)
+
+internal fun isValidBibleSpan(
+    start: Int,
+    endExclusive: Int,
+    raw: String,
+    sourceText: String,
+): Boolean {
+    if (raw.isBlank()) return false
+    if (start < 0 || endExclusive <= start) return false
+    if (endExclusive > sourceText.length) return false
+    return sourceText.substring(start, endExclusive) == raw
+}
+
+internal fun bibleDisplayLinks(
+    sourceText: String,
+    occurrences: List<BibleReferenceOccurrence>,
+    blockIndex: Int = 0,
+): List<InlineBibleLink> = occurrences.mapIndexedNotNull { index, occurrence ->
+    if (!isValidBibleSpan(
+            occurrence.start,
+            occurrence.endExclusive,
+            occurrence.raw,
+            sourceText,
+        )
+    ) return@mapIndexedNotNull null
+    InlineBibleLink(
+        start = occurrence.start,
+        endExclusive = occurrence.endExclusive,
+        id = "b:$blockIndex:$index",
+        occurrence = occurrence,
+        sourceText = sourceText,
+        blockIndex = blockIndex,
+        occurrenceIndex = index,
+    )
+}
+
+/**
+ * Resolve a URI de referência exclusivamente pelo id no mapa da mensagem
+ * renderizada. Ids desconhecidos/adulterados nunca viram alvo por
+ * redetecção de texto.
+ */
+internal fun referenceIdFromUri(uri: String): String? {
+    if (!uri.startsWith(BIBLE_LINK_URI_PREFIX) &&
+        !uri.startsWith(PUBLICATION_LINK_URI_PREFIX)
+    ) return null
+    val encoded = uri.substringAfter("?i=", "")
+    if (encoded.isBlank()) return null
+    return runCatching { URLDecoder.decode(encoded, "UTF-8") }.getOrNull()
+        ?.takeIf { it.isNotBlank() }
+}
+
+internal fun referenceTargetFromUri(
+    uri: String,
+    targetsById: Map<String, ReferenceTarget>,
+): ReferenceTarget? = referenceIdFromUri(uri)?.let { targetsById[it] }
 
 /** UX-REF-1B.3 — link de publicação inline já mapeado para o texto-fonte. */
 data class PublicationDisplayLink(
@@ -344,7 +476,7 @@ fun buildInline(
         val url = if (publication != null) {
             publicationLinkUri(publication.id)
         } else {
-            "bettertalker-bible://open?ref=${bible!!.tag}"
+            bibleLinkUri(bible!!.id)
         }
         withLink(LinkAnnotation.Url(url, linkStyles())) { append(s) }
     }
@@ -374,7 +506,21 @@ fun buildInline(
     // o span corresponde exatamente à ocorrência e ao texto-fonte. Spans
     // inválidos viram texto comum (nunca link para conteúdo errado).
     val validBibleLinks = bibleLinks.filter { link ->
-        link.start >= 0 && link.endExclusive > link.start && link.endExclusive <= text.length
+        link.sourceText == text &&
+            link.start == link.occurrence.start &&
+            link.endExclusive == link.occurrence.endExclusive &&
+            link.blockIndex >= 0 &&
+            link.occurrenceIndex >= 0 &&
+            link.id == "b:${link.blockIndex}:${link.occurrenceIndex}" &&
+            isValidBibleSpan(
+                link.start,
+                link.endExclusive,
+                link.occurrence.raw,
+                text,
+            )
+    }
+    val uniqueBibleLinks = validBibleLinks.filter { link ->
+        validBibleLinks.count { it.id == link.id } == 1
     }
     val validPublicationLinks = publicationLinks.filter { link ->
         // P5 — identidade exata da ocorrência: offsets visuais e identificador
@@ -406,7 +552,7 @@ fun buildInline(
     val droppedBible = mutableSetOf<InlineBibleLink>()
     val droppedPublication = mutableSetOf<PublicationDisplayLink>()
     val allSpans = uniquePublicationLinks.map { Triple(it.start, it.endExclusive, it) } +
-        validBibleLinks.map { Triple(it.start, it.endExclusive, it) }
+        uniqueBibleLinks.map { Triple(it.start, it.endExclusive, it) }
     for (a in allSpans) {
         for (b in allSpans) {
             if (a === b) continue
@@ -429,7 +575,7 @@ fun buildInline(
     }
 
     val allowedPublicationLinks = uniquePublicationLinks.filter { it !in droppedPublication }
-    val allowedBibleLinks = validBibleLinks.filter { it !in droppedBible }
+    val allowedBibleLinks = uniqueBibleLinks.filter { it !in droppedBible }
 
     val bibleLinksByStart = allowedBibleLinks.associateBy { it.start }
     val publicationLinksByStart = allowedPublicationLinks.associateBy { it.start }

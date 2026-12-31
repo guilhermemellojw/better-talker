@@ -6,6 +6,8 @@ import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -41,6 +44,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.TextUnit
@@ -54,6 +61,14 @@ import com.bettertalker.app.ui.stage.StageBg
 import com.bettertalker.app.ui.stage.StageDim
 import com.bettertalker.app.ui.stage.StageFg
 
+/** Título efetivo do leitor: passagem real > rótulo do alvo clicado > "Leitura". */
+internal fun bibleReaderDisplayTitle(
+    passageDisplayRef: String?,
+    referenceLabel: String?,
+): String = passageDisplayRef?.takeIf { it.isNotBlank() }
+    ?: referenceLabel?.takeIf { it.isNotBlank() }
+    ?: "Leitura"
+
 /**
  * v5.2 — leitor TNM na Tribuna (bottom sheet). Mesmo conteúdo do overlay do
  * Palco; fecha sem alterar o estado da tela de origem.
@@ -63,6 +78,7 @@ import com.bettertalker.app.ui.stage.StageFg
 fun BibleReaderSheet(
     vm: BibleReaderViewModel,
     onOpenLibrary: () -> Unit,
+    referenceLabel: String? = null,
 ) {
     val state by vm.state.collectAsState()
     if (!state.visible) return
@@ -76,6 +92,7 @@ fun BibleReaderSheet(
             onSpeak = vm::toggleSpeak,
             onClose = vm::close,
             onOpenLibrary = onOpenLibrary,
+            referenceLabel = referenceLabel,
             modifier = Modifier
                 .fillMaxWidth()
                 .fillMaxHeight(0.92f)
@@ -92,6 +109,7 @@ fun BibleReaderSheet(
 fun BibleReaderOverlay(
     vm: BibleReaderViewModel,
     onOpenLibrary: () -> Unit,
+    referenceLabel: String? = null,
 ) {
     val state by vm.state.collectAsState()
     if (!state.visible) return
@@ -108,6 +126,7 @@ fun BibleReaderOverlay(
                 onSpeak = vm::toggleSpeak,
                 onClose = vm::close,
                 onOpenLibrary = onOpenLibrary,
+                referenceLabel = referenceLabel,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 24.dp, vertical = 16.dp),
@@ -121,12 +140,14 @@ fun BibleReaderOverlay(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BibleReaderContent(
     state: BibleReaderUiState,
     onSpeak: () -> Unit,
     onClose: () -> Unit,
     onOpenLibrary: () -> Unit,
+    referenceLabel: String? = null,
     modifier: Modifier = Modifier,
     large: Boolean = false,
     background: Color? = null,
@@ -152,11 +173,12 @@ private fun BibleReaderContent(
             ) {
                 Column(Modifier.weight(1f)) {
                     Text(
-                        passage?.displayRef?.ifBlank { "Leitura" } ?: "Leitura",
+                        bibleReaderDisplayTitle(passage?.displayRef, referenceLabel),
                         color = fg,
                         fontSize = titleSize,
                         fontWeight = FontWeight.Bold,
                         lineHeight = (titleSize.value * 1.2f).sp,
+                        modifier = Modifier.semantics { heading() },
                     )
                     if (passage != null && passage.sourceLabel.isNotBlank()) {
                         Text(
@@ -173,7 +195,10 @@ private fun BibleReaderContent(
             HorizontalDivider(Modifier.padding(vertical = 8.dp), color = dm.copy(alpha = 0.35f))
             when {
                 state.loading -> Row(
-                    Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 24.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -183,7 +208,9 @@ private fun BibleReaderContent(
                 state.error != null -> Text(
                     state.error,
                     color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.padding(vertical = 16.dp),
+                    modifier = Modifier
+                        .padding(vertical = 16.dp)
+                        .semantics { liveRegion = LiveRegionMode.Assertive },
                 )
                 passage != null -> BiblePassageBody(
                     passage = passage,
@@ -198,9 +225,10 @@ private fun BibleReaderContent(
             }
             if (passage != null && passage.verses.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
-                Row(
+                FlowRow(
                     Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.Center,
                 ) {
                     TextButton(onClick = onSpeak) {
                         Text(if (state.speaking) "■ Parar" else "▶ Ouvir", color = ac)
@@ -212,7 +240,6 @@ private fun BibleReaderContent(
                             }
                         },
                     ) { Text("Copiar", color = ac) }
-                    Spacer(Modifier.weight(1f))
                     TextButton(onClick = onClose) { Text("Fechar", color = dm) }
                 }
             }
@@ -250,6 +277,7 @@ private fun BiblePassageBody(
                     dim
                 },
                 style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
         }
         passage.warning
@@ -299,7 +327,7 @@ private fun VerseRow(
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.End,
-                modifier = Modifier.width(30.dp),
+                modifier = Modifier.widthIn(min = 30.dp),
             )
             Spacer(Modifier.width(8.dp))
             Text(

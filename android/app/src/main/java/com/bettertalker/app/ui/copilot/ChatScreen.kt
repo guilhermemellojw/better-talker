@@ -183,17 +183,21 @@ import com.bettertalker.app.data.voice.PttSttChoice
 import com.bettertalker.app.data.voice.VoiceInputState
 import com.bettertalker.app.ui.components.MdBlock
 import com.bettertalker.app.ui.components.PasteDestination
+import com.bettertalker.app.ui.components.BIBLE_LINK_URI_PREFIX
 import com.bettertalker.app.ui.components.PublicationDisplayLink
 import com.bettertalker.app.ui.components.PUBLICATION_LINK_URI_PREFIX
+import com.bettertalker.app.ui.components.ReferenceTarget
+import com.bettertalker.app.ui.components.bibleDisplayLinks
 import com.bettertalker.app.ui.components.publicationDisplayLinks
+import com.bettertalker.app.ui.components.referenceIdFromUri
+import com.bettertalker.app.ui.components.referenceTargetFromUri
+import com.bettertalker.app.ui.components.toReferenceTarget
 import com.bettertalker.app.ui.components.PastePreviewSheet
 import com.bettertalker.app.ui.components.PasteSheetRequest
 import com.bettertalker.app.ui.components.inline
 import com.bettertalker.app.ui.components.InlineBibleLink
 import com.bettertalker.app.ui.components.parseBlocks
 import kotlinx.coroutines.delay
-import java.net.URLDecoder
-import java.net.URLEncoder
 import kotlinx.coroutines.launch
 
 /**
@@ -228,6 +232,8 @@ fun ChatScreen(
     onOpenBibleReference: ((BibleReferenceOccurrence) -> Unit)? = null,
     /** UX-REF-1B.3-B1: abre uma referência de publicação. */
     onOpenPublicationReference: ((PublicationDisplayLink) -> Unit)? = null,
+    /** UX-REF-1D: alvo exato com âncora para o host abrir o leitor local. */
+    onOpenReference: ((ReferenceTarget) -> Unit)? = null,
     /** v4.0: PTT; null mantém o microfone legado (sem uso nas rotas atuais). */
     pttState: PttState? = null,
     pttPartial: String = "",
@@ -1326,6 +1332,7 @@ fun ChatScreen(
                                         onAttachS34 = { showAttach = true },
                                         onOpenBibleReference = onOpenBibleReference,
                                         onOpenPublicationReference = onOpenPublicationReference,
+                                        onOpenReference = onOpenReference,
                                         // #26-fix-c: preenche o composer e marca a
                                         // pergunta — o envio substitui a antiga.
                                         onEdit = { edited ->
@@ -1551,6 +1558,10 @@ fun ChatScreen(
                                         onOpenNote = onOpenNote ?: onOpenEditor,
                                         onAttachS34 = { showAttach = true },
                                         onOpenBibleReference = onOpenBibleReference
+                                            ?.takeIf { turn.phase == TurnPhase.DONE },
+                                        onOpenPublicationReference = onOpenPublicationReference
+                                            ?.takeIf { turn.phase == TurnPhase.DONE },
+                                        onOpenReference = onOpenReference
                                             ?.takeIf { turn.phase == TurnPhase.DONE },
                                     )
                                 }
@@ -1797,6 +1808,8 @@ private fun MessageBubble(
     onOpenBibleReference: ((BibleReferenceOccurrence) -> Unit)? = null,
     /** UX-REF-1B.3-B1: referências de publicação clicáveis. */
     onOpenPublicationReference: ((PublicationDisplayLink) -> Unit)? = null,
+    /** UX-REF-1D: alvo exato com âncora para o host abrir o leitor local. */
+    onOpenReference: ((ReferenceTarget) -> Unit)? = null,
     /** #22-fix (P2): ações da mensagem renderizadas DENTRO do item (canto). */
     actions: (@Composable (Modifier) -> Unit)? = null,
 ) {
@@ -1809,7 +1822,13 @@ private fun MessageBubble(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
                     modifier = Modifier.widthIn(max = 320.dp)
                 ) {
-                    ChatMessageText(item.text, Modifier.padding(horizontal = 14.dp, vertical = 10.dp), onOpenPublicationReference = onOpenPublicationReference)
+                    ChatMessageText(
+                        item.text,
+                        Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        onOpenBibleReference = onOpenBibleReference,
+                        onOpenPublicationReference = onOpenPublicationReference,
+                        onOpenReference = onOpenReference,
+                    )
                 }
                 // #26-fix-c: ⋮ discreto da pergunta (Editar pergunta).
                 if (onEdit != null) {
@@ -1911,6 +1930,7 @@ private fun MessageBubble(
                         leadingMark = assistantInlineMark(),
                         onOpenBibleReference = onOpenBibleReference,
                         onOpenPublicationReference = onOpenPublicationReference,
+                        onOpenReference = onOpenReference,
                         cardActions = if (card != null) {
                             {
                                 // M2a: card aninhado entra com fade + expand
@@ -3141,6 +3161,20 @@ internal fun cleanBlocks(blocks: List<MdBlock>): List<MdBlock> = blocks.map { b 
     }
 }
 
+private data class BlockReferenceLinks(
+    val bibleLinks: List<InlineBibleLink> = emptyList(),
+    val publicationLinks: List<PublicationDisplayLink> = emptyList(),
+)
+
+private fun MdBlock.referenceText(): String? = when (this) {
+    is MdBlock.Title -> text
+    is MdBlock.Quote -> text
+    is MdBlock.Bullet -> text
+    is MdBlock.Check -> text
+    is MdBlock.Para -> text
+    else -> null
+}
+
 /** Texto formatado do assistente (markdown próprio, selecionável). */
 @Composable
 fun ChatMessageText(
@@ -3153,6 +3187,8 @@ fun ChatMessageText(
     onOpenBibleReference: ((BibleReferenceOccurrence) -> Unit)? = null,
     /** UX-REF-1B.3-B1: referências de publicação detectadas viram links. */
     onOpenPublicationReference: ((PublicationDisplayLink) -> Unit)? = null,
+    /** UX-REF-1D: alvo exato com âncora para o host abrir o leitor local. */
+    onOpenReference: ((ReferenceTarget) -> Unit)? = null,
     /** Card-first: ações renderizadas dentro do disclosure `<texto-do-card>`. */
     cardActions: (@Composable () -> Unit)? = null,
 ) {
@@ -3162,69 +3198,74 @@ fun ChatMessageText(
     val hasSuggestion = remember(md) { stripSuggestionTags(md).hasSuggestion }
     val blocks = remember(md) { cleanBlocks(parseBlocks(md)) }
     val systemUriHandler = LocalUriHandler.current
-    val publicationLinksById = remember(blocks, onOpenPublicationReference) {
-        if (onOpenPublicationReference == null) emptyMap()
-        else blocks.flatMapIndexed { blockIndex, block ->
-            val text = when (block) {
-                is MdBlock.Title -> block.text
-                is MdBlock.Quote -> block.text
-                is MdBlock.Bullet -> block.text
-                is MdBlock.Check -> block.text
-                is MdBlock.Para -> block.text
-                else -> ""
+    val referenceLinks = remember(blocks) {
+        blocks.mapIndexed { blockIndex, block ->
+            val text = block.referenceText().orEmpty()
+            if (text.isBlank()) {
+                BlockReferenceLinks()
+            } else {
+                BlockReferenceLinks(
+                    bibleLinks = bibleDisplayLinks(
+                        sourceText = text,
+                        occurrences = BibleReferenceSpanDetector.detect(text),
+                        blockIndex = blockIndex,
+                    ),
+                    publicationLinks = publicationDisplayLinks(
+                        sourceText = text,
+                        occurrences = PublicationReferenceSpanDetector.detect(text),
+                        blockIndex = blockIndex,
+                    ),
+                )
             }
-            if (text.isBlank()) emptyList()
-            else publicationDisplayLinks(
-                sourceText = text,
-                occurrences = PublicationReferenceSpanDetector.detect(text),
-                blockIndex = blockIndex,
-            )
-        }.associateBy { it.id }
+        }
     }
-    val hasPublicationLinks = publicationLinksById.isNotEmpty() && onOpenPublicationReference != null
-    val combinedUriHandler = remember(systemUriHandler, onOpenBibleReference, onOpenPublicationReference, publicationLinksById) {
+    val publicationLinksById = remember(referenceLinks) {
+        referenceLinks.flatMap { it.publicationLinks }.associateBy { it.id }
+    }
+    val targetsById = remember(referenceLinks) {
+        referenceLinks.flatMap { links ->
+            links.bibleLinks.map { it.id to it.toReferenceTarget() } +
+                links.publicationLinks.map { it.id to it.toReferenceTarget() }
+        }.toMap()
+    }
+    val hasBibleLinks = referenceLinks.any { it.bibleLinks.isNotEmpty() } &&
+        (onOpenReference != null || onOpenBibleReference != null)
+    val hasPublicationLinks = publicationLinksById.isNotEmpty() &&
+        (onOpenReference != null || onOpenPublicationReference != null)
+    val hasLinks = hasBibleLinks || hasPublicationLinks
+    val combinedUriHandler = remember(
+        systemUriHandler,
+        onOpenReference,
+        onOpenBibleReference,
+        onOpenPublicationReference,
+        targetsById,
+        publicationLinksById,
+    ) {
         object : UriHandler {
             override fun openUri(uri: String) {
-                if (uri.startsWith("bettertalker-bible://open?ref=")) {
-                    val raw = runCatching {
-                        URLDecoder.decode(uri.substringAfter("ref="), "UTF-8")
-                    }.getOrNull()
-                    val occurrence = raw
-                        ?.let { BibleReferenceSpanDetector.detect(it).firstOrNull() }
-                    if (occurrence != null && onOpenBibleReference != null) {
-                        onOpenBibleReference(occurrence)
-                    } else {
-                        systemUriHandler.openUri(uri)
-                    }
-                } else if (uri.startsWith(PUBLICATION_LINK_URI_PREFIX)) {
-                    val rawId = runCatching {
-                        URLDecoder.decode(uri.substringAfter("i="), "UTF-8")
-                    }.getOrNull()
-                    val link = rawId?.let { publicationLinksById[it] }
-                    if (link != null && onOpenPublicationReference != null) {
-                        onOpenPublicationReference(link)
-                    }
-                    // id desconhecido ou callback ausente: não repassar ao sistema.
-                } else {
+                val isReferenceScheme = uri.startsWith(BIBLE_LINK_URI_PREFIX) ||
+                    uri.startsWith(PUBLICATION_LINK_URI_PREFIX)
+                if (!isReferenceScheme) {
                     systemUriHandler.openUri(uri)
+                    return
+                }
+                val id = referenceIdFromUri(uri) ?: return
+                val target = referenceTargetFromUri(uri, targetsById) ?: return
+                if (onOpenReference != null) {
+                    onOpenReference(target)
+                    return
+                }
+                when (target) {
+                    is ReferenceTarget.Bible ->
+                        onOpenBibleReference?.invoke(target.occurrence)
+                    is ReferenceTarget.Publication -> {
+                        val link = publicationLinksById[id]
+                        if (link != null) onOpenPublicationReference?.invoke(link)
+                    }
                 }
             }
         }
     }
-    val hasBibleLinks = remember(blocks, onOpenBibleReference) {
-        onOpenBibleReference != null && blocks.any { block ->
-            val text = when (block) {
-                is MdBlock.Title -> block.text
-                is MdBlock.Quote -> block.text
-                is MdBlock.Bullet -> block.text
-                is MdBlock.Check -> block.text
-                is MdBlock.Para -> block.text
-                else -> ""
-            }
-            text.isNotBlank() && BibleReferenceSpanDetector.detect(text).isNotEmpty()
-        }
-    }
-    val hasLinks = hasBibleLinks || hasPublicationLinks
     val body: @Composable () -> Unit = {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             if (hasSuggestion) {
@@ -3259,36 +3300,7 @@ fun ChatMessageText(
                 }
                 // #20-fix-a/3.4: o card é um disclosure; as ações só existem
                 // dentro dele e nunca aparecem antes do "Ver".
-                val blockText = when (block) {
-                    is MdBlock.Title -> block.text
-                    is MdBlock.Quote -> block.text
-                    is MdBlock.Bullet -> block.text
-                    is MdBlock.Check -> block.text
-                    is MdBlock.Para -> block.text
-                    else -> ""
-                }
-                val detectedBibleRefs = remember(blockText) {
-                    if (blockText.isBlank()) emptyList()
-                    else BibleReferenceSpanDetector.detect(blockText)
-                }
-                val bibleLinks = remember(detectedBibleRefs) {
-                    detectedBibleRefs.map { occ ->
-                        InlineBibleLink(
-                            start = occ.start,
-                            endExclusive = occ.endExclusive,
-                            tag = URLEncoder.encode(occ.raw, "UTF-8"),
-                            label = occ.raw,
-                        )
-                    }
-                }
-                val publicationLinksForBlock = remember(blockText, blockIndex) {
-                    if (blockText.isBlank()) emptyList()
-                    else publicationDisplayLinks(
-                        sourceText = blockText,
-                        occurrences = PublicationReferenceSpanDetector.detect(blockText),
-                        blockIndex = blockIndex,
-                    )
-                }
+                val links = referenceLinks[blockIndex]
                 RenderBlock(
                     block = block,
                     mark = mark,
@@ -3299,8 +3311,18 @@ fun ChatMessageText(
                     } else {
                         null
                     },
-                    bibleLinks = if (onOpenBibleReference != null) bibleLinks else emptyList(),
-                    publicationLinks = if (onOpenPublicationReference != null) publicationLinksForBlock else emptyList(),
+                    bibleLinks = if (onOpenReference != null || onOpenBibleReference != null) {
+                        links.bibleLinks
+                    } else {
+                        emptyList()
+                    },
+                    publicationLinks = if (
+                        onOpenReference != null || onOpenPublicationReference != null
+                    ) {
+                        links.publicationLinks
+                    } else {
+                        emptyList()
+                    },
                 )
             }
         }

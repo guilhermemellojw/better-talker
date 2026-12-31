@@ -1490,9 +1490,17 @@ private fun NoteChatHost(
     var publicationReaderState by androidx.compose.runtime.remember(session.noteId) {
         androidx.compose.runtime.mutableStateOf<com.bettertalker.app.ui.components.NoteSourceReaderState?>(null)
     }
+    var bibleReferenceLabel by androidx.compose.runtime.remember(session.noteId) {
+        androidx.compose.runtime.mutableStateOf<String?>(null)
+    }
+    var publicationReferenceLabel by androidx.compose.runtime.remember(session.noteId) {
+        androidx.compose.runtime.mutableStateOf<String?>(null)
+    }
     androidx.compose.runtime.LaunchedEffect(session.noteId) {
         publicationNotice = null
         publicationReaderState = null
+        bibleReferenceLabel = null
+        publicationReferenceLabel = null
     }
     val publicationOpenCoordinator = androidx.compose.runtime.remember(
         session.noteId,
@@ -1817,17 +1825,26 @@ private fun NoteChatHost(
         }) else null,
         onOpenEditor = onOpenEditor,
         onNavigate = navigateFromChat,
-        onOpenBibleReference = { occurrence ->
-            bibleOpenCoordinator.open(occurrence) { bibleResolver.resolve(it) }
-        },
-        onOpenPublicationReference = { link ->
-            publicationNotice = null
-            publicationReaderState = null
-            publicationOpenCoordinator.open(link.occurrence, link.sourceText) { occ, src ->
-                publicationResolver.resolve(
-                    occurrence = occ,
-                    sourceText = src,
-                )
+        onOpenReference = { target ->
+            when (target) {
+                is com.bettertalker.app.ui.components.ReferenceTarget.Bible -> {
+                    bibleReferenceLabel = target.displayLabel
+                    bibleOpenCoordinator.open(target.occurrence) { bibleResolver.resolve(it) }
+                }
+                is com.bettertalker.app.ui.components.ReferenceTarget.Publication -> {
+                    publicationReferenceLabel = target.displayLabel
+                    publicationNotice = null
+                    publicationReaderState = null
+                    publicationOpenCoordinator.open(
+                        target.occurrence,
+                        target.anchor.sourceText,
+                    ) { occ, src ->
+                        publicationResolver.resolve(
+                            occurrence = occ,
+                            sourceText = src,
+                        )
+                    }
+                }
             }
         },
         practiceContext = practiceContext,
@@ -1861,6 +1878,7 @@ private fun NoteChatHost(
             bibleVm.close()
             nav.navigate(Routes.library(session.noteId))
         },
+        referenceLabel = bibleReferenceLabel,
     )
     bibleNotice?.let { notice ->
         androidx.compose.material3.AlertDialog(
@@ -1925,11 +1943,16 @@ private fun NoteChatHost(
     publicationReaderState?.let { state ->
         com.bettertalker.app.ui.components.NoteSourceReaderSheet(
             state = state,
-            onDismiss = { publicationReaderState = null },
+            onDismiss = {
+                publicationReaderState = null
+                publicationReferenceLabel = null
+            },
             onOpenLibrary = {
                 publicationReaderState = null
+                publicationReferenceLabel = null
                 nav.navigate(Routes.library(session.noteId))
             },
+            referenceLabel = publicationReferenceLabel,
         )
     }
     }

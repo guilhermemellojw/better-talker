@@ -25,7 +25,9 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,10 @@ internal fun sourceReaderStatusLabel(content: SourceReaderContent): String = whe
 
 /** Ação primária do leitor, com nomenclatura consistente. */
 internal fun sourceReaderActionLabel(): String = "Consultar fonte"
+
+/** TRUST: interpretação não é texto documental da fonte. */
+internal const val SOURCE_READER_INTERPRETATION_LABEL =
+    "Interpretação — não é o texto da fonte"
 
 /** Estado do reader aberto a partir do sheet de fontes da nota/S-34. */
 sealed interface NoteSourceReaderState {
@@ -78,6 +84,7 @@ fun NoteSourceReaderSheet(
     state: NoteSourceReaderState,
     onDismiss: () -> Unit,
     onOpenLibrary: () -> Unit,
+    referenceLabel: String? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
@@ -93,7 +100,7 @@ fun NoteSourceReaderSheet(
                     "Fonte citada",
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).semantics { heading() },
                 )
                 IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, "Fechar fonte")
@@ -103,13 +110,20 @@ fun NoteSourceReaderSheet(
             when (state) {
                 is NoteSourceReaderState.Loading -> {
                     Row(
-                        Modifier.fillMaxWidth().height(140.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .height(140.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator()
                         Spacer(Modifier.padding(horizontal = 6.dp))
-                        Text("Abrindo fonte…")
+                        Text(
+                            referenceLabel?.takeIf { it.isNotBlank() }
+                                ?.let { "Abrindo fonte: $it…" }
+                                ?: "Abrindo fonte…",
+                        )
                     }
                 }
 
@@ -117,7 +131,9 @@ fun NoteSourceReaderSheet(
                     Text(
                         state.message,
                         color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(vertical = 8.dp),
+                        modifier = Modifier
+                            .padding(vertical = 8.dp)
+                            .semantics { liveRegion = LiveRegionMode.Assertive },
                     )
                     TextButton(onClick = onOpenLibrary) { Text(sourceReaderActionLabel()) }
                 }
@@ -160,7 +176,10 @@ private fun ReaderContent(
             } else {
                 MaterialTheme.colorScheme.onSurfaceVariant
             },
-            modifier = Modifier.semantics { heading() },
+            modifier = Modifier.semantics {
+                heading()
+                liveRegion = LiveRegionMode.Polite
+            },
         )
         if (content.referenceLabel.isNotBlank()) {
             Text(
@@ -177,6 +196,12 @@ private fun ReaderContent(
             )
         }
         content.interpretation?.takeIf { it.isNotBlank() }?.let {
+            Text(
+                SOURCE_READER_INTERPRETATION_LABEL,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 8.dp),
+            )
             Text(
                 it,
                 style = MaterialTheme.typography.labelSmall,

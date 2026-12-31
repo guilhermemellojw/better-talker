@@ -2,6 +2,8 @@ package com.bettertalker.app.ui.components
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.LinkAnnotation
+import com.bettertalker.app.data.bible.BibleReferenceOccurrence
+import com.bettertalker.app.data.bible.BibleReferenceSpanDetector
 import com.bettertalker.app.data.publication.PublicationReferenceOccurrence
 import com.bettertalker.app.data.publication.PublicationReferenceSpanDetector
 import org.junit.Assert.assertEquals
@@ -54,14 +56,10 @@ class BuildInlinePublicationTest {
     @Test
     fun publicacaoEBibliaCoexistemEmSpansDisjuntos() {
         val text = "Leia João 3:16 e Achegue-se a Jeová."
-        val bibleToken = "João 3:16"
-        val bibleStart = text.indexOf(bibleToken)
-        val bible = InlineBibleLink(
-            start = bibleStart,
-            endExclusive = bibleStart + bibleToken.length,
-            tag = "Jo%C3%A3o%203%3A16",
-            label = bibleToken,
-        )
+        val bible = bibleDisplayLinks(
+            text,
+            BibleReferenceSpanDetector.detect(text),
+        ).single()
         val pub = publicationDisplayLinks(text, listOf(occurrence(text, "Achegue-se a Jeová"))).single()
 
         val annotated = buildInline(text, bibleLinks = listOf(bible), publicationLinks = listOf(pub))
@@ -69,7 +67,7 @@ class BuildInlinePublicationTest {
 
         val links = annotated.getLinkAnnotations(0, annotated.length)
         assertEquals(2, links.size)
-        assertTrue(links.any { (it.item as LinkAnnotation.Url).url.startsWith("bettertalker-bible://") })
+        assertTrue(links.any { (it.item as LinkAnnotation.Url).url.startsWith(BIBLE_LINK_URI_PREFIX) })
         assertTrue(links.any { (it.item as LinkAnnotation.Url).url.startsWith(PUBLICATION_LINK_URI_PREFIX) })
     }
 
@@ -77,12 +75,17 @@ class BuildInlinePublicationTest {
     fun spansIdenticosSaoRejeitados() {
         val text = "Achegue-se a Jeová"
         val pub = publicationDisplayLinks(text, listOf(occurrence(text, text)))
-        val bible = InlineBibleLink(
+        val bibleOccurrence = BibleReferenceOccurrence(
+            raw = text,
             start = 0,
             endExclusive = text.length,
-            tag = "x",
-            label = text,
+            book = "Mateus",
+            chapter = 1,
+            verses = listOf(1),
+            chapterOnly = false,
+            canonicalRefs = listOf("Mateus 1:1"),
         )
+        val bible = bibleDisplayLinks(text, listOf(bibleOccurrence)).single()
 
         val annotated = buildInline(text, bibleLinks = listOf(bible), publicationLinks = pub)
         val links = annotated.getLinkAnnotations(0, annotated.length)

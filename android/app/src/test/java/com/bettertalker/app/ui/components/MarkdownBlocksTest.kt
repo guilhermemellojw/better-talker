@@ -6,6 +6,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import com.bettertalker.app.data.bible.BibleReferenceSpanDetector
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -243,78 +244,76 @@ class MarkdownBlocksTest {
     fun linkBiblicoPreservaTextoEAnotacao() {
         val text = "Leia Mateus 24:14 hoje."
         val start = text.indexOf("Mateus 24:14")
-        val a = buildInline(
-            text,
-            bibleLinks = listOf(
-                InlineBibleLink(
-                    start = start,
-                    endExclusive = start + "Mateus 24:14".length,
-                    tag = "bible:test",
-                    label = "Mateus 24:14",
-                ),
-            ),
-        )
+        val occurrence = BibleReferenceSpanDetector.detect(text).first()
+        val link = bibleDisplayLinks(text, listOf(occurrence)).single()
+        val a = buildInline(text, bibleLinks = listOf(link))
         assertEquals(text, a.text)
-        val link = a.getLinkAnnotations(0, a.length).single()
-        assertEquals(start, link.start)
-        assertEquals(start + "Mateus 24:14".length, link.end)
+        val rendered = a.getLinkAnnotations(0, a.length).single()
+        assertEquals(start, rendered.start)
+        assertEquals(start + "Mateus 24:14".length, rendered.end)
         assertEquals(
-            "bettertalker-bible://open?ref=bible:test",
-            (link.item as LinkAnnotation.Url).url,
+            bibleLinkUri(link.id),
+            (rendered.item as LinkAnnotation.Url).url,
         )
+        assertTrue((rendered.item as LinkAnnotation.Url).url.startsWith(BIBLE_LINK_URI_PREFIX))
+        assertEquals(occurrence, link.occurrence)
+        assertEquals(text, link.sourceText)
+        assertEquals(0, link.blockIndex)
+        assertEquals(0, link.occurrenceIndex)
     }
 
     @Test
     fun linkBiblicoEmNegritoMantemEstilo() {
-        val a = buildInline(
-            "**Mateus 24:14**",
-            bibleLinks = listOf(
-                InlineBibleLink(2, 14, "bible:bold", "Mateus 24:14"),
-            ),
-        )
+        val text = "**Mateus 24:14**"
+        val link = bibleDisplayLinks(
+            text,
+            BibleReferenceSpanDetector.detect(text),
+        ).single()
+        val a = buildInline(text, bibleLinks = listOf(link))
         assertEquals("Mateus 24:14", a.text)
-        val link = a.getLinkAnnotations(0, a.length).single()
-        assertEquals(0, link.start)
-        assertEquals(12, link.end)
-        assertTrue((link.item as LinkAnnotation.Url).url.startsWith("bettertalker-bible://open?ref="))
+        val rendered = a.getLinkAnnotations(0, a.length).single()
+        assertEquals(0, rendered.start)
+        assertEquals(12, rendered.end)
+        assertTrue(
+            (rendered.item as LinkAnnotation.Url).url.startsWith(BIBLE_LINK_URI_PREFIX),
+        )
         assertTrue(a.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
     }
 
     @Test
     fun multiplosLinksBiblicosNaMesmaLinha() {
         val text = "Mateus 24:14 e Salmo 37:10, 11."
-        val first = text.indexOf("Mateus 24:14")
-        val second = text.indexOf("Salmo 37:10, 11")
-        val a = buildInline(
-            text,
-            bibleLinks = listOf(
-                InlineBibleLink(first, first + 12, "bible:1", "Mateus 24:14"),
-                InlineBibleLink(second, second + 15, "bible:2", "Salmo 37:10, 11"),
-            ),
-        )
+        val occs = BibleReferenceSpanDetector.detect(text)
+        val bibleLinks = bibleDisplayLinks(text, occs)
+        assertEquals(2, bibleLinks.size)
+        val a = buildInline(text, bibleLinks = bibleLinks)
         val links = a.getLinkAnnotations(0, a.length)
         assertEquals(2, links.size)
-        assertTrue((links[0].item as LinkAnnotation.Url).url.endsWith("ref=bible:1"))
-        assertTrue((links[1].item as LinkAnnotation.Url).url.endsWith("ref=bible:2"))
+        assertEquals(
+            bibleLinkUri(bibleLinks[0].id),
+            (links[0].item as LinkAnnotation.Url).url,
+        )
+        assertEquals(
+            bibleLinkUri(bibleLinks[1].id),
+            (links[1].item as LinkAnnotation.Url).url,
+        )
     }
 
     @Test
     fun linkBiblicoCoexisteComLinkJw() {
         val text = "Veja [a página](https://jw.org) e Mateus 24:14."
-        val start = text.indexOf("Mateus 24:14")
-        val a = buildInline(
+        val link = bibleDisplayLinks(
             text,
-            bibleLinks = listOf(
-                InlineBibleLink(start, start + 12, "bible:1", "Mateus 24:14"),
-            ),
-        )
+            BibleReferenceSpanDetector.detect(text),
+        ).single()
+        val a = buildInline(text, bibleLinks = listOf(link))
         val links = a.getLinkAnnotations(0, a.length)
         assertEquals(2, links.size)
         assertEquals(2, links.count { it.item is LinkAnnotation.Url })
         assertTrue(links.any { (it.item as LinkAnnotation.Url).url == "https://jw.org" })
         assertTrue(
             links.any {
-                (it.item as LinkAnnotation.Url).url.startsWith("bettertalker-bible://open?ref=")
+                (it.item as LinkAnnotation.Url).url.startsWith(BIBLE_LINK_URI_PREFIX)
             },
         )
         assertEquals("Veja a página e Mateus 24:14.", a.text)
