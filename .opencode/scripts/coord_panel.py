@@ -2281,6 +2281,39 @@ def _seat_dossier_html(seat: dict, project: dict | None = None) -> str:
         f'{note_html}{body}<p class="meta">{link_html}</p></details>')
 
 
+def _seat_cooldown_label(snap: dict, model_label: str) -> str:
+    """Recarga/cooldown real do modelo do assento, se ativo agora."""
+    limits = (snap or {}).get("model_limits")
+    limits = limits if isinstance(limits, dict) else {}
+    model_label = str(model_label or "")
+    if not model_label:
+        return ""
+    info = limits.get(model_label)
+    if not isinstance(info, dict):
+        base = model_label.split("#", 1)[0]
+        info = limits.get(base)
+        if not isinstance(info, dict):
+            for key, candidate in limits.items():
+                if not isinstance(candidate, dict):
+                    continue
+                if str(key).split("#", 1)[0] == base:
+                    info = candidate
+                    break
+    if not isinstance(info, dict):
+        return ""
+    raw = str(info.get("cooldown_until") or "").replace("Z", "+00:00")
+    try:
+        until = datetime.datetime.fromisoformat(raw)
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        return ""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    if until <= now:
+        return ""
+    return _fmt_remaining((until - now).total_seconds())
+
+
 def _coordination_explain_html(coord: dict) -> str:
     coord = coord if isinstance(coord, dict) else {}
     counts = []
@@ -2350,18 +2383,27 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             cls = "avatar worker-doll sleeping dirty"
         else:
             cls = "avatar worker-doll idle"
-        left, top = _legacy_position(index, len(seats), working)
-        desk_x = 100 + index * (560 / max(1, len(seats))) if seats else 100
+        if len(seats) <= 1:
+            seat_x = 50.0
+        else:
+            seat_x = 22.0 + 56.0 * index / (len(seats) - 1)
+        seat_y = 88.0
+        left = f"{seat_x:.2f}%"
+        top = f"{seat_y:.2f}%"
+        desk_cx = seat_x / 100.0 * 760.0
         desks.append(
-            f'<rect x="{desk_x:.0f}" y="214" width="52" height="14" rx="3" '
-            'fill="#a9743f"/>'
-            f'<rect x="{desk_x + 8:.0f}" y="228" width="8" height="30" '
-            'fill="#7d5227"/>'
-            f'<rect x="{desk_x + 36:.0f}" y="228" width="8" height="30" '
-            'fill="#7d5227"/>')
+            f'<g data-svg-desk="{index + 1}">'
+            f'<polygon points="{desk_cx - 38:.0f},266 {desk_cx - 16:.0f},254 '
+            f'{desk_cx + 36:.0f},266 {desk_cx + 14:.0f},279" '
+            'fill="#a9743f" stroke="#6b4527" stroke-width="1"/>'
+            f'<rect x="{desk_cx - 24:.0f}" y="278" width="5" height="24" '
+            'fill="#6b4527"/>'
+            f'<rect x="{desk_cx + 19:.0f}" y="278" width="5" height="24" '
+            'fill="#6b4527"/></g>')
         seat_id = str(seat.get("id") or f"worker-{index + 1}")
         mission_id = str(seat.get("mission_id") or "")
         model_label = _seat_model_label(seat)
+        seat_cooldown = _seat_cooldown_label(snap, model_label)
         if seat.get("role") and seat.get("role_label"):
             role_key = str(seat.get("role"))
             role_label = str(seat.get("role_label"))
@@ -2413,11 +2455,21 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'<span class="doll-role" id="seat-role-{_esc(seat_id)}" '
             f'data-role-label>{_esc(role_label)}</span></button>'
         )
+        cooldown_html = ""
+        if seat_cooldown:
+            cooldown_html = (
+                '<span class="hrm-tile-cooldown" '
+                f'data-seat-cooldown="{_esc(seat_cooldown)}" '
+                f'title="Recarga do modelo {_esc(model_label)} · '
+                f'{_esc(seat_cooldown)}">⏳ {_esc(seat_cooldown)}</span>')
         worker_tiles.append(
-            f'<article class="hrm-worker-tile state-{_esc(state)}" '
+            f'<article class="hrm-worker-tile hrm-iso-seat state-{_esc(state)}" '
             f'data-hrm-worker="{_esc(seat_id)}" '
             f'data-hrm-state="{_esc(state)}" '
-            f'data-role="{_esc(role_key)}">'
+            f'data-role="{_esc(role_key)}" '
+            f'data-seat-x="{seat_x:.2f}%" data-seat-y="{seat_y:.2f}%" '
+            f'data-seat-cooldown="{_esc(seat_cooldown)}" '
+            f'style="--seat-x:{seat_x:.2f}%;--seat-y:{seat_y:.2f}%">'
             '<div class="hrm-tile-top">'
             f'<span class="hrm-tile-name" title="{_esc(seat.get("label") or seat_id)}">'
             f'{_esc(seat.get("label") or seat_id)}</span>'
@@ -2430,6 +2482,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'{_esc(role_label)}</span>'
             f'<span class="mono hrm-tile-model" title="{_esc(model_label)}">'
             f'{_esc(model_label)}</span>'
+            f'{cooldown_html}'
             '</div></article>')
     status_items = []
     timeline_blocks = []
@@ -2577,6 +2630,15 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             '</section>')
     usage = snap.get("usage") or {}
     tokens = usage.get("tokens") or 0
+    palco_tags_html = (
+        f'<span class="hrm-palco-tag palco-board" title="Propostas aguardando">'
+        f'📌 {len(snap.get("pending_proposals") or [])} prop</span>'
+        f'<span class="hrm-palco-tag palco-door" title="Escalações pendentes">'
+        f'🚪 {len(snap.get("escalations") or [])} escal</span>'
+        f'<span class="hrm-palco-tag palco-jar" '
+        f'title="Uso de hoje: {_fmt_int_br(tokens)} tokens">'
+        f'🫙 {_fmt_int_br(usage.get("missions") or 0)} miss · '
+        f'{_compact_tokens(tokens)} tok</span>')
     project_name = (project or {}).get("name") or (snap.get("project_name") or "")
     subtitle = f' · {_esc(project_name)}' if project_name else ""
     decisions_html = _decisions_block(snap, decisions, allowed=allowed)
@@ -2745,17 +2807,46 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   </div>
   <ul class="seat-mobile-list" data-seat-mobile-list
    aria-label="Estações worker em cartões">{"".join(seat_mobile_cards)}</ul>
-  <div class="hrm-floor-grid station-floor" id="hrm-grid-floor"
-   data-hrm-grid data-rail-active="{rail_active}"
-   data-rail-pulses="{active_flow}"
-   aria-label="Piso em grade com trilhos e operários">
-   <div class="hrm-rail-flow" data-hrm-rail-flow
-    data-rail-active="{rail_active}" aria-hidden="true">{pulses_html}</div>
-   {delegation_svg}
-   <div class="hrm-coordination-tile" data-hrm-coordination>
-    {coord_button}
+  <div class="hrm-palco-frame-band" data-palco-frame aria-label="Moldura do palco">
+   <span class="hrm-palco-frame-title">PALCO · SALA ISOMÉTRICA</span>
+   <div class="hrm-palco-tags" data-palco-tags>{palco_tags_html}</div>
+  </div>
+  <div class="hrm-floor-grid station-floor hrm-stage" id="hrm-grid-floor"
+   data-hrm-grid data-hrm-palco data-rail-active="{rail_active}"
+   data-rail-pulses="{active_flow}" aria-label="Palco isométrico da sala com trilhos e operários">
+   <svg class="room-svg station-svg hrm-room-svg" viewBox="0 0 760 380"
+    preserveAspectRatio="xMidYMid meet" role="img"
+    aria-label="Sala do projeto em perspectiva isométrica">
+    <title>Sala do projeto em perspectiva isométrica</title>
+    <desc>Palco somente visual; estados, ações e contadores reais ficam nos bonecos e na moldura HRM.</desc>
+    <polygon points="380,30 720,190 380,350 40,190" fill="#b98a5a"/>
+    <polygon points="380,60 660,190 380,330 100,190" fill="#cfa06e"/>
+    <polygon points="40,190 380,30 380,110 40,270" fill="#7d94ad"/>
+    <polygon points="720,190 380,30 380,110 720,270" fill="#93a9c0"/>
+    <g stroke="#ffffff24" stroke-width="1" opacity=".55">
+     <line x1="380" y1="60" x2="100" y2="190"/>
+     <line x1="380" y1="60" x2="660" y2="190"/>
+     <line x1="380" y1="330" x2="100" y2="190"/>
+     <line x1="380" y1="330" x2="660" y2="190"/>
+     <line x1="240" y1="125" x2="520" y2="125"/>
+     <line x1="240" y1="255" x2="520" y2="255"/>
+     <line x1="190" y1="160" x2="570" y2="160"/>
+     <line x1="190" y1="220" x2="570" y2="220"/>
+    </g>
+    <polygon points="380,130 444,162 380,194 316,162" fill="#1f2937" stroke="#fbbf2488" stroke-width="1"/>
+    <polygon points="60,238 130,204 130,244 60,278" fill="#6b7f95" opacity=".8"/>
+    <polygon points="700,238 630,204 630,244 700,278" fill="#7f94aa" opacity=".8"/>
+    {''.join(desks)}
+   </svg>
+   <div class="hrm-palco-overlay scene-overlay">
+    <div class="hrm-rail-flow" data-hrm-rail-flow
+     data-rail-active="{rail_active}" aria-hidden="true">{pulses_html}</div>
+    {delegation_svg}
+    <div class="hrm-coordination-tile" data-hrm-coordination>
+     {coord_button}
+    </div>
+    {''.join(worker_tiles)}
    </div>
-   {''.join(worker_tiles)}
   </div>
  </section>
  <div class="hrm-side">
@@ -8970,13 +9061,8 @@ PAGE_JS = r"""
     return model ? String(model) : '—';
   }
   function seatSpot(seat, index, total) {
-    const state = String(seat && seat.state || 'idle');
-    const working = state === 'working' || state === 'dispatching';
-    const lo = working ? 24 : 16;
-    const hi = working ? 76 : 84;
-    const x = total <= 1 ? ((lo + hi) / 2) : lo + (hi - lo) * index / (total - 1);
-    const y = working ? 58 : 84;
-    return {x: x.toFixed(2) + '%', y: y.toFixed(2) + '%'};
+    const x = total <= 1 ? 50 : 22 + 56 * index / (total - 1);
+    return {x: x.toFixed(2) + '%', y: '88.00%'};
   }
   function updateScene(scene) {
     if (!scene) return;
@@ -9004,7 +9090,7 @@ PAGE_JS = r"""
       const seatId = String(avatar.dataset.seat || '');
       const info = byId.get(seatId) || {id: seatId, state: 'idle', text: 'Ocioso', mission_id: '', model: ''};
       const state = SEAT_STATE_LABELS[info.state] ? info.state : 'idle';
-      let cls = 'avatar worker-doll';
+      let cls = 'avatar worker-doll hrm-doll';
       if (state === 'working' || state === 'dispatching') cls += ' desk working';
       else if (state === 'limited') cls += ' desk sleeping limited';
       else if (state === 'dirty') cls += ' sleeping dirty';
@@ -9027,7 +9113,7 @@ PAGE_JS = r"""
       if (tileEl) {
         tileEl.dataset.role = roleKey;
         tileEl.dataset.hrmState = state;
-        tileEl.className = 'hrm-worker-tile state-' + state;
+        tileEl.className = 'hrm-worker-tile hrm-iso-seat state-' + state;
       }
       avatar.dataset.doll = 'rich';
       avatar.dataset.dollState = state;
@@ -10807,6 +10893,189 @@ SHELL_CSS = r"""
   text-overflow:ellipsis;min-width:0;font-size:.64rem}
  .hrm-footer #scene-queue-pill{margin-left:0;font-size:.6rem;
   padding:.08rem .3rem;flex:none}
+}
+
+/* Corte E4: palco isométrico restaurado + moldura HRM + matriz estreita */
+.hrm-palco-frame-band{display:flex;align-items:center;justify-content:space-between;
+ gap:var(--gap-sm);width:min(100%,92vh);max-width:100%;margin:0 auto var(--gap-xs);
+ padding:.14rem .45rem;border:1px solid var(--line);border-radius:8px;
+ background:#0d1724;min-width:0;flex:none;overflow:hidden;white-space:nowrap}
+.hrm-palco-frame-title{font-size:clamp(.6rem,.25vw + .56rem,.68rem);font-weight:800;
+ letter-spacing:.06em;color:var(--muted);flex:none}
+.hrm-palco-tags{display:flex;align-items:center;gap:var(--gap-sm);min-width:0;
+ overflow:hidden}
+.hrm-palco-tag{font-size:clamp(.62rem,.25vw + .58rem,.7rem);color:var(--muted);
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.hrm-floor-grid.hrm-stage{display:block;position:relative;width:min(100%,92vh);
+ max-width:100%;aspect-ratio:760/380;height:auto;min-height:0;max-height:none;
+ flex:0 1 auto;margin:0 auto;padding:0;overflow:hidden;border-radius:10px;
+ border:1px solid var(--line);background:#0e1a28;align-content:initial;
+ grid-auto-rows:initial}
+.project-room[data-office-first="1"] .hrm-floor-grid.hrm-stage{display:block;
+ width:min(100%,92vh);aspect-ratio:760/380;height:auto;min-height:0;
+ max-height:none;padding:0;margin:0 auto;overflow:hidden;background:#0e1a28}
+.hrm-stage .hrm-room-svg{position:absolute;inset:0;width:100%;height:100%;
+ display:block;z-index:0}
+.hrm-stage .hrm-palco-overlay{position:absolute;inset:0;z-index:1;
+ pointer-events:none}
+.hrm-stage .hrm-palco-overlay > *{pointer-events:auto}
+.hrm-stage .hrm-palco-overlay .hrm-rail-flow,
+.hrm-stage .hrm-palco-overlay .hrm-rail-flow *{pointer-events:none}
+.hrm-stage .hrm-rail-flow{left:4%;right:4%;top:88%;height:4px;z-index:1;
+ opacity:0;border-radius:999px;transition:opacity .2s ease;
+ background:repeating-linear-gradient(90deg,#38bdf855 0 .8rem,transparent .8rem 1.6rem)}
+.hrm-stage .hrm-rail-flow[data-rail-active="true"]{opacity:.85}
+.hrm-stage .hrm-rail-flow[data-rail-active="true"] .hrm-rail-pulse{opacity:1;
+ animation-play-state:running}
+.hrm-stage .hrm-rail-pulse{top:-.14rem;width:.5rem;height:.5rem}
+.hrm-stage .hrm-palco-overlay .delegation-arrows{position:absolute;inset:0;
+ width:100%;height:100%;z-index:2}
+.hrm-stage .hrm-coordination-tile{position:absolute;left:50%;top:20%;
+ transform:translate(-50%,-50%);width:auto;height:auto;min-height:0;max-width:42%;
+ padding:0;margin:0;border:0;background:transparent;box-shadow:none;
+ display:flex;align-items:center;justify-content:center;overflow:visible;
+ z-index:3;min-width:0}
+.hrm-stage .hrm-coordination-tile .coordination-doll{position:static!important;
+ transform:none!important;left:auto!important;top:auto!important;width:auto;
+ min-width:0;max-width:none;display:flex;flex-direction:column;align-items:center}
+.hrm-stage .hrm-coordination-tile .coordination-doll .coord-plate{
+ display:flex!important;flex-direction:row!important;align-items:center;
+ justify-content:center;gap:var(--gap-xs);white-space:nowrap;max-width:100%;
+ min-width:0;background:#111827f2;border:1px solid #fbbf2499;border-radius:7px;
+ padding:.14rem .45rem;box-shadow:0 2px 8px #0008}
+.hrm-stage .hrm-coordination-tile .coordination-doll .coord-head{width:22px;
+ height:22px}
+.hrm-stage .hrm-coordination-tile .coordination-doll .coord-body{width:32px;
+ height:28px;line-height:28px;font-size:.82rem}
+.hrm-stage .hrm-coordination-tile .coordination-doll .coord-crown{font-size:.64rem}
+.hrm-stage .hrm-coordination-tile .coord-label,
+.hrm-stage .hrm-coordination-tile .coord-state-label{
+ font-size:clamp(.62rem,.25vw + .58rem,.7rem);line-height:1.15;min-width:0;
+ overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ text-shadow:none}
+.hrm-stage .hrm-coordination-tile .coord-label{color:#ede9fe}
+.hrm-stage .hrm-coordination-tile .coord-sep{color:var(--muted);opacity:.7;flex:none}
+.hrm-stage .hrm-coordination-tile .coord-state-label{color:#fde68a}
+.hrm-stage .hrm-iso-seat{position:absolute;left:var(--seat-x,50%);
+ top:var(--seat-y,86%);transform:translate(-50%,-100%);
+ width:clamp(6.2rem,22%,9.6rem);min-width:0;max-width:9.6rem;height:auto;
+ min-height:0;padding:.26rem .3rem .3rem;border-radius:9px;
+ border:1px solid var(--line);border-top:3px solid var(--hrm-role-col,var(--line));
+ border-bottom:4px solid #a9743f;background:#0e1826e6;
+ box-shadow:0 6px 16px #0007;display:flex;flex-direction:column;gap:.14rem;
+ overflow:clip;z-index:4;line-height:1.12}
+.hrm-stage .hrm-iso-seat .hrm-tile-top{gap:var(--gap-xs);min-width:0;flex:none}
+.hrm-stage .hrm-iso-seat .hrm-tile-name{font-size:clamp(.68rem,.28vw + .62rem,.78rem);
+ min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hrm-stage .hrm-iso-seat .hrm-tile-top .badge{font-size:clamp(.6rem,.25vw + .55rem,.68rem);
+ padding:.04rem .24rem;flex:none}
+.hrm-stage .hrm-iso-seat .hrm-tile-stage{flex:0 0 auto;height:2.8rem;
+ min-height:0;display:flex;align-items:center;justify-content:center;
+ overflow:hidden;position:relative;padding:0}
+.hrm-stage .hrm-iso-seat .hrm-doll.avatar{position:relative!important;
+ display:flex;flex-direction:column;align-items:center;justify-content:center;
+ padding:0;margin:0;min-height:0;left:auto!important;top:auto!important;
+ transform:none!important;scale:.62;transform-origin:center center;z-index:2}
+.hrm-stage .hrm-iso-seat .hrm-doll .bubble{position:static;transform:none;
+ margin-bottom:.1rem;max-width:100%;font-size:clamp(.58rem,.22vw + .54rem,.66rem);
+ padding:.08rem .28rem}
+.hrm-stage .hrm-iso-seat .hrm-doll .doll-role{display:none}
+.hrm-stage .hrm-iso-seat .hrm-doll .doll-gear{position:absolute;left:-.2rem;
+ top:.05rem;font-size:.66rem;line-height:1;background:#0b1420;
+ border:1px solid var(--hrm-role-col,#475569);border-radius:999px;
+ padding:.05rem .18rem;z-index:3;pointer-events:none}
+.hrm-stage .hrm-iso-seat .hrm-tile-bottom{flex-direction:column;align-items:flex-start;
+ justify-content:flex-start;gap:.04rem;min-width:0;line-height:1.12;flex:none}
+.hrm-stage .hrm-iso-seat .hrm-tile-bottom .seat-role,
+.hrm-stage .hrm-iso-seat .hrm-tile-bottom .hrm-tile-model,
+.hrm-stage .hrm-iso-seat .hrm-tile-cooldown{display:block;width:100%;
+ min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ line-height:1.12}
+.hrm-stage .hrm-iso-seat .hrm-tile-bottom .seat-role{
+ font-size:clamp(.62rem,.25vw + .57rem,.7rem);color:#f8fafc}
+.hrm-stage .hrm-iso-seat .hrm-tile-bottom .hrm-tile-model,
+.hrm-stage .hrm-iso-seat .hrm-tile-cooldown{
+ font-size:clamp(.56rem,.22vw + .52rem,.64rem);color:var(--muted)}
+.hrm-stage .hrm-iso-seat .hrm-tile-cooldown{color:#fde68a}
+@media(min-height:900px){
+ .hrm-palco-frame-band,.hrm-floor-grid.hrm-stage,
+ .project-room[data-office-first="1"] .hrm-floor-grid.hrm-stage{
+  width:min(100%,112vh)}
+}
+@media(max-width:1199px) and (min-width:720px){
+ .hrm-floor-grid.hrm-stage,
+ .project-room[data-office-first="1"] .hrm-floor-grid.hrm-stage{
+  width:min(100%,92vh);max-width:100%;margin:auto}
+ .hrm-palco-frame-band{width:min(100%,92vh);max-width:100%;margin:0 auto var(--gap-xs)}
+ .hrm-stage .hrm-iso-seat{width:clamp(5.8rem,21%,8.2rem);max-width:8.2rem;
+  padding:.22rem .24rem .24rem;gap:.1rem}
+ .hrm-stage .hrm-iso-seat .hrm-tile-stage{height:2.6rem}
+ .hrm-stage .hrm-iso-seat .hrm-doll.avatar{scale:.58}
+ .hrm-stage .hrm-coordination-tile{top:22%;max-width:46%}
+}
+@media(max-width:719px){
+ .hrm-palco-frame-band{display:none;width:100%;margin:.1rem 0;
+  padding:.08rem .28rem}
+ .hrm-palco-frame-title{display:none}
+ .hrm-floor-grid.hrm-stage,
+ .project-room[data-office-first="1"] .hrm-floor-grid.hrm-stage{
+  display:none;width:100%;max-width:100%;aspect-ratio:760/380;height:auto;
+  min-height:0;max-height:none;margin:.12rem 0 0;padding:0;overflow:hidden}
+ .hrm-rails.room-open .hrm-palco-frame-band{display:flex}
+ .hrm-rails.room-open .hrm-floor-grid.hrm-stage,
+ .project-room[data-office-first="1"] .hrm-rails.room-open .hrm-floor-grid.hrm-stage{
+  display:block;width:100%;height:auto;min-height:0;max-height:none;
+  aspect-ratio:760/380;flex:0 0 auto;overflow:hidden;margin:.12rem 0 0}
+ .hrm-rails.room-open .seat-mobile-list{display:none}
+ .hrm-stage .hrm-iso-seat{top:94%;width:26%;max-width:none;padding:.12rem .16rem .14rem;
+  border-radius:7px;border-bottom-width:3px;gap:.06rem}
+ .hrm-stage .hrm-iso-seat .hrm-tile-top{gap:.08rem}
+ .hrm-stage .hrm-iso-seat .hrm-tile-name{font-size:.56rem}
+ .hrm-stage .hrm-iso-seat .hrm-tile-top .badge{font-size:.5rem;padding:.02rem .12rem}
+ .hrm-stage .hrm-iso-seat .hrm-tile-stage{height:2rem}
+ .hrm-stage .hrm-iso-seat .hrm-doll.avatar{scale:.46}
+ .hrm-stage .hrm-iso-seat .hrm-doll .bubble{font-size:.5rem;padding:.04rem .18rem}
+ .hrm-stage .hrm-iso-seat .hrm-tile-bottom .seat-role{font-size:.54rem}
+ .hrm-stage .hrm-iso-seat .hrm-tile-bottom .hrm-tile-model,
+ .hrm-stage .hrm-iso-seat .hrm-tile-cooldown{font-size:.48rem}
+ .hrm-stage .hrm-coordination-tile{top:25%;max-width:42%}
+ .hrm-stage .hrm-coordination-tile .coord-label,
+ .hrm-stage .hrm-coordination-tile .coord-state-label{font-size:.5rem}
+ .hrm-stage .hrm-coordination-tile .coordination-doll .coord-plate{
+  padding:.02rem .16rem;gap:.08rem}
+ .hrm-stage .hrm-coordination-tile .coordination-doll .coord-head{width:14px;
+  height:14px}
+ .hrm-stage .hrm-coordination-tile .coordination-doll .coord-body{width:22px;
+  height:18px;line-height:18px;font-size:.58rem}
+ .hrm-stage .hrm-coordination-tile .coordination-doll .coord-crown{font-size:.46rem}
+ .seat-mobile-actions{display:grid!important;grid-template-columns:repeat(3,1fr);
+  gap:0!important;margin-top:.08rem!important;border-radius:9px;overflow:hidden;
+  border:1px solid var(--line)}
+ .seat-mobile-actions .btn{min-height:2.2rem!important;padding:.12rem .18rem!important;
+  font-size:.66rem!important;border-radius:0!important;border:0!important;
+  border-right:1px solid var(--line)!important;gap:.15rem!important}
+ .seat-mobile-actions .btn:last-child{border-right:0!important}
+ .seat-mobile-actions .btn::before{font-size:.66rem;line-height:1}
+ .seat-mobile-actions .btn[data-model-action="seat"]::before{content:"⚙"}
+ .seat-mobile-actions .btn[data-live-mission]::before{content:"▶"}
+ .seat-mobile-actions .btn:not([data-live-mission])::before{content:"▶";opacity:.45}
+ .seat-mobile-actions .btn[data-seat-open]::before{content:"▤"}
+ .hrm-rails.room-open .hrm-mobile-active .mobile-room-toggle{border-color:var(--accent-soft)}
+}
+
+@media(min-width:720px) and (max-width:1199px) and (min-height:900px){
+ .project-room[data-office-first="1"].hrm-floor{
+  grid-template-columns:minmax(0,1fr);
+  grid-template-areas:"hud" "rails" "side" "footer";
+  grid-template-rows:auto minmax(0,1fr) auto auto;gap:var(--gap-sm)}
+ .hrm-side{flex-direction:row;flex:none;min-height:0;height:auto;
+  align-items:stretch;overflow:hidden;gap:var(--gap-sm)}
+ .hrm-program,.hrm-peripherals{flex:1 1 0;min-width:0}
+ .hrm-peripheral-buttons{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .hrm-floor-grid.hrm-stage,
+ .project-room[data-office-first="1"] .hrm-floor-grid.hrm-stage{
+  width:min(100%,112vh);margin:0 auto}
+ .hrm-palco-frame-band{width:min(100%,112vh);margin:0 auto var(--gap-xs)}
 }
 
 """

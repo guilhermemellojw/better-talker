@@ -5548,7 +5548,7 @@ class OfficeCorteE1BTest(unittest.TestCase):
             "coordinator_config": {},
         }
 
-    def test_hrm_floor_grid_regions_and_no_isometric_canvas(self):
+    def test_hrm_floor_grid_regions_and_isometric_stage(self):
         seats = [
             {"id": "worker-1", "label": "Assento 1", "state": "working",
              "mission_id": "MISS-E1B", "role": "execucao",
@@ -5572,10 +5572,12 @@ class OfficeCorteE1BTest(unittest.TestCase):
                 'data-drawer-open="ops"', 'aria-controls="zone-ops"',
                 'id="zone-ops"', 'data-zone-drawer="ops"'):
             self.assertIn(marker, room, marker)
-        # grid CSS floor substitui o piso isométrico SVG
-        self.assertNotIn('class="room-svg', room)
-        self.assertNotIn('station-svg', room)
-        self.assertNotIn('polygon points="380,30', room)
+        # palco isométrico restaurado dentro da moldura HRM (E4)
+        self.assertIn('class="room-svg station-svg hrm-room-svg"', room)
+        self.assertIn('hrm-stage', room)
+        self.assertIn('data-hrm-palco', room)
+        self.assertIn('data-palco-frame', room)
+        self.assertIn('polygon points="380,30', room)
         rails = room[room.index('data-hrm-rails'):room.index('class="hrm-side"')]
         self.assertIn('data-mobile-room-toggle', rails)
         self.assertIn('class="seat-mobile-list"', rails)
@@ -6045,6 +6047,133 @@ class OfficeCorteE3Test(unittest.TestCase):
                            'function updatePeripheralOverflow',
                            'data-periph-more', 'state_short'):
                 self.assertIn(marker, js, marker)
+
+
+
+
+class OfficeCorteE4Test(unittest.TestCase):
+    """E4/office-palco: palco isométrico como centro + moldura HRM + matriz estreita."""
+
+    def _project(self, root):
+        repo = root / "repo"
+        repo.mkdir(exist_ok=True)
+        state = root / "state"
+        (state / "dispatcher").mkdir(parents=True, exist_ok=True)
+        (state / "build-locks").mkdir(parents=True, exist_ok=True)
+        return {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(repo),
+            "state_dir": str(state),
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+
+    def _snap(self, **extra):
+        snap = {
+            "paused": False, "usage": {"missions": 2, "tokens": 1500},
+            "model_limits": {}, "pending_queue": [], "pending_proposals": [],
+            "escalations": [], "results": [], "pending_decisions": [],
+            "proposals": [], "queue": [], "missions": [], "open_prs": [],
+            "auto_config": {"workers": 3, "max_missions_per_day": 80,
+                            "max_tokens_per_day": 5000000,
+                            "max_paid_cost_per_day": 0.5},
+            "coordinator_config": {},
+        }
+        snap.update(extra)
+        return snap
+
+    def test_palco_isometrico_com_bonecos_ricos_papel_prop_e_cooldown(self):
+        import datetime
+        future = (datetime.datetime.now(datetime.timezone.utc)
+                  + datetime.timedelta(hours=2)).isoformat()
+        seats = [
+            {"id": "worker-1", "label": "Assento 1", "state": "working",
+             "mission_id": "MISS-E4", "role": "implementacao",
+             "role_label": "Implementação", "text": "Executando",
+             "model": "opencode/em-recarga", "timeline": [],
+             "dossier": {"items": [], "counts": {}}},
+            {"id": "worker-2", "label": "Assento 2", "state": "idle",
+             "role": "revisao", "role_label": "Revisão",
+             "text": "Ocioso", "model": "opencode/x", "timeline": [],
+             "dossier": {"items": [], "counts": {}}},
+            {"id": "worker-3", "label": "Assento 3", "state": "idle",
+             "role": "diagnostico", "role_label": "Diagnóstico",
+             "text": "Ocioso", "model": "opencode/y", "timeline": [],
+             "dossier": {"items": [], "counts": {}}},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(pathlib.Path(tmp))
+            room = coord_panel._agent_scene(
+                self._snap(model_limits={"opencode/em-recarga": {
+                    "cooldown_seconds": 7200.0,
+                    "cooldown_until": future}}),
+                project, seats=seats)
+        self.assertIn('class="room-svg station-svg hrm-room-svg"', room)
+        self.assertIn('viewBox="0 0 760 380"', room)
+        self.assertIn('polygon points="380,30 720,190 380,350 40,190"', room)
+        self.assertIn('polygon points="40,190 380,30 380,110 40,270"', room)
+        self.assertIn('data-hrm-palco', room)
+        self.assertIn('hrm-floor-grid station-floor hrm-stage', room)
+        self.assertIn('data-palco-frame', room)
+        self.assertIn('PALCO · SALA ISOMÉTRICA', room)
+        self.assertIn('data-palco-tags', room)
+        self.assertIn('palco-board', room)
+        self.assertIn('data-svg-desk="1"', room)
+        self.assertIn('data-svg-desk="3"', room)
+        self.assertIn('class="avatar worker-doll desk working hrm-doll"', room)
+        self.assertIn('data-seat-x="22.00%"', room)
+        self.assertIn('data-seat-x="78.00%"', room)
+        self.assertIn('data-seat-y="88.00%"', room)
+        self.assertIn('--seat-x:50.00%;--seat-y:88.00%', room)
+        self.assertIn('hrm-worker-tile hrm-iso-seat', room)
+        self.assertIn('data-seat-cooldown="2h 00m"', room)
+        self.assertIn('class="hrm-tile-cooldown"', room)
+        self.assertIn('data-doll="rich"', room)
+        self.assertIn('data-doll-role-gear', room)
+        self.assertIn('data-doll-prop', room)
+        self.assertIn('data-role="implementacao"', room)
+        self.assertIn('data-role="revisao"', room)
+        self.assertIn('data-role="diagnostico"', room)
+        self.assertIn('data-coordination-label>ociosa</span>', room)
+        self.assertNotIn('class="hrm-tile-caption"', room)
+        self.assertIn('data-hrm-rail-flow', room)
+        self.assertIn('data-rail-active="true"', room)
+        self.assertIn('data-delegation-arrows', room)
+        self.assertIn('data-mobile-room-toggle', room)
+        self.assertIn('Ver sala', room)
+        self.assertIn('data-mobile-seat="worker-1"', room)
+        # tasks tv permanece na moldura PROGRAMA, fora do palco/sobreposição
+        self.assertLess(room.find('data-hrm-program'), room.find('data-tasks-tv'))
+        self.assertNotIn('tasks-tv', room[room.index('data-hrm-palco'):room.index('class="hrm-side"')])
+
+    def test_palco_css_matriz_estreita_toggle_e_acoes_compactas(self):
+        css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
+        for marker in (
+                '.hrm-floor-grid.hrm-stage{display:block;position:relative;width:min(100%,92vh);',
+                'aspect-ratio:760/380', '.hrm-stage .hrm-room-svg{position:absolute;inset:0;',
+                '.hrm-stage .hrm-palco-overlay{position:absolute;inset:0;',
+                '.hrm-stage .hrm-coordination-tile{position:absolute;left:50%;top:20%;',
+                'background:#111827f2', '.hrm-stage .hrm-iso-seat{position:absolute;left:var(--seat-x,50%);',
+                '.hrm-stage .hrm-rail-flow{left:4%;right:4%;top:88%;height:4px;',
+                '.hrm-stage .hrm-rail-flow[data-rail-active="true"]{opacity:.85}',
+                '.hrm-stage .hrm-iso-seat .hrm-tile-cooldown',
+                '.hrm-palco-frame-band{display:flex;align-items:center;justify-content:space-between;',
+                '@media(min-height:900px)', '@media(max-width:1199px) and (min-width:720px)',
+                '@media(min-width:720px) and (max-width:1199px) and (min-height:900px)',
+                'grid-template-areas:"hud" "rails" "side" "footer"',
+                '.hrm-rails.room-open .hrm-floor-grid.hrm-stage',
+                'aspect-ratio:760/380;flex:0 0 auto;overflow:hidden',
+                '.hrm-rails.room-open .seat-mobile-list{display:none}',
+                '.seat-mobile-actions{display:grid!important;grid-template-columns:repeat(3,1fr);',
+                'min-height:2.2rem!important', 'content:"⚙"', 'content:"▶"', 'content:"▤"',
+                'prefers-reduced-motion:reduce', 'transform:none!important;scale:.62'):
+            self.assertIn(marker, css, marker)
+        js = coord_panel.PAGE_JS
+        for marker in ("hrm-worker-tile hrm-iso-seat", "avatar worker-doll hrm-doll",
+                       "y: '88.00%'", 'data-mobile-room-toggle',
+                       'Recolher sala'):
+            self.assertIn(marker, js, marker)
+        self.assertIn('overflow-x:hidden', css)
 
 
 if __name__ == "__main__":

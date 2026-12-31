@@ -241,3 +241,34 @@ OpenChamber) e pensar em PWA.
   harness CDP 4 faixas validando zero overflow/scroll, gap mínimo dos
   comandos, ponteiro = etapa real (ou `aguardando`), IN/OUT contra os
   diretórios reais, periféricos/rodapé sem scroll e breadcrumb/HUD compactos.
+
+## Corte E4 / office-palco — sala isométrica como palco + moldura HRM
+
+- **Palco restaurado:** o SVG isométrico de `e53a24c1` (`room-svg station-svg
+  hrm-room-svg`, viewBox 760×380, piso/paredes em perspectiva e mesas
+  `data-svg-desk`) volta ao centro da moldura HRM; os bonecos ricos/por papel
+  do E2 seguem em `.hrm-worker-tile.hrm-iso-seat` sobre o palco, com engrenagem,
+  prop, estado, papel, modelo e `data-seat-cooldown`/`.hrm-tile-cooldown`
+  quando o modelo do assento está em recarga real (`model_limits`).
+- **Coordenação e trilhos:** Coordenação ocupa o centro do piso com placa
+  opaca `Coordenação · <estado curto>` sem duplicação; `.hrm-rail-flow` e
+  pulsos só ficam visíveis com `data-rail-active="true"` (missão ativa),
+  `prefers-reduced-motion` desliga a animação; delegação SVG aponta para os
+  assentos ativos.
+- **Moldura:** HUD em 1 linha, `PROGRAMA` 01..07 com ponteiro/aguardando,
+  `IN/OUT` reais, `PERIFÉRICOS` compactos e rodapé em 1 linha continuam ao
+  redor do palco; tags de resumo (propostas/escalações/uso) ficam na faixa da
+  moldura (`data-palco-frame`), nunca sobre os bonecos; **Tasks TV** fica no
+  painel `PROGRAMA` como monitor da moldura, sem overlay solto sobre o palco.
+- **Sem cortes em janela estreita:** palco com `aspect-ratio: 760/380` e
+  `width: min(100%, 92vh)` (112vh em telas altas), sem `overflow` cortando
+  cards; em `720–1199px` com altura ≥900px (ex.: 976×1080) a moldura empilha
+  palco → programa/periféricos → rodapé; em `<720px` os cartões seguem padrão
+  e **Ver sala** vira toggle do palco (`Recolher sala`), ocultando os cartões
+  enquanto o palco está aberto; ações dos cartões viram segmented compacto
+  (ícones ⚙/▶/▤ + rótulos, alvo ~35px).
+- **Matriz CDP ampliada:** 1920×1080, 1366×768, 1024×640, 976×1080, 900×600
+  e 390×844 validam `overflowX=false`, `mainNoScroll`, `docNoScroll`,
+  `scrollWidth<=clientWidth` e `scrollHeight<=clientHeight` em todas as
+  regiões HRM e cards de assento, além de ponteiro = `coordinator.stage` e
+  IN/OUT contra `proposals/`, `queue/` e `results/`.
