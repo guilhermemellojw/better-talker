@@ -179,19 +179,25 @@ class VisualPanelTest(unittest.TestCase):
         snap = {
             "paused": False, "usage": {"missions": 3, "tokens": 10},
             "pending_queue": [], "pending_proposals": [{"file": "p.json", "data": {"mission": {"mission_id": "M3"}}}],
-            "auto_config": {}, "coordinator_config": {},
+            "auto_config": {"workers": 2}, "coordinator_config": {},
             "escalations": [], "results": [],
             "missions": [
                 {"mission_id": "M1", "state": "RUNNING", "agent": "A",
-                 "attempt": 1, "model": "x", "block_reason": None},
+                 "attempt": 1, "model": "x", "block_reason": None,
+                 "worktree": "/tmp/state/worktrees/worker-1"},
                 {"mission_id": "M2", "state": "MODEL_LIMITED",
                  "agent": "B", "attempt": 3, "model": "y",
-                 "block_reason": "limite"},
+                 "block_reason": "limite",
+                 "worktree": "/tmp/state/worktrees/worker-2"},
             ],
         }
         page = coord_panel.render(snap)
         self.assertIn("desk working", page)
         self.assertIn("desk sleeping", page)
+        self.assertIn('data-seat="worker-1"', page)
+        self.assertIn('data-seat="worker-2"', page)
+        self.assertIn('id="seat-status"', page)
+        self.assertIn('data-area="stations"', page)
         self.assertIn("manifest.webmanifest", page)
         self.assertIn("/api/session?mission=", coord_panel.PAGE_JS)
         self.assertIn('href="/static/panel.css?v=', page)
@@ -345,39 +351,54 @@ class PanelUxTest(unittest.TestCase):
         self.assertIn("Executando MISS-RUN", status["text"])
         page = coord_panel.render({
             "paused": False, "usage": {}, "pending_queue": [],
-            "pending_proposals": [], "auto_config": {},
+            "pending_proposals": [], "auto_config": {"workers": 2},
             "coordinator_config": {}, "escalations": [],
             "open_prs": [], "results": [],
             "missions": [completed, old_limited],
         })
-        self.assertIn('data-agent="A"', page)
-        self.assertIn("avatar idle", page)
+        self.assertIn('data-seat="worker-1"', page)
+        self.assertIn("avatar worker-doll idle", page)
         self.assertIn("Ocioso", page)
+        self.assertNotIn('data-agent="A"', page)
 
     def test_scene_state_endpoint_uses_current_activity(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             (root / "dispatcher").mkdir()
+            (root / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "workers": 2,
+                "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+                "max_paid_cost_per_day": 0,
+            }))
             (root / "dispatcher" / "state.json").write_text(json.dumps({
                 "missions": {
                     "MISS-OLD-LIM": {
                         "state": "MODEL_LIMITED", "agent": "A",
+                        "worktree": str(root / "worktrees" / "worker-1"),
                         "dispatched_at": "2026-12-29T10:00:00+00:00",
                     },
                     "MISS-NEW-OK": {
                         "state": "COMPLETED", "agent": "A",
+                        "worktree": str(root / "worktrees" / "worker-1"),
                         "finished_at": "2026-12-30T10:00:00+00:00",
                     },
                     "MISS-RUN-B": {
                         "state": "RUNNING", "agent": "B",
+                        "worktree": str(root / "worktrees" / "worker-2"),
                         "dispatched_at": "2026-12-30T10:05:00+00:00",
                     },
                 },
             }))
             scene = coord_panel._scene_state(root)
-            self.assertEqual(scene["agents"]["A"]["state"], "idle")
-            self.assertEqual(scene["agents"]["B"]["state"], "working")
-            self.assertIn("/api/agents", coord_panel.PAGE_JS)
+            by_id = {seat["id"]: seat for seat in scene["seats"]}
+            self.assertEqual(set(by_id), {"worker-1", "worker-2"})
+            self.assertEqual(by_id["worker-1"]["state"], "idle")
+            self.assertEqual(by_id["worker-2"]["state"], "working")
+            self.assertEqual(scene["lighting"], "on")
+            self.assertEqual(
+                [area["id"] for area in scene["areas"]],
+                ["stations", "decisions", "infra", "archive"])
+            self.assertIn("/api/scene?project=", coord_panel.PAGE_JS)
 
     def test_seat_key_requires_worktrees_root(self):
         self.assertEqual(coord_panel._seat_key(
@@ -865,37 +886,47 @@ class ModelControlTest(unittest.TestCase):
             "pending_queue": [{
                 "file": "1.json",
                 "data": {"mission_id": "MISS-Q-001", "agent": "A",
+                         "worktree": "/tmp/state/worktrees/worker-1",
                          "model_ref": "opencode/outro-free"},
             }],
             "pending_proposals": [{
                 "file": "p.json",
                 "data": {"action": "propose",
                          "mission": {"mission_id": "MISS-P-001",
-                                     "agent": "B"}},
+                                     "agent": "B",
+                                     "worktree": "/tmp/state/worktrees/worker-2"}},
             }],
-            "auto_config": {"default_model_ref": "opencode/hy4-flash-free"},
+            "auto_config": {"workers": 2,
+                            "default_model_ref": "opencode/hy4-flash-free"},
             "coordinator_config": {}, "escalations": [],
             "open_prs": [], "results": [],
             "missions": [{
                 "mission_id": "MISS-RUN-B", "state": "RUNNING",
                 "agent": "B", "attempt": 1,
+                "worktree": "/tmp/state/worktrees/worker-2",
                 "model": "opencode/hy4-flash-free",
             }],
         }
         scene = coord_panel._agent_scene(snap)
-        self.assertIn('data-model-action="agent"', scene)
-        self.assertIn('aria-label="Modelo do agente A"', scene)
-        self.assertIn('aria-label="Modelo do agente B"', scene)
+        self.assertIn('data-model-action="seat"', scene)
+        self.assertIn('aria-label="Modelo do assento worker-1"', scene)
+        self.assertIn('aria-label="Modelo do assento worker-2"', scene)
         self.assertNotIn(" disabled", scene)
-        self.assertIn('data-agent="A"', scene)
+        self.assertIn('data-seat="worker-1"', scene)
+        self.assertIn('data-seat="worker-2"', scene)
+        self.assertIn('data-state="working"', scene)
+        self.assertIn('data-model="opencode/hy4-flash-free"', scene)
         self.assertIn('data-mission="MISS-RUN-B"', scene)
+        self.assertIn('id="seat-status"', scene)
+        self.assertIn('aria-live="polite"', scene)
         dialog = coord_panel._model_dialog_html(snap)
         self.assertIn('id="model-dialog"', dialog)
+        self.assertIn('Modelo do assento', dialog)
         self.assertIn('action="/set-default-model"', dialog)
         self.assertIn('data-default-picker', dialog)
         self.assertIn('data-current="opencode/hy4-flash-free"', dialog)
-        self.assertIn('data-model-agent="A"', dialog)
-        self.assertIn('data-model-agent="B"', dialog)
+        self.assertIn('data-model-seat="worker-1"', dialog)
+        self.assertIn('data-model-seat="worker-2"', dialog)
         self.assertIn('action="/set-mission-model"', dialog)
         self.assertIn('MISS-Q-001', dialog)
         self.assertIn('MISS-P-001', dialog)
@@ -904,6 +935,8 @@ class ModelControlTest(unittest.TestCase):
         self.assertIn('data-model-open-live', dialog)
         self.assertIn('/set-default-model', coord_panel.PAGE_JS)
         self.assertIn('openModelDialog', coord_panel.PAGE_JS)
+        self.assertIn("data-model-action=\"seat\"", coord_panel.PAGE_JS)
+        self.assertIn("data-model-seat", coord_panel.PAGE_JS)
         self.assertIn('dialog#model-dialog', coord_panel.PAGE_CSS)
 
     def test_model_control_html_has_picker_badge_and_reset(self):
@@ -1772,6 +1805,296 @@ class ApproveBatchTest(unittest.TestCase):
         self.assertIn("merge", skipped["real-positive.json"])
 
 
+class OfficeRoomsTest(unittest.TestCase):
+    def _project(self, root, pid="bt", name="Better Talker"):
+        state = root / "state"
+        (state / "dispatcher").mkdir(parents=True, exist_ok=True)
+        (state / "worktrees").mkdir(exist_ok=True)
+        return {
+            "id": pid, "name": name, "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(root),
+            "state_dir": str(state),
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+
+    def test_corte3_three_worker_dolls_status_and_per_seat_dialog(self):
+        snap = {
+            "paused": False, "usage": {},
+            "auto_config": {"workers": 3,
+                            "max_missions_per_day": 10,
+                            "max_tokens_per_day": 5000,
+                            "max_paid_cost_per_day": 0},
+            "coordinator_config": {},
+            "pending_queue": [{
+                "file": "q.json",
+                "data": {"mission_id": "MISS-QUEUE-3", "agent": "C",
+                         "worktree": "/tmp/state/worktrees/worker-3",
+                         "model_ref": "opencode/outro-free"},
+            }],
+            "pending_proposals": [{
+                "file": "p.json",
+                "data": {"action": "propose",
+                         "mission": {"mission_id": "MISS-PROP-1",
+                                     "agent": "A",
+                                     "worktree": "/tmp/state/worktrees/worker-1"}},
+            }],
+            "escalations": [], "results": [], "pending_decisions": [],
+            "missions": [
+                {"mission_id": "MISS-RUN-1", "state": "RUNNING",
+                 "agent": "A", "attempt": 1, "model": "m1",
+                 "worktree": "/tmp/state/worktrees/worker-1"},
+                {"mission_id": "MISS-LIM-2", "state": "MODEL_LIMITED",
+                 "agent": "B", "attempt": 2, "model": "m2",
+                 "worktree": "/tmp/state/worktrees/worker-2"},
+                {"mission_id": "MISS-OK-3", "state": "COMPLETED",
+                 "agent": "C", "attempt": 1, "model": "m3",
+                 "worktree": "/tmp/state/worktrees/worker-3"},
+            ],
+        }
+        project = {"id": "bt", "name": "Better Talker", "color": "#3b82f6",
+                   "capabilities": {"automation": True, "actions": True}}
+        scene = coord_panel._agent_scene(snap, project)
+        self.assertEqual(scene.count('data-model-action="seat"'), 3)
+        for index in range(1, 4):
+            seat = f"worker-{index}"
+            self.assertIn(f'data-seat="{seat}"', scene)
+            self.assertIn(f'aria-label="Modelo do assento {seat}"', scene)
+            self.assertIn(f'data-seat-row="{seat}"', scene)
+            self.assertIn(f'data-seat-status="{seat}"', scene)
+        self.assertIn('data-state="working"', scene)
+        self.assertIn('data-state="limited"', scene)
+        self.assertIn('data-state="idle"', scene)
+        self.assertIn('data-model="m1"', scene)
+        self.assertIn('data-mission="MISS-RUN-1"', scene)
+        self.assertIn('id="seat-status"', scene)
+        self.assertIn('aria-live="polite"', scene)
+        self.assertNotIn('data-agent=', scene)
+        self.assertNotIn('Modelo do agente', scene)
+        dialog = coord_panel._model_dialog_html(snap)
+        self.assertIn('Modelo do assento', dialog)
+        for index in range(1, 4):
+            self.assertIn(f'data-model-seat="worker-{index}"', dialog)
+        self.assertIn('MISS-RUN-1', dialog)
+        self.assertIn('MISS-QUEUE-3', dialog)
+        self.assertIn('MISS-PROP-1', dialog)
+        self.assertIn('data-seat-running', dialog)
+        self.assertIn("data-model-action=\"seat\"", coord_panel.PAGE_JS)
+        self.assertIn("data-model-seat", coord_panel.PAGE_JS)
+        self.assertIn("openModelDialog(modelTarget.dataset.seat",
+                      coord_panel.PAGE_JS)
+
+    def test_room_four_zones_mesa_decisoes_infra_archive_and_legend(self):
+        snap = {
+            "paused": False, "usage": {"missions": 1, "tokens": 100},
+            "auto_config": {"workers": 2,
+                            "default_model_ref": "opencode/hy4-flash-free",
+                            "max_missions_per_day": 10,
+                            "max_tokens_per_day": 5000,
+                            "max_paid_cost_per_day": 0},
+            "coordinator_config": {},
+            "pending_queue": [], "escalations": [], "results": [],
+            "pending_proposals": [{
+                "file": "p.json", "mtime": None,
+                "data": {"action": "propose",
+                         "coordinator": {"item_id": "BL-1",
+                                         "stage": "diagnostico"},
+                         "mission": {"mission_id": "MISS-P-001",
+                                     "worktree": "/tmp/state/worktrees/worker-1",
+                                     "instructions": "docs"}},
+            }],
+            "pending_decisions": [{
+                "id": "proposal:p.json", "kind": "proposal",
+                "kind_label": "Proposta", "severity": "warn",
+                "title": "BL-1 · diagnostico", "summary": "docs",
+                "mission_id": "MISS-P-001", "age_seconds": None,
+                "actions": ["approve"], "action": "approve",
+                "target": {"file": "p.json"},
+            }],
+            "missions": [],
+        }
+        project = {"id": "bt", "name": "Better Talker", "monogram": "BT",
+                   "color": "#3b82f6",
+                   "capabilities": {"automation": True, "actions": True}}
+        room = coord_panel._agent_scene(snap, project)
+        for area in ("stations", "decisions", "infra", "archive"):
+            self.assertIn(f'data-area="{area}"', room)
+        self.assertIn("Mesa de Decisões", room)
+        self.assertIn("O que precisa de mim agora", room)
+        self.assertIn("action=\"/approve\"", room)
+        self.assertIn("data-config-status", room)
+        self.assertIn("data-config-rotation", room)
+        self.assertIn("coord_build_gate.py", room)
+        self.assertIn("data-build-slot", room)
+        self.assertIn("data-ops-status", room)
+        self.assertIn("coord_ops.py", room)
+        self.assertIn("/api/ops-status?project=bt", room)
+        self.assertIn('class="scene-legend"', room)
+        for level in ("on", "dim", "warn", "locked", "off"):
+            self.assertIn(f'<li data-lighting="{level}">', room)
+        self.assertIn('class="panel scene-panel project-room lighting-warn"',
+                      room)
+        self.assertIn('data-lighting="warn"', room)
+
+    def test_lighting_levels_all_states_and_paused_off(self):
+        base_seats = [{"id": "worker-1", "state": "idle"}]
+        cfg = {"budget": {"remaining": {"missions": 5, "tokens": 100}},
+               "dev_window": {"active": False},
+               "coordinator_auto_answer": False}
+        levels = coord_panel._lighting_levels(
+            seats=base_seats, decisions_count=0, config=cfg,
+            ops_counts={}, paused=False)
+        self.assertEqual(levels["areas"]["stations"], "dim")
+        self.assertEqual(levels["areas"]["decisions"], "dim")
+        self.assertEqual(levels["areas"]["infra"], "on")
+        self.assertEqual(levels["areas"]["archive"], "dim")
+        self.assertEqual(levels["overall"], "on")
+        levels = coord_panel._lighting_levels(
+            seats=base_seats, decisions_count=1, config=cfg,
+            ops_counts={"queue": 1}, paused=False)
+        self.assertEqual(levels["areas"]["decisions"], "warn")
+        self.assertEqual(levels["areas"]["archive"], "on")
+        self.assertEqual(levels["overall"], "warn")
+        levels = coord_panel._lighting_levels(
+            seats=[{"id": "worker-1", "state": "dirty"}],
+            decisions_count=0, config=cfg, ops_counts={}, paused=False)
+        self.assertEqual(levels["areas"]["stations"], "locked")
+        self.assertEqual(levels["overall"], "locked")
+        levels = coord_panel._lighting_levels(
+            seats=base_seats, decisions_count=0,
+            config=dict(cfg, config_error="auto.json inválido"),
+            ops_counts={}, paused=False)
+        self.assertEqual(levels["areas"]["infra"], "locked")
+        exhausted = dict(cfg, budget={"remaining": {"missions": 0,
+                                                    "tokens": 100}})
+        levels = coord_panel._lighting_levels(
+            seats=base_seats, decisions_count=0, config=exhausted,
+            ops_counts={}, paused=False)
+        self.assertEqual(levels["areas"]["infra"], "locked")
+        levels = coord_panel._lighting_levels(
+            seats=[{"id": "worker-1", "state": "limited"}],
+            decisions_count=0, config=cfg, ops_counts={}, paused=False)
+        self.assertEqual(levels["areas"]["stations"], "warn")
+        levels = coord_panel._lighting_levels(
+            seats=[{"id": "worker-1", "state": "working"}],
+            decisions_count=0, config=cfg, ops_counts={}, paused=False)
+        self.assertEqual(levels["areas"]["stations"], "on")
+        levels = coord_panel._lighting_levels(
+            seats=[{"id": "worker-1", "state": "working"}],
+            decisions_count=2, config=cfg, ops_counts={"queue": 1},
+            paused=True)
+        self.assertEqual(levels["overall"], "off")
+        self.assertEqual(set(levels["areas"].values()), {"off"})
+        # PAUSED apaga as luzes da sala renderizada
+        snap = {
+            "paused": True, "usage": {}, "auto_config": {"workers": 1},
+            "coordinator_config": {}, "pending_queue": [],
+            "pending_proposals": [], "pending_decisions": [],
+            "escalations": [], "results": [], "missions": [],
+            "config_status": coord_panel.config_status(None, snap={
+                "paused": True, "auto_config": {"workers": 1},
+                "coordinator_config": {}, "usage": {}}),
+        }
+        room = coord_panel._agent_scene(snap, {
+            "id": "bt", "name": "BT", "monogram": "BT",
+            "color": "#3b82f6",
+            "capabilities": {"automation": True, "actions": True}})
+        self.assertIn('data-lighting="off"', room)
+        self.assertIn("project-room lighting-off", room)
+
+    def test_building_html_lobby_rooms_paused_lights_and_links(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo_bt = root / "repo-bt"
+            repo_ha = root / "repo-ha"
+            repo_bt.mkdir()
+            repo_ha.mkdir()
+            state = root / "state-bt"
+            (state / "dispatcher").mkdir(parents=True)
+            (state / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "workers": 2,
+                "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+                "max_paid_cost_per_day": 0,
+            }))
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {
+                    "MISS-RUN": {
+                        "mission_id": "MISS-RUN", "state": "RUNNING",
+                        "agent": "A", "attempt": 1,
+                        "worktree": str(state / "worktrees" / "worker-1"),
+                        "dispatched_at": "2026-12-30T12:00:00+00:00",
+                    },
+                },
+                "evaluations": [],
+            }))
+            (state / "PAUSED").write_text("pausado\n")
+            config = root / "projects.json"
+            config.write_text(json.dumps({
+                "version": 1, "default_project": "bt",
+                "projects": [
+                    {"id": "bt", "name": "Better Talker",
+                     "monogram": "BT", "color": "#3b82f6",
+                     "repo_path": str(repo_bt), "github": "",
+                     "state_dir": str(state),
+                     "backlog_path": "docs/operations/BACKLOG.md",
+                     "capabilities": {"automation": True, "actions": True,
+                                      "budget": True}},
+                    {"id": "ha", "name": "HealthAgentForms",
+                     "monogram": "HA", "color": "#10b981",
+                     "repo_path": str(repo_ha), "github": "",
+                     "state_dir": None, "backlog_path": None,
+                     "capabilities": {"automation": False, "actions": False,
+                                      "budget": False},
+                     "unavailable_reason": "automação ainda não configurada"},
+                ],
+            }))
+            registry = coord_panel.load_projects(config)
+            overview = coord_panel.collect_overview(
+                registry, include_github=False)
+            data = coord_panel.building_api(registry, overview)
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["lobby"]["projects"], 2)
+            self.assertEqual(data["lobby"]["configured"], 1)
+            self.assertEqual(data["lobby"]["paused"], 1)
+            by_id = {room["id"]: room for room in data["projects"]}
+            self.assertEqual(by_id["bt"]["lighting"], "off")
+            self.assertTrue(by_id["bt"]["paused"])
+            self.assertEqual(by_id["bt"]["href"], "/?project=bt")
+            self.assertEqual(by_id["ha"]["href"], "/?project=ha")
+            self.assertFalse(by_id["ha"]["configured"])
+            html = coord_panel._building_html(registry, overview)
+            self.assertIn("Prédio", html)
+            self.assertIn("data-lobby", html)
+            self.assertIn("data-lobby-projects", html)
+            self.assertIn("data-lobby-active", html)
+            self.assertIn("data-lobby-paused", html)
+            self.assertIn("class=\"building-room lighting-off\"", html)
+            self.assertIn('data-project-id="bt"', html)
+            self.assertIn('data-project-id="ha"', html)
+            self.assertIn('href="/?project=bt"', html)
+            self.assertIn('href="/?project=ha"', html)
+            self.assertIn("Luzes apagadas", html)
+            # sem PAUSED a sala deixa de ficar apagada
+            (state / "PAUSED").unlink()
+            overview = coord_panel.collect_overview(
+                registry, include_github=False)
+            data = coord_panel.building_api(registry, overview)
+            by_id = {room["id"]: room for room in data["projects"]}
+            self.assertNotEqual(by_id["bt"]["lighting"], "off")
+            self.assertFalse(by_id["bt"]["paused"])
+
+    def test_room_responsive_and_reduced_motion_css(self):
+        css = coord_panel.PAGE_CSS
+        self.assertIn("@media(max-width:720px)", css)
+        self.assertIn("grid-template-areas:\"stations\" \"decisions\" "
+                      "\"infra\" \"archive\"", css)
+        self.assertIn("room-zone .station-floor{display:none}", css)
+        self.assertIn("prefers-reduced-motion:reduce", css)
+        self.assertIn(".scene-legend", css)
+        self.assertIn(".building-room.lighting-off", css)
+        self.assertIn(".project-room .room-zones", css)
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -1957,6 +2280,33 @@ class HandlerHttpTest(unittest.TestCase):
                          {"worker-1": "working", "worker-2": "limited"})
         self.assertEqual(len(data["all_seats"]), 2)
         self.assertEqual(self.get("/api/agents?project=nope")[0], 404)
+        status, body = self.get("/api/scene?project=bt")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["project_id"], "bt")
+        self.assertEqual({s["id"]: s["state"] for s in data["seats"]},
+                         {"worker-1": "working", "worker-2": "limited"})
+        self.assertEqual([a["id"] for a in data["areas"]],
+                         ["stations", "decisions", "infra", "archive"])
+        self.assertIn(data["lighting"], ("on", "dim", "warn", "locked", "off"))
+        self.assertEqual(self.get("/api/scene?project=nope")[0], 404)
+        status, body = self.get("/api/building")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["lobby"]["projects"], 2)
+        self.assertEqual(len(data["projects"]), 2)
+        self.assertEqual(data["projects"][0]["href"], "/?project=bt")
+        status, body = self.get("/")
+        self.assertIn('data-region="building"', body)
+        self.assertIn("building-room", body)
+        status, body = self.get("/?project=bt")
+        self.assertEqual(status, 200)
+        self.assertIn("Better Talker — painel de aprovação", body)
+        self.assertIn('data-project="bt"', body)
+        self.assertIn('data-area="stations"', body)
+        self.assertEqual(self.get("/?project=nope")[0], 404)
         status, body = self.get("/api/attention")
         data = json.loads(body)
         self.assertEqual(data["count"], 1)

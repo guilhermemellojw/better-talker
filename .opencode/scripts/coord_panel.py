@@ -922,8 +922,6 @@ def _esc(value) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
 
 
-OFFICE_URL = os.environ.get("BETTER_TALKER_OFFICE_URL", "")
-
 _STATE_LABELS = {
     "DISPATCHING": "Iniciando",
     "RUNNING": "Executando",
@@ -1059,108 +1057,466 @@ def _agent_status(missions, agent) -> dict:
     return {"state": "idle", "text": "Ocioso", "mission_id": ""}
 
 
-def _scene_state(state_dir: Path = STATE_DIR) -> dict:
-    """Estado leve para animação dos agentes (sem chamadas ao GitHub)."""
-    dispatcher = state_dir / "dispatcher"
-    state = _read_json(dispatcher / "state.json") or {}
-    missions = _collect_missions(state)
-    paused = ((state_dir / "PAUSED").exists()
-              or (dispatcher / "PAUSED").exists())
+_LIGHTING_LEVELS = ("on", "dim", "warn", "locked", "off")
+_AREA_LABELS = {
+    "stations": "Estações worker",
+    "decisions": "Mesa de Decisões",
+    "infra": "Sala de Build/Infra",
+    "archive": "Arquivo",
+}
+_LEGACY_AGENT_SEATS = {"A": "worker-1", "B": "worker-2", "C": "worker-3",
+                       "D": "worker-4", "E": "worker-5"}
+
+
+def _mission_seat_id(mission: dict) -> str:
+    seat = _seat_key(mission.get("worktree"))
+    if seat:
+        return seat
+    agent = str(mission.get("agent") or "").upper()
+    return _LEGACY_AGENT_SEATS.get(agent, "worker-1")
+
+
+def _derive_workers(snap: dict, project: dict | None = None) -> int:
+    auto = snap.get("auto_config")
+    if isinstance(auto, dict):
+        value = auto.get("workers")
+        if isinstance(value, int) and not isinstance(value, bool) \
+                and 1 <= value <= 8:
+            return value
+    highest = 0
+    for mission in snap.get("missions") or []:
+        if not isinstance(mission, dict):
+            continue
+        seat = _seat_key(mission.get("worktree"))
+        if seat and seat.startswith("worker-"):
+            try:
+                highest = max(highest, int(seat.split("-", 1)[1]))
+            except ValueError:
+                pass
+    return max(1, min(highest, 8)) if highest else 1
+
+
+def _seat_status_from_missions(seat_id: str,
+                               missions: list[dict]) -> dict:
+    own = [m for m in missions
+           if isinstance(m, dict) and _mission_seat_id(m) == seat_id]
+    active = next((m for m in own
+                   if m.get("state") in _ACTIVE_STATES), None)
+    if active:
+        mission_id = str(active.get("mission_id") or "")
+        state = str(active.get("state") or "RUNNING")
+        verb = "Iniciando" if state == "DISPATCHING" else "Executando"
+        if state in ("UNKNOWN", "RESULT_NOT_OBSERVED"):
+            verb = "Em andamento"
+        return {"state": "dispatching" if state == "DISPATCHING" else "working",
+                "text": f"{verb} {mission_id} · agente {active.get('agent') or '?'}",
+                "mission_id": mission_id, "mission": active}
+    latest = own[0] if own else None
+    if latest and latest.get("state") in _LIMITED_STATES:
+        mission_id = str(latest.get("mission_id") or "")
+        return {"state": "limited",
+                "text": f"Limite do modelo · {mission_id}",
+                "mission_id": mission_id, "mission": latest}
+    return {"state": "idle", "text": "Ocioso",
+            "mission_id": "", "mission": latest}
+
+
+def _seat_model_label(seat: dict) -> str:
+    model = seat.get("model")
+    if isinstance(model, dict):
+        model = model.get("ref") or model.get("model_id") or ""
+    return str(model or "—")
+
+
+def _scene_seats_from_snap(snap: dict,
+                           project: dict | None = None) -> list[dict]:
+    missions = snap.get("missions") or []
+    workers = _derive_workers(snap, project)
+    pid = (project or {}).get("id") or ""
+    project_name = (project or {}).get("name") or ""
+    project_monogram = (project or {}).get("monogram") or ""
+    project_color = (project or {}).get("color") or "#3b82f6"
+    seats = []
+    for index in range(1, workers + 1):
+        seat_id = f"worker-{index}"
+        status = _seat_status_from_missions(seat_id, missions)
+        mission = status.get("mission") or {}
+        seats.append({
+            "id": seat_id,
+            "label": f"Assento {index}",
+            "project_id": pid,
+            "project_name": project_name,
+            "project_monogram": project_monogram,
+            "project_color": project_color,
+            "state": status["state"],
+            "text": status["text"],
+            "mission_id": status.get("mission_id") or "",
+            "mission_state": mission.get("state"),
+            "agent": mission.get("agent"),
+            "model": mission.get("model") or mission.get("model_ref"),
+            "attempt": mission.get("attempt"),
+            "elapsed_seconds": (_elapsed_seconds(mission)
+                                if status["state"] in ("working", "dispatching")
+                                else None),
+            "live_available": bool(mission.get("session_id")),
+            "result_available": bool(mission.get("result_file")),
+            "dirty": False,
+            "dirty_files": [],
+            "inactive": False,
+        })
+    return seats
+
+
+def _ops_counts_from_snap(snap: dict) -> dict:
+    dirty = sum(1 for item in (snap.get("pending_decisions") or [])
+                if isinstance(item, dict) and item.get("kind") == "dirty_worktree")
     return {
-        "paused": paused,
-        "agents": {agent: _agent_status(missions, agent)
-                   for agent in ("A", "B")},
+        "queue": len(snap.get("queue") or snap.get("pending_queue") or []),
+        "proposals": len(snap.get("proposals")
+                          or snap.get("pending_proposals") or []),
+        "escalations": len(snap.get("escalations") or []),
+        "dirty": dirty,
     }
 
 
-def _coords_percent(x, y):
-    return f"{x / 760 * 100:.2f}%", f"{y / 400 * 100:.2f}%"
+def _ops_counts_from_state(state_dir: Path) -> dict:
+    counts = {}
+    for name, key in (("queue", "queue"), ("proposals", "proposals"),
+                      ("escalations", "escalations")):
+        directory = Path(state_dir) / name
+        try:
+            counts[key] = sum(
+                1 for entry in directory.iterdir()
+                if entry.is_file() and entry.name.endswith(".json")) \
+                if directory.is_dir() else 0
+        except OSError:
+            counts[key] = 0
+    try:
+        import coord_ops
+        counts["dirty"] = len(coord_ops.dirty_worktrees(Path(state_dir)))
+    except Exception:
+        counts["dirty"] = 0
+    return counts
 
 
-def _agent_scene(snap: dict) -> str:
-    """Sala isométrica com agentes posicionados em coordenadas relativas."""
-    missions = snap.get("missions") or []
-    statuses = {agent: _agent_status(missions, agent) for agent in ("A", "B")}
-    spots = {"A": (300, 215), "B": (470, 215)}
-    idle_spots = {"A": (215, 300), "B": (555, 300)}
-    avatars = []
-    for agent, shirt in (("A", "#e8a33d"), ("B", "#3d8be8")):
-        status = statuses[agent]
-        if status["state"] == "working":
-            cls = "avatar desk working"
-            x, y = spots[agent]
-        elif status["state"] == "limited":
-            cls = "avatar desk sleeping limited"
-            x, y = idle_spots[agent]
+def _lighting_levels(*, seats: list[dict], decisions_count: int,
+                     config: dict | None, ops_counts: dict | None,
+                     paused: bool) -> dict:
+    """Luzes das quatro zonas (on|dim|warn|locked|off) e geral."""
+    areas = {key: "off" for key in _AREA_LABELS}
+    if paused:
+        return {"overall": "off", "areas": areas}
+    seat_states = {str(seat.get("state") or "idle") for seat in seats or []}
+    if seat_states & {"dirty", "blocked", "error"}:
+        areas["stations"] = "locked"
+    elif "limited" in seat_states:
+        areas["stations"] = "warn"
+    elif seat_states & {"working", "dispatching"}:
+        areas["stations"] = "on"
+    else:
+        areas["stations"] = "dim"
+    areas["decisions"] = "warn" if int(decisions_count or 0) > 0 else "dim"
+    cfg = config if isinstance(config, dict) else {}
+    budget = cfg.get("budget") if isinstance(cfg.get("budget"), dict) else {}
+    remaining = budget.get("remaining") if isinstance(
+        budget.get("remaining"), dict) else {}
+    exhausted = False
+    for key in ("missions", "tokens"):
+        value = remaining.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool)                 and value <= 0:
+            exhausted = True
+    dev_window = cfg.get("dev_window") if isinstance(
+        cfg.get("dev_window"), dict) else {}
+    if cfg.get("config_error") or exhausted:
+        areas["infra"] = "locked"
+    elif cfg.get("default_model_ref") or dev_window.get("active") \
+            or cfg.get("coordinator_auto_answer") or cfg.get("paused"):
+        areas["infra"] = "warn"
+    elif cfg:
+        areas["infra"] = "on"
+    else:
+        areas["infra"] = "dim"
+    counts = ops_counts if isinstance(ops_counts, dict) else {}
+    if counts.get("dirty"):
+        areas["archive"] = "warn"
+    elif any(isinstance(counts.get(key), (int, float))
+             and counts.get(key) > 0
+             for key in ("queue", "proposals", "escalations")):
+        areas["archive"] = "on"
+    else:
+        areas["archive"] = "dim"
+    values = set(areas.values())
+    if "locked" in values:
+        overall = "locked"
+    elif "warn" in values:
+        overall = "warn"
+    elif "on" in values:
+        overall = "on"
+    else:
+        overall = "dim"
+    return {"overall": overall, "areas": areas}
+
+
+def _scene_areas(levels: dict) -> list[dict]:
+    return [{"id": key, "label": _AREA_LABELS[key],
+             "lighting": levels["areas"][key]}
+            for key in _AREA_LABELS]
+
+
+def _build_slot_info(config: dict | None, lighting: str) -> dict:
+    cfg = config if isinstance(config, dict) else {}
+    budget = cfg.get("budget") if isinstance(cfg.get("budget"), dict) else {}
+    remaining = budget.get("remaining") if isinstance(
+        budget.get("remaining"), dict) else {}
+    exhausted = any(
+        isinstance(remaining.get(key), (int, float))
+        and not isinstance(remaining.get(key), bool)
+        and remaining.get(key) <= 0
+        for key in ("missions", "tokens"))
+    if lighting == "off" or cfg.get("paused"):
+        return {"state": "off", "lighting": "off",
+                "label": "luzes apagadas — fila pausada"}
+    if cfg.get("config_error") or exhausted:
+        return {"state": "locked", "lighting": "locked",
+                "label": "bloqueado — configuração/orçamento impede build"}
+    return {"state": "ready", "lighting": "on",
+            "label": "disponível para missões code; docs/review sem BUILD"}
+
+
+def _scene_state(state_dir: Path = STATE_DIR) -> dict:
+    """Estado leve da sala do projeto para animação e luzes."""
+    root = Path(state_dir)
+    project = {"id": "", "name": "", "monogram": "", "color": "#3b82f6",
+               "state_dir": str(root),
+               "capabilities": {"automation": True, "actions": False}}
+    payload = _project_scene_state(project)
+    return payload
+
+
+def _legacy_position(index: int, total: int, working: bool) -> tuple[str, str]:
+    lo, hi = (24.0, 76.0) if working else (16.0, 84.0)
+    if total <= 1:
+        x = (lo + hi) / 2
+    else:
+        x = lo + (hi - lo) * index / (total - 1)
+    y = 58.0 if working else 84.0
+    return f"{x:.2f}%", f"{y:.2f}%"
+
+
+def _scene_legend_html() -> str:
+    labels = {
+        "on": "on · operação normal",
+        "dim": "dim · ocioso",
+        "warn": "warn · precisa de atenção",
+        "locked": "locked · bloqueado/sujo",
+        "off": "off · pausado",
+    }
+    items = "".join(
+        f'<li data-lighting="{level}"><span class="light-dot" '
+        f'aria-hidden="true"></span>{_esc(labels[level])}</li>'
+        for level in _LIGHTING_LEVELS)
+    return (f'<ul class="scene-legend" aria-label="Legenda das luzes">'
+            f'{items}</ul>')
+
+
+def _infra_zone_html(snap: dict, cfg: dict, lighting: str) -> str:
+    budget = cfg.get("budget") if isinstance(cfg.get("budget"), dict) else {}
+    remaining = budget.get("remaining") if isinstance(
+        budget.get("remaining"), dict) else {}
+    limits = budget.get("limits") if isinstance(
+        budget.get("limits"), dict) else {}
+    dev = cfg.get("dev_window") if isinstance(
+        cfg.get("dev_window"), dict) else {}
+    rotation = ("Rotação AUTO-9 ativa" if cfg.get("rotation_active")
+                else f"Modelo fixo: {cfg.get('default_model_ref') or '?'} "
+                     "(rotação AUTO-9 desligada)")
+    dev_text = (f"DEV-WINDOW ativa até {dev.get('until') or '?'}"
+                if dev.get("active") else "DEV-WINDOW inativa")
+    auto12 = ("AUTO-12 ligado" if cfg.get("coordinator_auto_answer")
+              else "AUTO-12 desligado")
+    paused = "Fila pausada" if cfg.get("paused") else "Fila ativa"
+    rem_m = remaining.get("missions")
+    rem_t = remaining.get("tokens")
+    budget_text = (
+        f"Restam {_fmt_int_br(rem_m) if rem_m is not None else '—'} / "
+        f"{_fmt_int_br(limits.get('missions')) if limits.get('missions') is not None else '—'} "
+        "missões hoje · "
+        f"{_compact_tokens(rem_t) if rem_t is not None else '—'} tokens")
+    slot = _build_slot_info(cfg, lighting)
+    return (
+        '<div class="infra-zone" data-config-status>'
+        f'<p class="meta" data-config-rotation>{_esc(rotation)}</p>'
+        f'<p class="meta">{_esc(dev_text)} · {_esc(auto12)}</p>'
+        f'<p class="meta">Timeout pergunta: '
+        f'{_esc(cfg.get("question_timeout_seconds", 900))}s · '
+        f'{_esc(paused)}</p>'
+        f'<p class="meta">{_esc(budget_text)}</p>'
+        f'<div class="build-slot" data-build-slot '
+        f'data-build-gate="coord_build_gate.py" '
+        f'data-state="{_esc(slot["state"])}" data-lighting="{_esc(slot["lighting"])}">'
+        '<b>Slot do build gate</b> · <span class="mono">'
+        'coord_build_gate.py</span>'
+        f'<p class="meta">{_esc(slot["label"])}</p></div>'
+        '</div>')
+
+
+def _archive_zone_html(snap: dict, ops: dict, project: dict | None) -> str:
+    pid = (project or {}).get("id") or ""
+    link = (f'/api/ops-status?project={pid}' if pid else '/api/ops-status')
+    counts = " · ".join(
+        f'{key}: {int(ops.get(key) or 0)}'
+        for key in ("queue", "proposals", "escalations"))
+    return (
+        '<div class="archive-zone" data-ops-status>'
+        f'<p class="meta">{_esc(counts)}</p>'
+        f'<p class="meta">Worktrees sujas: '
+        f'{_esc(int(ops.get("dirty") or 0))}</p>'
+        f'<p class="meta">Higiene por <code class="mono">coord_ops.py '
+        'status | archive --dry-run</code></p>'
+        f'<a class="btn btn-sm btn-secondary" href="{_esc(link)}" '
+        'target="_blank" rel="noopener">Ver ops status</a></div>')
+
+
+def _agent_scene(snap: dict, project: dict | None = None, *,
+                 seats: list[dict] | None = None,
+                 decisions: list[dict] | None = None) -> str:
+    """Sala do projeto em 4 zonas iluminadas e N bonecos worker-1..N."""
+    if seats is None:
+        seats = _scene_seats_from_snap(snap, project)
+    allowed = True if project is None else bool(
+        (project.get("capabilities") or {}).get("actions"))
+    cfg = snap.get("config_status")
+    if not isinstance(cfg, dict):
+        cfg = config_status(None, snap=snap)
+    if decisions is None:
+        stored = snap.get("pending_decisions")
+        if isinstance(stored, list):
+            decisions = stored
         else:
-            cls = "avatar idle"
-            x, y = idle_spots[agent]
-        left, top = _coords_percent(x, y)
-        mission_id = status.get("mission_id") or ""
-        aria = f' aria-label="Modelo do agente {_esc(agent)}"'
-        detail = f" · {mission_id}" if mission_id else ""
-        title = f' title="Modelo do agente {_esc(agent)}{_esc(detail)}"'
-        bubble = (f'<span class="bubble">{_esc(mission_id)}</span>'
-                  if status["state"] == "working" and mission_id else "")
-        avatars.append(
-            f'<button type="button" class="{cls}" data-agent="{_esc(agent)}" '
-            f'data-model-action="agent" '
-            f'data-mission="{_esc(mission_id)}"{aria}{title} '
-            f'style="left:{left};top:{top}">{bubble}'
-            f'<span class="head"></span>'
-            f'<span class="body" style="background:{shirt}">{_esc(agent)}</span>'
-            f'<span class="legs"></span></button>')
-
-    proposals = len(snap.get("pending_proposals") or [])
-    escalations = len(snap.get("escalations") or [])
-    usage = snap.get("usage") or {}
+            decisions = _decisions_from_snap(
+                snap, allowed=allowed, config=cfg, dirty=[],
+                project_id=(project or {}).get("id") or "")
+    ops = _ops_counts_from_snap(snap)
     paused = bool(snap.get("paused"))
-    lights = "off" if paused else "on"
-    tokens = usage.get("tokens") or 0
+    levels = _lighting_levels(
+        seats=seats, decisions_count=len(decisions), config=cfg,
+        ops_counts=ops, paused=paused)
+    area_lighting = levels["areas"]
+    overall = levels["overall"]
+    avatars = []
+    desks = []
+    for index, seat in enumerate(seats):
+        state = str(seat.get("state") or "idle")
+        working = state in ("working", "dispatching")
+        if working:
+            cls = "avatar worker-doll desk working"
+        elif state == "limited":
+            cls = "avatar worker-doll desk sleeping limited"
+        elif state == "dirty":
+            cls = "avatar worker-doll sleeping dirty"
+        else:
+            cls = "avatar worker-doll idle"
+        left, top = _legacy_position(index, len(seats), working)
+        desk_x = 100 + index * (560 / max(1, len(seats))) if seats else 100
+        desks.append(
+            f'<rect x="{desk_x:.0f}" y="214" width="52" height="14" rx="3" '
+            'fill="#a9743f"/>'
+            f'<rect x="{desk_x + 8:.0f}" y="228" width="8" height="30" '
+            'fill="#7d5227"/>'
+            f'<rect x="{desk_x + 36:.0f}" y="228" width="8" height="30" '
+            'fill="#7d5227"/>')
+        seat_id = str(seat.get("id") or f"worker-{index + 1}")
+        mission_id = str(seat.get("mission_id") or "")
+        model_label = _seat_model_label(seat)
+        detail = f" · {mission_id}" if mission_id else ""
+        bubble = (f'<span class="bubble">{_esc(mission_id)}</span>'
+                  if working and mission_id else "")
+        body_label = str(index + 1)
+        avatars.append(
+            f'<button type="button" class="{cls}" '
+            f'data-seat="{_esc(seat_id)}" '
+            f'data-model="{_esc(model_label)}" '
+            f'data-state="{_esc(state)}" '
+            f'data-model-action="seat" '
+            f'data-mission="{_esc(mission_id)}" '
+            f'data-project-id="{_esc((project or {}).get("id") or "")}" '
+            f'aria-label="Modelo do assento {_esc(seat_id)}" '
+            f'title="Modelo do assento {_esc(seat_id)}{_esc(detail)}" '
+            f'style="left:{left};top:{top}">{bubble}'
+            '<span class="head"></span>'
+            f'<span class="body" style="background:'
+            f'{_esc((project or {}).get("color") or "#5b7fa6")}">'
+            f'{_esc(body_label)}</span>'
+            '<span class="legs"></span></button>')
     status_items = "".join(
-        f'<li><span class="status-dot {statuses[agent]["state"]}" '
-        f'data-agent-dot="{agent}" aria-hidden="true"></span>'
-        f'<b>Agente {agent}</b>'
-        f'<span data-agent-status="{agent}">{_esc(statuses[agent]["text"])}</span></li>'
-        for agent in ("A", "B"))
+        f'<li data-seat-row="{_esc(seat.get("id"))}">'
+        f'<span class="status-dot {_esc(seat.get("state"))}" '
+        f'data-seat-dot="{_esc(seat.get("id"))}" aria-hidden="true"></span>'
+        f'<b>{_esc(seat.get("label") or seat.get("id"))}</b>'
+        f'<span class="mono">{_esc(seat.get("id"))}</span>'
+        f'<span data-seat-status="{_esc(seat.get("id"))}">'
+        f'{_esc(seat.get("text") or _SEAT_STATE_LABELS.get(str(seat.get("state")), "Ocioso"))}'
+        '</span></li>'
+        for seat in seats)
+    usage = snap.get("usage") or {}
+    tokens = usage.get("tokens") or 0
+    project_name = (project or {}).get("name") or (snap.get("project_name") or "")
+    subtitle = f' · {_esc(project_name)}' if project_name else ""
+    decisions_html = _decisions_block(snap, decisions, allowed=allowed)
+    zone_pill = ("Fila pausada" if paused else "Fila ativa")
     return f"""
-<section class="panel scene-panel" aria-labelledby="scene-title">
- <div class="section-head"><h2 id="scene-title">Escritório</h2>
-  <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{'Fila pausada' if paused else 'Fila ativa'}</span></div>
- <div class='house {lights}' id=house>
-  <div class="scene-wrap">
-   <svg class=room-svg viewBox="0 0 760 400" aria-hidden="true">
-    <polygon points="380,40 720,210 380,380 40,210" fill="#b98a5a"/>
-    <polygon points="380,70 660,210 380,350 100,210" fill="#cfa06e"/>
-    <polygon points="40,210 380,40 380,120 40,290" fill="#7d94ad"/>
-    <polygon points="720,210 380,40 380,120 720,290" fill="#93a9c0"/>
-    <g fill="#00000018">
-     <polygon points="240,140 380,210 240,280 100,210"/>
-     <polygon points="520,140 660,210 520,280 380,210"/>
-    </g>
-    <rect x="150" y="105" width="86" height="58" rx="4" fill="#fff8e6"
-          stroke="#8a5a2b" stroke-width="4"/>
-    <rect x="585" y="120" width="52" height="96" rx="4" fill="#8a5a2b"/>
-    <rect x="255" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
-    <rect x="425" y="238" width="110" height="16" rx="3" fill="#a9743f"/>
-    <rect x="265" y="254" width="10" height="34" fill="#7d5227"/>
-    <rect x="345" y="254" width="10" height="34" fill="#7d5227"/>
-    <rect x="435" y="254" width="10" height="34" fill="#7d5227"/>
-    <rect x="515" y="254" width="10" height="34" fill="#7d5227"/>
-    <rect x="282" y="214" width="42" height="28" rx="3" fill="#22303f"/>
-    <rect x="452" y="214" width="42" height="28" rx="3" fill="#22303f"/>
-    <rect x="150" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
-    <rect x="500" y="300" width="120" height="34" rx="12" fill="#5b7fa6"/>
-   </svg>
-   <div class="scene-overlay">
-    <span class="tag board-tag" title="Propostas aguardando">📌 {proposals} proposta(s)</span>
-    <span class="tag door-tag" title="Escalações pendentes">🚪 {escalations} escalação(ões)</span>
-    <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
-    {''.join(avatars)}
+<section class="panel scene-panel project-room lighting-{overall}" id="house"
+ data-lighting="{_esc(overall)}" data-region-inner="room"
+ aria-labelledby="scene-title">
+ <div class="section-head"><h2 id="scene-title">Sala do projeto{subtitle}</h2>
+  <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span></div>
+ <div class="room-zones">
+  <section class="room-zone area-stations lighting-{area_lighting['stations']}"
+   data-area="stations" data-lighting="{area_lighting['stations']}"
+   aria-labelledby="area-stations-title">
+   <div class="zone-head"><h3 id="area-stations-title">Estações worker</h3>
+    <span class="pill">{len(seats)} assento(s)</span></div>
+   <div class="scene-wrap station-floor">
+    <svg class="room-svg station-svg" viewBox="0 0 760 380" aria-hidden="true">
+     <polygon points="380,30 720,190 380,350 40,190" fill="#b98a5a"/>
+     <polygon points="380,60 660,190 380,330 100,190" fill="#cfa06e"/>
+     <polygon points="40,190 380,30 380,110 40,270" fill="#7d94ad"/>
+     <polygon points="720,190 380,30 380,110 720,270" fill="#93a9c0"/>
+     {''.join(desks)}
+    </svg>
+    <div class="scene-overlay">
+     <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
+     <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
+     <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+     {''.join(avatars)}
+    </div>
    </div>
-  </div>
+   <ul class="seat-status" id="seat-status" aria-live="polite"
+    aria-label="Estado dos assentos">{status_items}</ul>
+  </section>
+  <section class="room-zone area-decisions lighting-{area_lighting['decisions']}"
+   data-area="decisions" data-lighting="{area_lighting['decisions']}"
+   aria-labelledby="area-decisions-title">
+   <div class="zone-head"><h3 id="area-decisions-title">Mesa de Decisões</h3>
+    <span class="pill {'warn' if decisions else 'ok'}">{len(decisions)}</span></div>
+   {decisions_html}
+  </section>
+  <section class="room-zone area-infra lighting-{area_lighting['infra']}"
+   data-area="infra" data-lighting="{area_lighting['infra']}"
+   aria-labelledby="area-infra-title">
+   <div class="zone-head"><h3 id="area-infra-title">Sala de Build/Infra</h3>
+    <span class="pill">{_esc(area_lighting['infra'])}</span></div>
+   {_infra_zone_html(snap, cfg, area_lighting['infra'])}
+  </section>
+  <section class="room-zone area-archive lighting-{area_lighting['archive']}"
+   data-area="archive" data-lighting="{area_lighting['archive']}"
+   aria-labelledby="area-archive-title">
+   <div class="zone-head"><h3 id="area-archive-title">Arquivo</h3>
+    <span class="pill">{_esc(area_lighting['archive'])}</span></div>
+   {_archive_zone_html(snap, ops, project)}
+  </section>
  </div>
- <ul class="agent-status" id="agent-status" aria-label="Estado dos agentes">{status_items}</ul>
+ {_scene_legend_html()}
 </section>"""
 
 
@@ -1326,7 +1682,8 @@ def _queue_block(snap: dict) -> str:
         f'<ul class="attention-list">{"".join(cards)}</ul></section>')
 
 
-def _dialog_pending_missions(snap: dict, agent: str) -> list[tuple[str, dict]]:
+def _dialog_pending_missions(snap: dict,
+                             seat_id: str) -> list[tuple[str, dict]]:
     seen: set[str] = set()
     found: list[tuple[str, dict]] = []
     for proposal in snap.get("pending_proposals") or []:
@@ -1334,7 +1691,7 @@ def _dialog_pending_missions(snap: dict, agent: str) -> list[tuple[str, dict]]:
         if not isinstance(mission, dict):
             continue
         mission_id = str(mission.get("mission_id") or "")
-        if mission.get("agent") == agent and mission_id and \
+        if _mission_seat_id(mission) == seat_id and mission_id and \
                 mission_id not in seen:
             seen.add(mission_id)
             found.append((mission_id, mission))
@@ -1343,18 +1700,18 @@ def _dialog_pending_missions(snap: dict, agent: str) -> list[tuple[str, dict]]:
         if not isinstance(mission, dict):
             continue
         mission_id = str(mission.get("mission_id") or "")
-        if mission.get("agent") == agent and mission_id and \
+        if _mission_seat_id(mission) == seat_id and mission_id and \
                 mission_id not in seen:
             seen.add(mission_id)
             found.append((mission_id, mission))
     return found
 
 
-def _dialog_running_mission(snap: dict, agent: str) -> dict | None:
+def _dialog_running_mission(snap: dict, seat_id: str) -> dict | None:
     for mission in snap.get("missions") or []:
         if not isinstance(mission, dict):
             continue
-        if mission.get("agent") == agent and \
+        if _mission_seat_id(mission) == seat_id and \
                 mission.get("state") in _ACTIVE_STATES:
             return mission
     return None
@@ -1367,7 +1724,8 @@ def _dialog_model_label(mission: dict) -> str:
     return str(model or "—")
 
 
-def _model_dialog_html(snap: dict) -> str:
+def _model_dialog_html(snap: dict, *,
+                      seats: list[dict] | None = None) -> str:
     auto = snap.get("auto_config") or {}
     default_ref = str((auto.get("default_model_ref")
                        if isinstance(auto, dict) else "") or "")
@@ -1378,9 +1736,13 @@ def _model_dialog_html(snap: dict) -> str:
         default_options.append(
             f'<option value="{_esc(default_ref)}" selected>'
             f'{_esc(default_ref)}</option>')
-    agent_sections = []
-    for agent in ("A", "B"):
-        pending = _dialog_pending_missions(snap, agent)
+    if seats is None:
+        seats = _scene_seats_from_snap(snap)
+    seat_sections = []
+    for seat in seats:
+        seat_id = str(seat.get("id") or "")
+        label = str(seat.get("label") or seat_id)
+        pending = _dialog_pending_missions(snap, seat_id)
         if pending:
             cards = []
             for mission_id, mission in pending:
@@ -1397,9 +1759,9 @@ def _model_dialog_html(snap: dict) -> str:
                 f'<ul class="attention-list">{"".join(cards)}</ul></div>')
         else:
             pending_html = (
-                f'<p class="empty" data-agent-no-pending>Nenhuma missão '
-                f'pendente ou proposta para o agente {_esc(agent)}.</p>')
-        running = _dialog_running_mission(snap, agent)
+                f'<p class="empty" data-seat-no-pending>Nenhuma missão '
+                f'pendente ou proposta para o assento {_esc(seat_id)}.</p>')
+        running = _dialog_running_mission(snap, seat_id)
         running_html = ""
         if running:
             mission_id = str(running.get("mission_id") or "")
@@ -1407,22 +1769,23 @@ def _model_dialog_html(snap: dict) -> str:
             model = _dialog_model_label(running)
             state_text = f" ({_esc(state)})" if state else ""
             running_html = (
-                '<div class="model-dialog-running" data-agent-running>'
+                '<div class="model-dialog-running" data-seat-running>'
                 f'<p class="meta"><b>Em andamento:</b> '
                 f'<span class="mono">{_esc(mission_id)}</span>'
                 f'{state_text} usa <span class="mono">{_esc(model)}</span>.</p>'
                 '<p class="hint">Missão em voo não é alterada; a troca de '
                 'modelo vale para o padrão global ou para a próxima missão.</p>'
                 '</div>')
-        agent_sections.append(
-            f'<div class="model-dialog-agent" data-model-agent="{_esc(agent)}" '
+        seat_sections.append(
+            f'<div class="model-dialog-agent model-dialog-seat" '
+            f'data-model-seat="{_esc(seat_id)}" data-seat-label="{_esc(label)}" '
             f'hidden>{pending_html}{running_html}</div>')
     return (
         f'<dialog id="model-dialog" aria-labelledby="model-dialog-title" '
         f'data-default-model="{_esc(default_ref)}">'
         '<div class="dialog-card model-dialog-card">'
         '<div class="section-head"><h2 id="model-dialog-title">Modelo do '
-        'agente</h2><button type="button" id="model-dialog-close" '
+        'assento</h2><button type="button" id="model-dialog-close" '
         'class="btn-icon" aria-label="Fechar modelo">✕</button></div>'
         '<div class="model-dialog-section">'
         '<h3>Padrão global (Nível 2)</h3>'
@@ -1442,8 +1805,8 @@ def _model_dialog_html(snap: dict) -> str:
         '<div class="dialog-actions"><button type="submit" class="btn">'
         'Salvar padrão</button></div></form></div>'
         '<div class="model-dialog-section">'
-        '<h3>Missão do agente</h3>'
-        f'{"".join(agent_sections)}</div>'
+        '<h3>Missão do assento</h3>'
+        f'{"".join(seat_sections)}</div>'
         '<div class="dialog-actions">'
         '<button type="button" id="model-dialog-live" '
         'class="btn btn-secondary" data-model-open-live hidden>'
@@ -1879,7 +2242,8 @@ def _decisions_block(snap: dict, decisions: list[dict],
         f'{body}<div class="decisions-footer">{archive}</div></div>')
 
 
-def _attention_html(snap: dict, project: dict | None = None) -> str:
+def _attention_html(snap: dict, project: dict | None = None, *,
+                    include_decisions: bool = True) -> str:
     allowed = True if project is None else bool(
         (project.get("capabilities") or {}).get("actions"))
     decisions = snap.get("pending_decisions")
@@ -1890,10 +2254,12 @@ def _attention_html(snap: dict, project: dict | None = None) -> str:
         decisions = _decisions_from_snap(
             snap, allowed=allowed, config=cfg, dirty=[],
             project_id=(project or {}).get("id") or "")
-    blocks = [_decisions_block(snap, decisions, allowed=allowed)]
+    blocks = []
+    if include_decisions:
+        blocks.append(_decisions_block(snap, decisions, allowed=allowed))
     # Perguntas foram dobradas em "O que precisa de mim agora" (sem
-    # duplicidade com a caixa antiga). Propostas/escalações detalhadas e
-    # missões limitadas continuam abaixo com o contexto completo.
+    # duplicidade com a caixa antiga); na página do projeto a Mesa de
+    # Decisões vive na zona própria da sala (include_decisions=False).
     if snap.get("pending_proposals"):
         blocks.append(_proposal_block(snap))
     if snap.get("escalations"):
@@ -1902,7 +2268,17 @@ def _attention_html(snap: dict, project: dict | None = None) -> str:
                if m.get("state") in _LIMITED_STATES]
     if limited:
         blocks.append(_limited_block(snap))
-    total = len(decisions) + len(limited)
+    if not blocks:
+        return (
+            '<section class="panel attention" aria-labelledby="attention-title">'
+            '<div class="section-head"><h2 id="attention-title">Precisa de atenção</h2>'
+            '<span class="pill ok">0</span></div>'
+            '<p class="empty">Sem pendências adicionais fora da sala.</p>'
+            '</section>')
+    total = (len(decisions) if include_decisions else 0) + len(limited)
+    if not include_decisions:
+        total += (len(snap.get("pending_proposals") or [])
+                  + len(snap.get("escalations") or []))
     pill = (f'<span class="pill {"warn" if total else "ok"}">'
             f'{total} pendente(s)</span>')
     return (
@@ -2569,17 +2945,200 @@ def _project_seats(project: dict, snap: dict | None = None,
     return seats
 
 
+def _file_count(directory: Path, suffix: str = ".json") -> int:
+    try:
+        return sum(1 for entry in directory.iterdir()
+                   if entry.is_file() and entry.name.endswith(suffix)) \
+            if directory.is_dir() else 0
+    except OSError:
+        return 0
+
+
+def _scene_decisions_count(root: Path, state: dict,
+                           seats: list[dict]) -> int:
+    known = set((state.get("missions") or {}).keys())
+    proposals_dir = root / "proposals"
+    pending = 0
+    try:
+        if proposals_dir.is_dir():
+            for path in proposals_dir.glob("*.json"):
+                data = _read_json(path)
+                if not isinstance(data, dict) or \
+                        data.get("action") != "propose":
+                    continue
+                mission = data.get("mission") or {}
+                mission_id = mission.get("mission_id") if \
+                    isinstance(mission, dict) else None
+                if mission_id and mission_id in known:
+                    continue
+                pending += 1
+    except OSError:
+        pass
+    waits = _read_json(root / "question-waits.json")
+    if isinstance(waits, dict):
+        pending += len(waits)
+    pending += _file_count(root / "escalations")
+    pending += _file_count(root / "queue")
+    return pending
+
+
 def _project_scene_state(project: dict) -> dict:
     caps = project.get("capabilities") or {}
     if not caps.get("automation") or not project.get("state_dir"):
-        return {"paused": False, "agents": {}, "seats": []}
-    dispatcher = Path(project["state_dir"]) / "dispatcher"
+        levels = _lighting_levels(
+            seats=[], decisions_count=0, config={}, ops_counts={},
+            paused=False)
+        return {"paused": False, "seats": [],
+                "areas": _scene_areas(levels),
+                "lighting": levels["overall"]}
+    root = Path(project["state_dir"])
+    dispatcher = root / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
     missions = _collect_missions(state)
-    paused = (Path(project["state_dir"]) / "PAUSED").exists() or (dispatcher / "PAUSED").exists()
-    agents = {agent: _agent_status(missions, agent) for agent in ("A", "B")}
+    paused = ((root / "PAUSED").exists()
+              or (dispatcher / "PAUSED").exists())
     seats = _project_seats(project, missions=missions)
-    return {"paused": paused, "agents": agents, "seats": seats}
+    cfg = config_status(root)
+    ops = {
+        "queue": _file_count(root / "queue"),
+        "proposals": _file_count(root / "proposals"),
+        "escalations": _file_count(root / "escalations"),
+        "dirty": sum(1 for seat in seats
+                     if seat.get("dirty") or seat.get("state") == "dirty"),
+    }
+    levels = _lighting_levels(
+        seats=seats,
+        decisions_count=_scene_decisions_count(root, state, seats),
+        config=cfg, ops_counts=ops, paused=paused)
+    return {"paused": paused, "seats": seats,
+            "areas": _scene_areas(levels),
+            "lighting": levels["overall"]}
+
+
+def scene_api(project_id: str | None = None,
+              registry: dict | None = None) -> dict:
+    registry = registry or safe_load_projects()
+    project = get_project(registry, project_id)
+    if project is None:
+        return {"ok": False, "error": "projeto não encontrado"}
+    scene = _project_scene_state(project)
+    return {"ok": True, "project_id": project["id"], **scene}
+
+
+def _building_data(registry: dict | None = None,
+                   overview: dict | None = None) -> dict:
+    registry = registry or safe_load_projects()
+    if overview is None:
+        overview = collect_overview(registry, include_github=False)
+    lobby = {
+        "projects": 0, "configured": 0, "seats": 0,
+        "active_seats": 0, "pending": 0, "paused": 0,
+    }
+    projects = []
+    for entry in overview.get("entries") or []:
+        project = entry.get("project") or {}
+        snap = entry.get("snapshot")
+        seats = entry.get("seats") or []
+        configured = snap is not None
+        paused = bool((snap or {}).get("paused"))
+        pending = len((snap or {}).get("pending_decisions") or []) \
+            if configured else len(entry.get("attention") or [])
+        if configured:
+            cfg = (snap or {}).get("config_status")
+            if not isinstance(cfg, dict):
+                cfg = config_status(None, snap=snap)
+            ops = _ops_counts_from_snap(snap or {})
+            levels = _lighting_levels(
+                seats=seats, decisions_count=pending, config=cfg,
+                ops_counts=ops, paused=paused)
+            lighting = levels["overall"]
+        else:
+            lighting = "off" if paused else "dim"
+        active_seats = sum(
+            1 for seat in seats
+            if seat.get("state") in ("working", "dispatching"))
+        pid = str(project.get("id") or "")
+        row = {
+            "id": pid,
+            "name": project.get("name") or pid,
+            "monogram": project.get("monogram") or (pid[:2].upper()),
+            "color": project.get("color") or "#3b82f6",
+            "configured": configured,
+            "paused": paused,
+            "lighting": lighting,
+            "pending": pending,
+            "seats": len(seats),
+            "active_seats": active_seats,
+            "href": f"/?project={urllib.parse.quote(pid)}",
+        }
+        projects.append(row)
+        lobby["projects"] += 1
+        lobby["configured"] += 1 if configured else 0
+        lobby["seats"] += len(seats)
+        lobby["active_seats"] += active_seats
+        lobby["pending"] += pending
+        lobby["paused"] += 1 if paused else 0
+    return {"ok": True, "lobby": lobby, "projects": projects,
+            "generated_at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds")}
+
+
+def building_api(registry: dict | None = None,
+                 overview: dict | None = None) -> dict:
+    return _building_data(registry, overview)
+
+
+def _building_html(registry: dict | None = None,
+                   overview: dict | None = None, *,
+                   data: dict | None = None) -> str:
+    data = data or _building_data(registry, overview)
+    lobby = data.get("lobby") or {}
+    rooms = []
+    for room in data.get("projects") or []:
+        color = room.get("color") or "#3b82f6"
+        lighting = room.get("lighting") or "dim"
+        pid = room.get("id") or ""
+        status_bits = []
+        if room.get("paused"):
+            status_bits.append("Luzes apagadas — fila pausada")
+        elif not room.get("configured"):
+            status_bits.append("Sem automação configurada")
+        else:
+            status_bits.append(
+                f"{room.get('active_seats', 0)} ativo(s) / "
+                f"{room.get('seats', 0)} assento(s)")
+            if room.get("pending"):
+                status_bits.append(f"{room['pending']} pendência(s)")
+        rooms.append(
+            f'<a class="building-room lighting-{_esc(lighting)}" '
+            f'data-project-id="{_esc(pid)}" '
+            f'data-lighting="{_esc(lighting)}" '
+            f'data-paused="{1 if room.get("paused") else 0}" '
+            f'href="{_esc(room.get("href") or "/?project=" + pid)}" '
+            f'style="--project-color:{_esc(color)}" '
+            f'aria-label="Abrir sala do projeto {_esc(room.get("name"))}">'
+            f'<span class="building-room-top">'
+            f'<span class="project-monogram">{_esc(room.get("monogram") or "?")}</span>'
+            f'<span class="building-room-name">{_esc(room.get("name"))}</span>'
+            f'<span class="room-light" aria-hidden="true"></span></span>'
+            f'<span class="building-room-meta">{_esc(" · ".join(status_bits))}</span>'
+            '</a>')
+    rooms_html = "".join(rooms) if rooms else (
+        '<p class="empty">Nenhum projeto registrado no prédio.</p>')
+    return (
+        '<section class="panel building-panel" aria-labelledby="building-title">'
+        '<div class="section-head"><h2 id="building-title">Prédio</h2>'
+        f'<span class="pill {"warn" if lobby.get("paused") else "ok"}">'
+        f'{lobby.get("projects", 0)} sala(s)</span></div>'
+        '<div class="building-lobby" data-lobby aria-label="Contadores do prédio">'
+        f'<span class="chip" data-lobby-projects>Projetos <b>{_esc(lobby.get("projects", 0))}</b></span>'
+        f'<span class="chip" data-lobby-seats>Assentos <b>{_esc(lobby.get("seats", 0))}</b></span>'
+        f'<span class="chip" data-lobby-active>Ativos <b>{_esc(lobby.get("active_seats", 0))}</b></span>'
+        f'<span class="chip" data-lobby-pending>Pendências <b>{_esc(lobby.get("pending", 0))}</b></span>'
+        f'<span class="chip" data-lobby-paused>Pausados <b>{_esc(lobby.get("paused", 0))}</b></span>'
+        '</div>'
+        f'<div class="building-grid">{rooms_html}</div>'
+        '</section>')
 
 
 def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
@@ -2833,8 +3392,9 @@ def agents_api(project_id: str | None = None,
     registry = registry or safe_load_projects()
     project = get_project(registry, project_id) or get_project(registry, None)
     if project is None:
-        return {"project_id": None, "paused": False, "agents": {},
-                "seats": [], "all_seats": []}
+        return {"project_id": None, "paused": False,
+                "seats": [], "all_seats": [],
+                "areas": [], "lighting": "dim"}
     scene = _project_scene_state(project)
     all_seats = list(scene["seats"])
     for other in registry.get("projects") or []:
@@ -2844,9 +3404,10 @@ def agents_api(project_id: str | None = None,
     return {
         "project_id": project["id"],
         "paused": scene["paused"],
-        "agents": scene["agents"],
         "seats": scene["seats"],
         "all_seats": all_seats,
+        "areas": scene["areas"],
+        "lighting": scene["lighting"],
     }
 
 
@@ -3046,6 +3607,80 @@ button:disabled{opacity:.55;cursor:not-allowed}
  display:inline-block;flex:none}
 .status-dot.working{background:#4ade80}
 .status-dot.limited{background:#fbbf24}
+.status-dot.dirty,.status-dot.blocked,.status-dot.error{background:#f59e0b}
+.status-dot.dispatching{background:#38bdf8}
+/* sala do projeto (nível 2) e prédio (nível 1) */
+.project-room{position:relative;overflow:hidden}
+.project-room .room-zones{display:grid;gap:.75rem;align-items:start;
+ grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
+ grid-template-areas:"stations decisions" "stations infra" "archive archive"}
+.room-zone{border:1px solid var(--line);border-radius:var(--radius-sm);
+ background:var(--bg-elev-2);padding:.65rem;min-width:0;
+ transition:border-color .25s ease,box-shadow .25s ease,filter .25s ease,opacity .25s ease}
+.room-zone[data-area="stations"]{grid-area:stations}
+.room-zone[data-area="decisions"]{grid-area:decisions}
+.room-zone[data-area="infra"]{grid-area:infra}
+.room-zone[data-area="archive"]{grid-area:archive}
+.zone-head{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
+ justify-content:space-between;margin-bottom:.45rem}
+.zone-head h3{font-size:.9rem;margin:0}
+.room-zone.lighting-on,.project-room.lighting-on{border-color:#3b82f666}
+.room-zone.lighting-dim,.project-room.lighting-dim{opacity:.84}
+.room-zone.lighting-warn{border-color:#d97706;
+ box-shadow:0 0 0 1px #d9770655,0 0 22px #f59e0b22}
+.room-zone.lighting-locked{border-color:#b91c1c;
+ box-shadow:0 0 0 1px #b91c1c55,0 0 18px #ef444422}
+.room-zone.lighting-off,.project-room.lighting-off{filter:saturate(.35) brightness(.62)}
+.room-zone .station-floor{aspect-ratio:760/380;border-radius:10px;
+ overflow:hidden;background:#243447}
+.room-zone .station-floor .scene-wrap{aspect-ratio:760/380}
+.seat-status{list-style:none;margin:.55rem 0 0;padding:0;display:grid;gap:.3rem}
+.seat-status li{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
+ font-size:.84rem;color:var(--muted)}
+.seat-status b{color:var(--text)}
+.scene-legend{list-style:none;display:flex;flex-wrap:wrap;gap:.4rem;
+ margin:.65rem 0 0;padding:0;font-size:.76rem;color:var(--muted)}
+.scene-legend li{display:inline-flex;align-items:center;gap:.3rem;
+ background:var(--bg);border:1px solid var(--line);border-radius:999px;
+ padding:.12rem .5rem}
+.light-dot{width:.55rem;height:.55rem;border-radius:50%;display:inline-block;
+ background:#64748b}
+.scene-legend [data-lighting="on"] .light-dot{background:#4ade80}
+.scene-legend [data-lighting="dim"] .light-dot{background:#94a3b8}
+.scene-legend [data-lighting="warn"] .light-dot{background:#fbbf24}
+.scene-legend [data-lighting="locked"] .light-dot{background:#f87171}
+.scene-legend [data-lighting="off"] .light-dot{background:#334155}
+.infra-zone p{margin:.25rem 0}
+.build-slot{margin-top:.5rem;border:1px dashed var(--line-strong);
+ border-radius:8px;padding:.5rem .6rem;background:var(--bg)}
+.build-slot[data-lighting="locked"]{border-color:#b91c1c;color:var(--danger-text)}
+.build-slot[data-lighting="off"]{opacity:.65}
+.archive-zone p{margin:.25rem 0}
+.building-panel{margin-bottom:.85rem}
+.building-lobby{display:flex;flex-wrap:wrap;gap:.4rem;margin-bottom:.65rem}
+.building-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr));
+ gap:.7rem}
+.building-room{display:flex;flex-direction:column;gap:.4rem;text-decoration:none;
+ color:inherit;background:var(--bg-elev-2);border:1px solid var(--line);
+ border-left:4px solid var(--project-color,var(--accent));
+ border-radius:var(--radius-sm);padding:.75rem;min-width:0;
+ transition:background .15s ease,border-color .15s ease,filter .25s ease}
+.building-room:hover{background:var(--bg-hover);border-color:var(--line-strong)}
+.building-room.lighting-off{filter:saturate(.3) brightness(.62)}
+.building-room.lighting-warn{border-left-color:#fbbf24}
+.building-room.lighting-locked{border-left-color:#ef4444}
+.building-room-top{display:flex;gap:.55rem;align-items:center;min-width:0}
+.building-room-name{font-weight:700;font-size:.95rem;overflow-wrap:anywhere}
+.room-light{width:.6rem;height:.6rem;border-radius:50%;margin-left:auto;
+ background:#94a3b8;flex:none}
+[data-lighting="on"] > .building-room-top .room-light{background:#4ade80}
+[data-lighting="dim"] > .building-room-top .room-light{background:#64748b}
+[data-lighting="warn"] > .building-room-top .room-light{background:#fbbf24}
+[data-lighting="locked"] > .building-room-top .room-light{background:#f87171}
+[data-lighting="off"] > .building-room-top .room-light{background:#334155}
+.building-room-meta{font-size:.8rem;color:var(--muted);overflow-wrap:anywhere}
+.project-lower{margin-top:.85rem}
+.project-lower .side-col{display:flex;flex-direction:column;gap:.85rem;min-width:0}
 /* orçamento */
 .budget-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10.5rem),1fr));
  gap:.65rem .9rem;margin-bottom:.7rem}
@@ -3254,10 +3889,18 @@ dialog#model-dialog::backdrop{background:rgba(4,8,14,.7)}
 .model-dialog-agent[hidden]{display:none}
 .model-dialog-running{margin:.35rem 0}
 .model-dialog-running p{margin:.2rem 0}
+@media(max-width:720px){
+ .project-room .room-zones{grid-template-columns:1fr;
+  grid-template-areas:"stations" "decisions" "infra" "archive"}
+ .room-zone .station-floor{display:none}
+ .building-grid{grid-template-columns:1fr}
+ .project-lower.grid{grid-template-columns:1fr}
+}
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{animation-duration:.001ms!important;
   animation-iteration-count:1!important;transition-duration:.001ms!important;
   scroll-behavior:auto!important}
+ .avatar,.room-zone,.building-room{animation:none!important;transition:none!important}
 }
 """
 
@@ -3267,9 +3910,9 @@ PAGE_JS = r"""
   'use strict';
   const REFRESH_MS = 8000;
   const LIVE_MS = 1000;
-  const REGIONS = ['attention', 'budget', 'prs', 'missions', 'results'];
-  const SPOTS = {A: {x: '39.47%', y: '53.75%'}, B: {x: '61.84%', y: '53.75%'}};
-  const IDLE = {A: {x: '28.29%', y: '75%'}, B: {x: '73.03%', y: '75%'}};
+  const REGIONS = ['config', 'scene', 'attention', 'budget', 'prs',
+                   'missions', 'results', 'building'];
+  const LIGHTING = ['on', 'dim', 'warn', 'locked', 'off'];
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 
@@ -3361,17 +4004,17 @@ PAGE_JS = r"""
       select.dataset.defaultPopulated = '1';
     });
   }
-  const modelDialogState = {agent: '', opener: null, missionId: ''};
-  function openModelDialog(agent, opener) {
+  const modelDialogState = {seat: '', opener: null, missionId: ''};
+  function openModelDialog(seat, opener) {
     const dialog = $('#model-dialog');
     if (!dialog) return;
-    modelDialogState.agent = agent || '';
+    modelDialogState.seat = seat || '';
     modelDialogState.opener = opener || document.activeElement;
     modelDialogState.missionId = (opener && opener.dataset) ? (opener.dataset.mission || '') : '';
     const title = $('#model-dialog-title', dialog);
-    if (title) title.textContent = agent ? ('Modelo do agente ' + agent) : 'Modelo do agente';
-    $$('[data-model-agent]', dialog).forEach(section => {
-      section.hidden = section.dataset.modelAgent !== agent;
+    if (title) title.textContent = seat ? ('Modelo do assento ' + seat) : 'Modelo do assento';
+    $$('[data-model-seat]', dialog).forEach(section => {
+      section.hidden = section.dataset.modelSeat !== seat;
     });
     const liveButton = $('#model-dialog-live', dialog);
     if (liveButton) liveButton.hidden = !modelDialogState.missionId;
@@ -3392,7 +4035,7 @@ PAGE_JS = r"""
     const opener = modelDialogState.opener;
     modelDialogState.opener = null;
     modelDialogState.missionId = '';
-    modelDialogState.agent = '';
+    modelDialogState.seat = '';
     if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
   }
   async function loadModelCatalog() {
@@ -3618,62 +4261,86 @@ PAGE_JS = r"""
   }
 
   const ACTIVE_STATES = ['DISPATCHING', 'RUNNING', 'UNKNOWN', 'RESULT_NOT_OBSERVED'];
-  function agentDescription(snapshot, agent) {
-    const missions = (snapshot.missions || []).filter(m => m.agent === agent);
-    const primary = missions.find(m => ACTIVE_STATES.includes(m.state));
-    if (primary) {
-      let verb = 'Executando';
-      if (primary.state === 'DISPATCHING') verb = 'Iniciando';
-      else if (primary.state === 'UNKNOWN' || primary.state === 'RESULT_NOT_OBSERVED') verb = 'Em andamento';
-      return {state: 'working', text: verb + ' ' + primary.mission_id, mission_id: primary.mission_id};
-    }
-    const latest = missions.length ? missions[0] : null;
-    if (latest && (latest.state === 'MODEL_LIMITED' || latest.state === 'BLOCKED_LIMIT')) {
-      return {state: 'limited', text: 'Limite do modelo · ' + latest.mission_id, mission_id: latest.mission_id};
-    }
-    return {state: 'idle', text: 'Ocioso', mission_id: ''};
+  function applyLighting(el, level) {
+    if (!el) return;
+    const safe = LIGHTING.includes(level) ? level : 'dim';
+    el.dataset.lighting = safe;
+    LIGHTING.forEach(item => el.classList.remove('lighting-' + item));
+    el.classList.add('lighting-' + safe);
+  }
+  function seatModelLabel(model) {
+    if (model && typeof model === 'object') return String(model.ref || model.model_id || '');
+    return model ? String(model) : '—';
+  }
+  function seatSpot(seat, index, total) {
+    const state = String(seat && seat.state || 'idle');
+    const working = state === 'working' || state === 'dispatching';
+    const lo = working ? 24 : 16;
+    const hi = working ? 76 : 84;
+    const x = total <= 1 ? ((lo + hi) / 2) : lo + (hi - lo) * index / (total - 1);
+    const y = working ? 58 : 84;
+    return {x: x.toFixed(2) + '%', y: y.toFixed(2) + '%'};
   }
   function updateScene(scene) {
+    if (!scene) return;
     const paused = !!scene.paused;
+    const overall = scene.lighting || (paused ? 'off' : 'on');
     const house = $('#house');
-    if (house) house.classList.toggle('off', paused);
+    if (house) {
+      applyLighting(house, overall);
+      house.classList.toggle('off', paused || overall === 'off');
+    }
     const qpill = $('#scene-queue-pill');
     if (qpill) {
       qpill.textContent = paused ? 'Fila pausada' : 'Fila ativa';
       qpill.className = 'pill ' + (paused ? 'warn' : 'ok');
     }
-    const agents = scene.agents || {};
-    $$('.avatar[data-agent]').forEach(avatar => {
-      const agent = avatar.dataset.agent;
-      const info = agents[agent] || {state: 'idle', text: 'Ocioso', mission_id: ''};
-      let cls = 'avatar idle';
-      let spot = IDLE[agent] || IDLE.A;
-      if (info.state === 'working') { cls = 'avatar desk working'; spot = SPOTS[agent] || SPOTS.A; }
-      else if (info.state === 'limited') { cls = 'avatar desk sleeping limited'; spot = IDLE[agent] || IDLE.A; }
+    const areaById = new Map((scene.areas || []).map(a => [String(a.id), a]));
+    $$('[data-area]').forEach(zone => {
+      const area = areaById.get(String(zone.dataset.area || ''));
+      if (area) applyLighting(zone, area.lighting);
+    });
+    const seats = Array.isArray(scene.seats) ? scene.seats : [];
+    const byId = new Map(seats.map(seat => [String(seat.id), seat]));
+    const avatars = $$('.avatar[data-seat]');
+    avatars.forEach((avatar, index) => {
+      const seatId = String(avatar.dataset.seat || '');
+      const info = byId.get(seatId) || {id: seatId, state: 'idle', text: 'Ocioso', mission_id: '', model: ''};
+      const state = SEAT_STATE_LABELS[info.state] ? info.state : 'idle';
+      let cls = 'avatar worker-doll';
+      if (state === 'working' || state === 'dispatching') cls += ' desk working';
+      else if (state === 'limited') cls += ' desk sleeping limited';
+      else if (state === 'dirty') cls += ' sleeping dirty';
+      else cls += ' idle';
       avatar.className = cls;
+      const spot = seatSpot(info, index, avatars.length);
       avatar.style.left = spot.x;
       avatar.style.top = spot.y;
-      avatar.dataset.mission = info.mission_id || '';
+      const missionId = info.mission_id || '';
+      avatar.dataset.seat = seatId;
+      avatar.dataset.model = seatModelLabel(info.model);
+      avatar.dataset.state = state;
+      avatar.dataset.mission = missionId;
+      avatar.dataset.modelAction = 'seat';
       avatar.disabled = false;
-      avatar.setAttribute('data-model-action', 'agent');
-      avatar.setAttribute('aria-label', 'Modelo do agente ' + agent);
-      avatar.title = 'Modelo do agente ' + agent + (info.mission_id ? ' · ' + info.mission_id : '');
+      avatar.setAttribute('aria-label', 'Modelo do assento ' + seatId);
+      avatar.title = 'Modelo do assento ' + seatId + (missionId ? ' · ' + missionId : '');
       const oldBubble = avatar.querySelector('.bubble');
-      if (info.state === 'working' && info.mission_id) {
+      if ((state === 'working' || state === 'dispatching') && missionId) {
         let bubble = oldBubble;
         if (!bubble) {
           bubble = document.createElement('span');
           bubble.className = 'bubble';
           avatar.prepend(bubble);
         }
-        bubble.textContent = info.mission_id;
+        bubble.textContent = missionId;
       } else if (oldBubble) {
         oldBubble.remove();
       }
-      const status = document.querySelector('[data-agent-status="' + agent + '"]');
-      if (status) status.textContent = info.text;
-      const dot = document.querySelector('[data-agent-dot="' + agent + '"]');
-      if (dot) dot.className = 'status-dot ' + info.state;
+      const status = document.querySelector('[data-seat-status="' + seatId + '"]');
+      if (status) status.textContent = info.text || SEAT_STATE_LABELS[state];
+      const dot = document.querySelector('[data-seat-dot="' + seatId + '"]');
+      if (dot) dot.className = 'status-dot ' + state;
     });
   }
 
@@ -3759,19 +4426,20 @@ PAGE_JS = r"""
   }
   let refreshing = false;
   let agentsRefreshing = false;
-  function agentsUrl() {
+  function sceneUrl() {
     const projectId = document.body.dataset.project || '';
-    return '/api/agents?all=1' + (projectId ? '&project=' + encodeURIComponent(projectId) : '');
+    if (projectId) return '/api/scene?project=' + encodeURIComponent(projectId);
+    return '/api/agents?all=1';
   }
   async function refreshAgents() {
     if (agentsRefreshing || document.hidden) return;
     agentsRefreshing = true;
     try {
-      const response = await fetch(agentsUrl(), {cache: 'no-store'});
+      const response = await fetch(sceneUrl(), {cache: 'no-store'});
       if (!response.ok) throw new Error('http');
       const scene = await response.json();
       updateScene(scene);
-      updateSeatCards(scene.all_seats || []);
+      updateSeatCards(scene.all_seats || scene.seats || []);
     } catch (_) {
       /* a próxima rodada tenta de novo; o status de conexão vem do refreshAll */
     } finally {
@@ -4023,9 +4691,9 @@ PAGE_JS = r"""
       openResult(result.file, result.opener, result.project);
       return;
     }
-    const modelTarget = event.target.closest('.avatar[data-agent]');
+    const modelTarget = event.target.closest('.avatar[data-model-action="seat"], [data-seat][data-model-action="seat"]');
     if (modelTarget) {
-      openModelDialog(modelTarget.dataset.agent || '', modelTarget);
+      openModelDialog(modelTarget.dataset.seat || '', modelTarget);
       return;
     }
     if (event.target.closest('[data-model-open-live]')) {
@@ -4055,7 +4723,7 @@ PAGE_JS = r"""
       const opener = modelDialogState.opener;
       modelDialogState.opener = null;
       modelDialogState.missionId = '';
-      modelDialogState.agent = '';
+      modelDialogState.seat = '';
       if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
     });
     modelDialogEl.addEventListener('click', event => {
@@ -4114,10 +4782,6 @@ PAGE_JS = r"""
   if (projectSwitcher) projectSwitcher.addEventListener('change', () => {
     if (projectSwitcher.value) location.href = '/projetos/' + encodeURIComponent(projectSwitcher.value);
   });
-  const officeLink = $('[data-office-link]');
-  if (officeLink && officeLink.dataset.defaultOffice === '1') {
-    try { officeLink.href = location.protocol + '//' + location.hostname + ':4747'; } catch (_) {}
-  }
   restoreDetails(document);
   restoreMissionFilters();
   updateBacklogSummary();
@@ -4601,28 +5265,29 @@ def _project_header_html(project: dict, summary: dict | None = None) -> str:
             bits.append(f'<span class="mono">{_esc(commit.get("sha") or "")}</span>')
     subtitle_html = (" · ".join(bits) if bits else
                      _esc(project.get("github") or project.get("repo_path") or ""))
-    office = ""
-    if project.get("id") == "better-talker":
-        office_url = OFFICE_URL or "http://localhost:4747"
-        default_office = "0" if OFFICE_URL else "1"
-        office = (f'<a class="btn btn-ghost btn-sm office" data-office-link '
-                  f'data-default-office="{default_office}" href="{_esc(office_url)}" '
-                  f'target="_blank" rel="noopener">🏢 Abrir o escritório</a>')
     return (
         f'<div class="page-header"><div>'
         f'<p class="eyebrow"><span class="project-accent" '
         f'style="--project-color:{_esc(color)}"></span> Projeto</p>'
         f'<h1>{_esc(project["name"])} — painel de aprovação</h1>'
         f'<p class="sub">{subtitle_html}</p></div>'
-        f'<div class="header-actions">{office}</div></div>')
+        f'<div class="header-actions"><a class="btn btn-ghost btn-sm" '
+        f'href="/">🏢 Voltar ao prédio</a></div></div>')
 
 
-def _project_body_content(snap: dict, project: dict) -> str:
-    scene = _agent_scene(snap)
+def _project_body_content(snap: dict, project: dict, *,
+                          seats: list[dict] | None = None) -> str:
+    if not isinstance(seats, list):
+        stored = snap.get("seats")
+        if isinstance(stored, list):
+            seats = stored
+        else:
+            seats = _scene_seats_from_snap(snap, project)
+    scene = _agent_scene(snap, project, seats=seats)
     budget = _budget_html(snap)
     queue_block = _queue_block(snap)
     backlog = _backlog_html(Path(project["repo_path"]))
-    attention = _attention_html(snap, project)
+    attention = _attention_html(snap, project, include_decisions=False)
     config_badges = _config_badges_html(snap)
     prs = _prs_html(snap)
     missions = _missions_html(snap)
@@ -4630,14 +5295,14 @@ def _project_body_content(snap: dict, project: dict) -> str:
     results = _results_html(snap, project.get("id") or "")
     mission_count = len(snap.get("missions") or [])
     results_count = len(snap.get("results") or [])
-    model_dialog = _model_dialog_html(snap)
+    model_dialog = _model_dialog_html(snap, seats=seats)
     return f"""
  <div id="config-region" data-region="config">{config_badges}</div>
+ <div id="scene-region" data-region="scene">{scene}</div>
  <div id="attention-region" data-region="attention">{attention}</div>
- <div class="grid">
-  {scene}
+ <div class="project-lower grid">
+  <div id="budget-region" data-region="budget">{budget}</div>
   <div class="side-col">
-   <div id="budget-region" data-region="budget">{budget}</div>
    <div id="queue-region" data-region="queue">{queue_block}</div>
    {backlog}
   </div>
@@ -4875,12 +5540,14 @@ def _render_overview_page(registry: dict, overview: dict) -> str:
         f'<span class="pill">{len(seats)}</span></div>'
         f'{_seat_grid_html(seats, "Nenhum assento ativo. Registre um projeto com automação para acompanhar agentes aqui.")}'
         '</section>')
+    building = _building_html(registry, overview)
     content = f"""
  <div class="page-header"><div><p class="eyebrow">Visão geral</p>
   <h1>Hoje</h1>
   <p class="sub">Todos os projetos, assentos e decisões que precisam de você.</p></div>
   <div class="header-actions"><a class="btn btn-secondary btn-sm" href="/atencao">Abrir atenção</a></div>
  </div>
+ <div id="building-region" data-region="building">{building}</div>
  <div class="overview-grid">
   <div id="overview-attention-region" data-region="overview-attention">{attention_section}</div>
   <div id="overview-projects-region" data-region="overview-projects">{projects_section}</div>
@@ -4979,7 +5646,8 @@ def _render_history_page(registry: dict, overview: dict) -> str:
 
 
 def _render_project_page(registry: dict, project: dict, snap: dict | None,
-                         summary: dict | None) -> str:
+                         summary: dict | None, *,
+                         seats: list[dict] | None = None) -> str:
     if snap is None:
         repo = (summary or {}).get("repo") or {}
         bits = []
@@ -5004,7 +5672,7 @@ def _render_project_page(registry: dict, project: dict, snap: dict | None,
             f'<p class="sub">{" · ".join(bits) if bits else "Sem dados de git disponíveis."}</p>'
             '</section>')
     else:
-        body = _project_body_content(snap, project)
+        body = _project_body_content(snap, project, seats=seats)
         body = _inject_project_field(body, project["id"])
         content = _project_header_html(project, summary) + body
     return _render_shell(
@@ -5017,7 +5685,8 @@ def render(snap: dict) -> str:
     """Compatível com chamadas antigas: renderiza o projeto default."""
     registry = safe_load_projects()
     project = get_project(registry, None) or _fallback_registry()["projects"][0]
-    body = _project_body_content(snap, project)
+    seats = _scene_seats_from_snap(snap, project)
+    body = _project_body_content(snap, project, seats=seats)
     body = _inject_project_field(body, project["id"])
     content = _project_header_html(project, None) + body
     return _render_shell(
@@ -6785,6 +7454,18 @@ class Handler(BaseHTTPRequestHandler):
                         "project_id": project["id"],
                         "status": status})
             return
+        if path == "/api/building":
+            self._json(building_api())
+            return
+        if path == "/api/scene":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            if project_id and get_project(registry, project_id) is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            payload = scene_api(project_id, registry)
+            self._json(payload, 200 if payload.get("ok") else 404)
+            return
         if path == "/api/attention":
             self._json(attention_api())
             return
@@ -6856,6 +7537,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path in ("/", "/index.html"):
             registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            if project_id:
+                project = get_project(registry, project_id)
+                if project is None:
+                    self._html_error("Projeto não encontrado.", 404)
+                    return
+                overview = collect_overview(registry)
+                entry = next((e for e in overview["entries"]
+                              if e["project"]["id"] == project["id"]), None)
+                snap = entry["snapshot"] if entry else None
+                summary = entry["summary"] if entry else None
+                seats = entry.get("seats") if entry else None
+                page = _render_project_page(
+                    registry, project, snap, summary, seats=seats)
+                self._write(page.encode(), "text/html; charset=utf-8")
+                return
             overview = collect_overview(registry)
             page = _render_overview_page(registry, overview)
             self._write(page.encode(), "text/html; charset=utf-8")
@@ -6878,7 +7575,9 @@ class Handler(BaseHTTPRequestHandler):
                           if e["project"]["id"] == project["id"]), None)
             snap = entry["snapshot"] if entry else None
             summary = entry["summary"] if entry else None
-            page = _render_project_page(registry, project, snap, summary)
+            seats = entry.get("seats") if entry else None
+            page = _render_project_page(
+                registry, project, snap, summary, seats=seats)
             self._write(page.encode(), "text/html; charset=utf-8")
             return
         if path == "/agentes":
