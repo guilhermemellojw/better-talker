@@ -710,6 +710,24 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
                                          for p in paths)):
         raise DispatchError(
             "paths deve ser lista não vazia de caminhos ou ausente")
+    execution_profile = mission.get("execution_profile", "code")
+    if execution_profile not in ("docs", "code", "review"):
+        raise DispatchError(
+            "execution_profile deve ser 'docs', 'code' ou 'review'")
+    if execution_profile == "docs":
+        docs_paths = []
+        if isinstance(paths, list):
+            for raw_path in paths:
+                normalized = str(raw_path).replace("\\", "/")
+                while normalized.startswith("./"):
+                    normalized = normalized[2:]
+                docs_paths.append(
+                    normalized.startswith("docs/")
+                    and normalized.endswith(".md")
+                    and ".." not in normalized.split("/"))
+        if not docs_paths or not all(docs_paths):
+            raise DispatchError(
+                "execution_profile=docs exige paths somente docs/*.md")
     coordinator = mission.get("coordinator")
     if coordinator is not None:
         if not isinstance(coordinator, dict) or not coordinator or \
@@ -734,6 +752,7 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
         "paid_justification": mission.get("paid_justification"),
         "question_policy": question_policy,
         "question_auto_answer": question_auto_answer,
+        "execution_profile": execution_profile,
         "permission_profile": profile,
         "permissions": permissions,
         "paths": paths,
@@ -2109,8 +2128,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             "task_type", "authorization_reference", "model_ref",
             "paid_criterion", "paid_justification", "permission_profile",
             "permissions", "question_policy", "question_auto_answer",
-            "paths", "coordinator", "risk", "qa_required",
-            "risk_reason", "queue_file")},
+            "execution_profile", "paths", "coordinator", "risk",
+            "qa_required", "risk_reason", "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
         "instance_id": pilot.instance_identity(info),
@@ -2885,8 +2904,8 @@ def _mission_for_resume(record: dict[str, Any],
             "task_type", "authorization_reference", "model_ref",
             "paid_criterion", "paid_justification", "permission_profile",
             "permissions", "question_policy", "question_auto_answer",
-            "paths", "coordinator", "queue_file", "risk",
-            "qa_required", "risk_reason")
+            "execution_profile", "paths", "coordinator", "queue_file",
+            "risk", "qa_required", "risk_reason")
     mission = {key: record.get(key) for key in keys if key in record}
     if mission.get("queue_file"):
         mission["_queue_file"] = mission["queue_file"]

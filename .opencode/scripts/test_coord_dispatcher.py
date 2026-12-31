@@ -318,6 +318,61 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(client.posts(), [])
 
 
+    def _profile_mission(self, **overrides):
+        mission = {
+            "mission_id": "MISS-PROFILE-001", "agent": "A",
+            "worktree": self.worktree, "scope": "docs",
+            "instructions": "Leia o kernel.",
+            "task_type": "docs", "authorization_reference": "perfil-teste",
+        }
+        mission.update(overrides)
+        return mission
+
+    def test_execution_profile_validation_and_docs_paths(self):
+        default = disp.validate_mission(self._profile_mission())
+        self.assertEqual(default["execution_profile"], "code")
+        docs = disp.validate_mission(self._profile_mission(
+            execution_profile="docs",
+            paths=["docs/operations/DISPATCHER.md"]))
+        self.assertEqual(docs["execution_profile"], "docs")
+        normalized = disp.validate_mission(self._profile_mission(
+            execution_profile="docs",
+            paths=["./docs/operations/DISPATCHER.md"]))
+        self.assertEqual(normalized["execution_profile"], "docs")
+        review = disp.validate_mission(self._profile_mission(
+            execution_profile="review", paths=["src/Foo.kt"]))
+        self.assertEqual(review["execution_profile"], "review")
+        code = disp.validate_mission(self._profile_mission(
+            execution_profile="code", paths=["src/Foo.kt"]))
+        self.assertEqual(code["execution_profile"], "code")
+        for bad in ("talvez", "read_only", 1, "", None):
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                disp.validate_mission(self._profile_mission(
+                    execution_profile=bad))
+        for bad_paths in (None, [], ["docs/operations/AGENT_KERNEL.md"] * 0,
+                          ["src/Foo.kt"], ["docs/foo.txt"],
+                          ["docs/../src/Foo.kt"],
+                          ["/docs/operations/X.md"]):
+            with self.assertRaises(disp.DispatchError, msg=repr(bad_paths)):
+                disp.validate_mission(self._profile_mission(
+                    execution_profile="docs", paths=bad_paths))
+
+    def test_execution_profile_recorded_and_resume_preserves_it(self):
+        mission = self._profile_mission(
+            mission_id="MISS-DOCSPROF-001",
+            execution_profile="docs",
+            paths=["docs/operations/AGENT_KERNEL.md"])
+        with open(os.path.join(self.queue, "001.json"), "w") as fh:
+            json.dump(mission, fh)
+        result = self.dispatch(FakeClient())
+        self.assertEqual(result["state"], "COMPLETED")
+        record = disp.load_state(
+            self.state)["missions"]["MISS-DOCSPROF-001"]
+        self.assertEqual(record["execution_profile"], "docs")
+        rebuilt = disp._mission_for_resume(record)
+        self.assertEqual(rebuilt["execution_profile"], "docs")
+
+
 class LimitSwapTest(DispatcherTest):
     """P1.4: troca em limite entre missões."""
 

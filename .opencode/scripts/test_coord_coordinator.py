@@ -437,6 +437,146 @@ class CoordinatorTest(unittest.TestCase):
                 step=1, state={"missions": {}}, queue_dir=self.queue,
                 question_auto_answer="talvez")
 
+    # --- Item 3: perfis de execução + sem BUILD para docs/review ------------
+
+    def test_execution_profile_docs_is_read_only_without_build(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        mission = coord.build_mission(
+            item=item, stage="diagnostico", agent="A",
+            worktree=self.worktree,
+            paths=["docs/operations/GUIA.md"],
+            source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+            step=1, state={"missions": {}}, queue_dir=self.queue)
+        self.assertEqual(mission["execution_profile"], "docs")
+        self.assertEqual(mission["permission_profile"], "read_only")
+        self.assertNotIn("permissions", mission)
+        self.assertIn("sem BUILD", mission["instructions"])
+        self.assertNotIn("coord_build_gate.py", mission["instructions"])
+        validated = disp.validate_mission(mission)
+        self.assertEqual(validated["execution_profile"], "docs")
+        self.assertEqual(validated["permission_profile"], "read_only")
+        self.assertEqual(validated["risk"], "low")
+
+    def test_execution_profile_code_keeps_declared_and_build_gate(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        mission = coord.build_mission(
+            item=item, stage="diagnostico", agent="A",
+            worktree=self.worktree, paths=["src/Leitura.kt"],
+            source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+            step=1, state={"missions": {}}, queue_dir=self.queue)
+        self.assertEqual(mission["execution_profile"], "code")
+        self.assertEqual(mission["permission_profile"], "declared")
+        build_rules = [
+            rule for rule in mission["permissions"]
+            if rule.get("action") in ("bash", "shell")]
+        self.assertEqual(len(build_rules), 2)
+        for rule in build_rules:
+            self.assertIn("coord_build_gate.py", rule["resource"])
+            self.assertNotIn("*", rule["resource"])
+        self.assertEqual(
+            disp.validate_mission(mission)["execution_profile"], "code")
+
+    def test_execution_profile_review_is_read_only_without_build(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        mission = coord.build_mission(
+            item=item, stage="revisao", agent="B",
+            worktree=self.worktree, paths=["src/Leitura.kt"],
+            source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+            step=3, state={"missions": {}}, queue_dir=self.queue)
+        self.assertEqual(mission["execution_profile"], "review")
+        self.assertEqual(mission["permission_profile"], "read_only")
+        self.assertNotIn("permissions", mission)
+        self.assertIn("sem BUILD", mission["instructions"])
+        self.assertNotIn("coord_build_gate.py", mission["instructions"])
+        self.assertEqual(
+            disp.validate_mission(mission)["execution_profile"], "review")
+
+    def test_execution_profile_docs_implementation_stays_read_only(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        mission = coord.build_mission(
+            item=item, stage="implementacao", agent="B",
+            worktree=self.worktree,
+            paths=["docs/operations/GUIA.md"],
+            source=None, result_text="diagnóstico",
+            cycle_id="BL-098-ciclo-1", step=2,
+            state={"missions": {}}, queue_dir=self.queue)
+        self.assertEqual(mission["execution_profile"], "docs")
+        self.assertEqual(mission["permission_profile"], "read_only")
+        self.assertNotIn("permissions", mission)
+        self.assertIn("sem BUILD", mission["instructions"])
+        writes = [rule for rule in (mission.get("permissions") or [])
+                  if rule.get("action") in ("edit", "write")
+                  and rule.get("effect") == "allow"]
+        self.assertEqual(writes, [])
+
+    def test_execution_profile_invalid_and_docs_path_rejected(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        for bad in ("read_only", "talvez", "", 1):
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                coord.build_mission(
+                    item=item, stage="diagnostico", agent="A",
+                    worktree=self.worktree, paths=["src/Leitura.kt"],
+                    source=None, result_text=None,
+                    cycle_id="BL-098-ciclo-1", step=1,
+                    state={"missions": {}}, queue_dir=self.queue,
+                    execution_profile=bad)
+        with self.assertRaises(disp.DispatchError):
+            coord.build_mission(
+                item=item, stage="diagnostico", agent="A",
+                worktree=self.worktree, paths=["src/Leitura.kt"],
+                source=None, result_text=None,
+                cycle_id="BL-098-ciclo-1", step=1,
+                state={"missions": {}}, queue_dir=self.queue,
+                execution_profile="docs")
+
+    def test_propose_next_derives_docs_profile_from_docs_item(self):
+        os.makedirs(os.path.join(self.worktree, "docs", "operations"),
+                    exist_ok=True)
+        guia = os.path.join(self.worktree, "docs", "operations", "GUIA.md")
+        with open(guia, "w", encoding="utf-8") as fh:
+            fh.write("# guia\n")
+        docs_backlog = os.path.join(
+            self.worktree, "docs", "operations", "BACKLOG_DOCS.md")
+        with open(docs_backlog, "w", encoding="utf-8") as fh:
+            fh.write("""# BACKLOG
+
+### BL-777 — Guia de operação
+
+- **Tipo/prioridade:** docs · P2
+- **Paths prováveis:** `docs/operations/GUIA.md`
+- **Critério de aceite:** guia atualizado.
+- **Estado/próxima ação:** `pronto` — diagnóstico.
+- **Decisão de Guilherme:** só o merge.
+""")
+        proposal = coord.propose_next(
+            backlog_path=docs_backlog, state_path=self.state,
+            queue_dir=self.queue, worktree=self.worktree)
+        self.assertEqual(proposal["action"], "propose", proposal)
+        mission = proposal["mission"]
+        self.assertEqual(mission["execution_profile"], "docs")
+        self.assertEqual(mission["permission_profile"], "read_only")
+        self.assertIn("sem BUILD", mission["instructions"])
+        self.assertNotIn("coord_build_gate.py", mission["instructions"])
+
+    def test_approve_proposal_queue_locked_writes_same_queue_format(self):
+        self.enable_phase2()
+        proposal = self.propose()
+        path = coord.write_proposal(self.state, proposal)
+        with coord._queue_lock(self.queue):
+            outcome = coord.approve_proposal(
+                path, queue_dir=self.queue, state_path=self.state,
+                queue_locked=True)
+        self.assertTrue(outcome["enqueued"])
+        self.assertEqual(os.path.basename(outcome["queue_file"]),
+                         "001.json")
+        queue_file = os.path.join(self.queue, "001.json")
+        self.assertEqual(stat.S_IMODE(os.stat(queue_file).st_mode), 0o600)
+        with open(queue_file, encoding="utf-8") as fh:
+            queued = json.load(fh)
+        self.assertEqual(queued["mission_id"],
+                         proposal["mission"]["mission_id"])
+        self.assertEqual(queued["execution_profile"], "code")
+
 
 if __name__ == "__main__":
     unittest.main()

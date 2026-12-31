@@ -1007,7 +1007,12 @@ class QuestionPanelTest(unittest.TestCase):
         self.assertIn("Responder", block)
         self.assertIn("Interromper e escalar", block)
         attention = coord_panel._attention_html(snap)
-        self.assertIn("Perguntas dos agentes", attention)
+        self.assertIn("O que precisa de mim agora", attention)
+        self.assertIn('action="/reply-question"', attention)
+        self.assertIn('action="/interrupt-question"', attention)
+        self.assertIn("Responder", attention)
+        self.assertEqual(attention.count('action="/reply-question"'), 1)
+        self.assertIn('action="/archive-artifacts"', attention)
         self.assertEqual(coord_panel._attention_count_snap(snap), 1)
 
     def test_reply_question_validates_sends_audits_and_clears_pending(self):
@@ -1119,6 +1124,598 @@ class QuestionPanelTest(unittest.TestCase):
         self.assertIn("pausada", interrupt["error"])
         self.assertEqual(self.api.replies, [])
         self.assertEqual(self.api.interrupts, [])
+
+
+def _git_init_with_files(path, files):
+    import subprocess
+    path.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["git", "init", "-q", "-b", "main", str(path)],
+                   check=True)
+    for key, value in (("user.email", "teste@local"),
+                       ("user.name", "Teste")):
+        subprocess.run(["git", "-C", str(path), "config", key, value],
+                       check=True)
+    for rel, content in files.items():
+        target = path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content, encoding="utf-8")
+    subprocess.run(["git", "-C", str(path), "add", "."], check=True,
+                   capture_output=True)
+    subprocess.run(["git", "-C", str(path), "commit", "-qm", "init"],
+                   check=True, capture_output=True)
+    return path
+
+
+class DecisionsTest(unittest.TestCase):
+    def setUp(self):
+        from unittest import mock
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "state"
+        for name in ("queue", "proposals", "escalations", "dispatcher",
+                     "worktrees", "results"):
+            (self.root / name).mkdir(parents=True)
+        (self.root / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "workers": 2,
+            "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+            "max_paid_cost_per_day": 0.5,
+        }))
+        (self.root / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {"MISS-Q-001": {
+                "mission_id": "MISS-Q-001", "state": "RUNNING",
+                "agent": "B", "attempt": 1, "session_id": "ses_q1",
+                "question_policy": "allow"},
+            },
+            "evaluations": [],
+        }))
+        self.patchers = [
+            mock.patch.object(coord_panel, "_open_prs", return_value=[]),
+            mock.patch.object(coord_panel, "_pr_state", return_value="OPEN"),
+        ]
+        for patcher in self.patchers:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        coord_panel._QUESTIONS_CACHE.clear()
+        self.addCleanup(coord_panel._QUESTIONS_CACHE.clear)
+
+    def test_pending_decisions_aggregates_with_stable_keys_and_one_action(self):
+        from unittest import mock
+        (self.root / "proposals" / "prop.json").write_text(json.dumps({
+            "action": "propose",
+            "coordinator": {"item_id": "BL-1", "stage": "diagnostico"},
+            "mission": {"mission_id": "MISS-P-001",
+                        "instructions": "Atualizar docs",
+                        "scope": "docs"},
+        }))
+        (self.root / "escalations" / "e1.json").write_text(json.dumps({
+            "pr_url": "https://example.invalid/pull/9",
+            "reason": "CI verde; pronto para merge",
+        }))
+        question = {
+            "mission_id": "MISS-Q-001", "session_id": "ses_q1",
+            "form_id": "f1", "agent": "B", "seat": "worker-1",
+            "title": "Qual caminho?", "description": "Escolha",
+            "fields": [{"id": "q0", "type": "string", "label": "Opção"}],
+            "age_seconds": 10,
+        }
+        with mock.patch.object(coord_panel, "pending_questions",
+                               return_value=[question]):
+            decisions = coord_panel.pending_decisions(
+                self.root, project_id="bt")
+            again = coord_panel.pending_decisions(
+                self.root, project_id="bt")
+            snap = coord_panel.snapshot(self.root)
+        self.assertEqual([d["id"] for d in decisions],
+                         [d["id"] for d in again])
+        by_kind = {}
+        for item in decisions:
+            by_kind.setdefault(item["kind"], []).append(item)
+        self.assertEqual(len(by_kind["proposal"]), 1)
+        proposal = by_kind["proposal"][0]
+        self.assertEqual(proposal["id"], "proposal:prop.json")
+        self.assertEqual(proposal["actions"], ["approve"])
+        self.assertEqual(proposal["action"], "approve")
+        self.assertEqual(proposal["target"]["file"], "prop.json")
+        self.assertEqual(len(by_kind["question"]), 1)
+        q = by_kind["question"][0]
+        self.assertEqual(q["id"], "question:ses_q1:f1")
+        self.assertEqual(q["actions"],
+                         ["reply_question", "interrupt_question"])
+        self.assertEqual(q["target"]["fields"][0]["id"], "q0")
+        self.assertEqual(q["question"]["form_id"], "f1")
+        self.assertEqual(len(by_kind["merge_pr"]), 1)
+        merge = by_kind["merge_pr"][0]
+        self.assertEqual(merge["id"],
+                         "merge_pr:https://example.invalid/pull/9")
+        self.assertEqual(merge["actions"], ["merge"])
+        self.assertEqual(merge["target"]["pr_url"],
+                         "https://example.invalid/pull/9")
+        # render: decisões no topo, pergunta dobrada sem duplicidade
+        page = coord_panel._project_body_content(snap, {
+            "id": "bt", "name": "BT", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(self.tmp.name),
+            "capabilities": {"automation": True, "actions": True},
+        })
+        self.assertIn("O que precisa de mim agora", page)
+        self.assertIn('action="/approve"', page)
+        self.assertIn('action="/merge"', page)
+        self.assertIn('action="/reply-question"', page)
+        self.assertEqual(page.count('action="/reply-question"'), 1)
+        self.assertIn("Arquivar concluídos", page)
+        self.assertIn('action="/approve-batch"', page)
+        self.assertIn("Aprovar em lote", page)
+        self.assertIn('name="max_items"', page)
+        self.assertIn('data-region="config"', page)
+
+    def test_forbid_question_is_excluded_from_decisions(self):
+        from unittest import mock
+        state_path = self.root / "dispatcher" / "state.json"
+        state = json.loads(state_path.read_text())
+        state["missions"]["MISS-Q-001"]["question_policy"] = "forbid"
+        state_path.write_text(json.dumps(state))
+        question = {
+            "mission_id": "MISS-Q-001", "session_id": "ses_q1",
+            "form_id": "f1", "title": "Proibida",
+            "fields": [], "age_seconds": 1,
+        }
+        with mock.patch.object(coord_panel, "pending_questions",
+                               return_value=[question]):
+            decisions = coord_panel.pending_decisions(self.root)
+        self.assertFalse(any(d["kind"] == "question" for d in decisions))
+
+    def test_dirty_worktree_decision_and_seat_inactive(self):
+        wt = _git_init_with_files(
+            self.root / "worktrees" / "worker-1", {
+                "docs/operations/AGENT_KERNEL.md": "# Kernel\n",
+                "a.txt": "base\n",
+            })
+        (wt / "a.txt").write_text("sujo\n")
+        decisions = coord_panel.pending_decisions(self.root)
+        dirty = [d for d in decisions if d["kind"] == "dirty_worktree"]
+        self.assertEqual(len(dirty), 1)
+        self.assertEqual(dirty[0]["id"], "dirty_worktree:worker-1")
+        self.assertEqual(dirty[0]["actions"], ["reconcile"])
+        self.assertEqual(dirty[0]["action"], "reconcile")
+        self.assertEqual(dirty[0]["target"]["dirty_files"], ["a.txt"])
+        self.assertIn("coord_ops.py reconcile",
+                      dirty[0]["target"]["reconcile_command"])
+        snap = coord_panel.snapshot(self.root)
+        project = {
+            "id": "bt", "name": "BT", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(self.tmp.name),
+            "state_dir": str(self.root),
+            "capabilities": {"automation": True, "actions": True},
+        }
+        seats = coord_panel._project_seats(project, snap)
+        seat = next(s for s in seats if s["id"] == "worker-1")
+        self.assertEqual(seat["state"], "dirty")
+        self.assertTrue(seat["dirty"])
+        self.assertTrue(seat["inactive"])
+        self.assertIn("Worktree suja", seat["text"])
+        page = coord_panel._project_body_content(snap, project)
+        self.assertIn("Worktree suja", page)
+        self.assertIn("Reconciliar", page)
+        # com missão ativa na mesma worktree não vira decisão de reconciliar
+        (self.root / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-RUN": {
+                    "mission_id": "MISS-RUN", "state": "RUNNING",
+                    "agent": "A", "attempt": 1,
+                    "worktree": str(wt),
+                    "session_id": "ses_r",
+                },
+            },
+            "evaluations": [],
+        }))
+        decisions = coord_panel.pending_decisions(self.root)
+        self.assertFalse(any(d["kind"] == "dirty_worktree"
+                             for d in decisions))
+        snap = coord_panel.snapshot(self.root)
+        seats = coord_panel._project_seats(project, snap)
+        seat = next(s for s in seats if s["id"] == "worker-1")
+        self.assertEqual(seat["state"], "working")
+        self.assertTrue(seat["dirty"])
+        self.assertFalse(seat["inactive"])
+
+    def test_config_alerts_for_dev_window_default_model_paused_and_auto12(self):
+        (self.root / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "workers": 2,
+            "default_model_ref": "opencode/muse-ember-1.1-free#high",
+            "coordinator_auto_answer": True,
+            "max_auto_answers_per_cycle": 1,
+            "question_timeout_seconds": 300,
+        }))
+        (self.root / "DEV-WINDOW").write_text(json.dumps({
+            "until": "2027-01-01T00:00:00Z"}))
+        (self.root / "PAUSED").write_text("pausado\n")
+        decisions = coord_panel.pending_decisions(self.root, allowed=True)
+        alerts = {d["config_key"]: d for d in decisions
+                  if d["kind"] == "config_alert"}
+        self.assertEqual(set(alerts), {
+            "dev_window", "default_model_ref", "paused",
+            "coordinator_auto_answer"})
+        self.assertIn("2027-01-01T00:00:00Z",
+                      alerts["dev_window"]["summary"])
+        self.assertIn("rotação auto-9 desligada",
+                      alerts["default_model_ref"]["summary"].lower())
+        self.assertIn("PAUSED", alerts["paused"]["summary"])
+        self.assertEqual(alerts["paused"]["actions"], ["resume"])
+        self.assertIn("AUTO-12", alerts["coordinator_auto_answer"]["title"])
+        # projeto somente leitura não oferece ações
+        read_only = coord_panel.pending_decisions(
+            self.root, allowed=False)
+        for item in read_only:
+            self.assertEqual(item["actions"], [])
+            self.assertIsNone(item["action"])
+        # `allowed=False` não deve expor resume
+        paused_ro = next(d for d in read_only
+                         if d.get("config_key") == "paused")
+        self.assertEqual(paused_ro["actions"], [])
+
+
+class ConfigStatusTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "state"
+        (self.root / "dispatcher").mkdir(parents=True)
+        (self.root / "results").mkdir()
+        import datetime
+        today = datetime.datetime.now(
+            datetime.timezone.utc).isoformat()
+        (self.root / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {},
+            "evaluations": [{
+                "mission_id": "MISS-USED",
+                "dispatched_at": today,
+                "finished_at": today,
+                "tokens": {"input": 700, "output": 300},
+                "cost": 0.1, "cost_category": "included",
+            }],
+        }))
+
+    def test_config_status_exposes_rotation_dev_window_budget_and_timeout(self):
+        (self.root / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True,
+            "default_model_ref": "opencode/muse-ember-1.1-free#high",
+            "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+            "max_paid_cost_per_day": 0.5,
+            "coordinator_auto_answer": False,
+            "question_timeout_seconds": 123,
+        }))
+        (self.root / "DEV-WINDOW").write_text(json.dumps({
+            "until": "2027-01-01T00:00:00Z"}))
+        cfg = coord_panel.config_status(self.root)
+        self.assertFalse(cfg["rotation_active"])
+        self.assertEqual(cfg["default_model_ref"],
+                         "opencode/muse-ember-1.1-free#high")
+        self.assertIn("rotação", cfg["rotation_warning"].lower())
+        self.assertFalse(cfg["coordinator_auto_answer"])
+        self.assertEqual(cfg["question_timeout_seconds"], 123)
+        self.assertFalse(cfg["paused"])
+        self.assertTrue(cfg["dev_window"]["active"])
+        self.assertEqual(cfg["dev_window"]["until"],
+                         "2027-01-01T00:00:00Z")
+        self.assertEqual(cfg["budget"]["remaining"]["missions"], 9)
+        self.assertEqual(cfg["budget"]["remaining"]["tokens"], 4000.0)
+        self.assertEqual(cfg["budget"]["remaining"]["paid_cost"], 0.4)
+        snap = coord_panel.snapshot(self.root)
+        self.assertEqual(snap["config_status"]["default_model_ref"],
+                         "opencode/muse-ember-1.1-free#high")
+        page = coord_panel._config_badges_html(snap)
+        self.assertIn("Modelo fixo", page)
+        self.assertIn("rotação AUTO-9 desligada", page)
+        self.assertIn("DEV-WINDOW ativa até 2027-01-01T00:00:00Z", page)
+        self.assertIn("AUTO-12 desligado", page)
+        self.assertIn("Timeout pergunta: 123s", page)
+        self.assertIn("Restam", page)
+
+    def test_rotation_active_when_no_default_model_ref(self):
+        (self.root / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "max_missions_per_day": 10,
+            "max_tokens_per_day": 5000,
+        }))
+        cfg = coord_panel.config_status(self.root)
+        self.assertTrue(cfg["rotation_active"])
+        self.assertIsNone(cfg["default_model_ref"])
+        self.assertIsNone(cfg["rotation_warning"])
+        self.assertEqual(cfg["question_timeout_seconds"], 900)
+        (self.root / "PAUSED").write_text("pausado\n")
+        cfg = coord_panel.config_status(self.root)
+        self.assertTrue(cfg["paused"])
+        page = coord_panel._config_badges_html(
+            {"config_status": cfg})
+        self.assertIn("Rotação AUTO-9 ativa", page)
+        self.assertIn("Fila pausada", page)
+
+    def test_invalid_auto_json_is_reported_not_crash(self):
+        (self.root / "dispatcher" / "auto.json").write_text("{quebrado")
+        cfg = coord_panel.config_status(self.root)
+        self.assertIn("inválido", cfg["config_error"])
+        self.assertTrue(cfg["rotation_active"])
+
+
+class ApproveBatchTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = pathlib.Path(self.tmp.name)
+        self.root = self.base / "state"
+        for name in ("queue", "proposals", "escalations", "dispatcher",
+                     "worktrees", "results"):
+            (self.root / name).mkdir(parents=True)
+        (self.root / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "workers": 5,
+            "max_missions_per_day": 10, "max_tokens_per_day": 500000,
+            "max_paid_cost_per_day": 0,
+        }))
+        (self.root / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {}, "evaluations": [], "model_limits": {},
+        }))
+        self.workers = {}
+        for index in range(1, 6):
+            self.workers[index] = _git_init_with_files(
+                self.root / "worktrees" / f"worker-{index}", {
+                    "docs/operations/AGENT_KERNEL.md": "# Kernel\n",
+                })
+
+    def _mission(self, mission_id, worker=1, **overrides):
+        mission = {
+            "mission_id": mission_id, "agent": "A",
+            "worktree": str(self.workers.get(worker, worker)),
+            "scope": "docs", "instructions": "Atualizar guia.",
+            "task_type": "docs", "authorization_reference": "batch-teste",
+            "paths": ["docs/operations/GUIA.md"],
+            "execution_profile": "docs",
+            "permission_profile": "read_only",
+            "question_policy": "allow", "question_auto_answer": "off",
+        }
+        mission.update(overrides)
+        return mission
+
+    def _proposal(self, name, mission_id, worker=1, *,
+                  mission_overrides=None, proposal_extra=None):
+        mission = self._mission(
+            mission_id, worker, **(mission_overrides or {}))
+        data = {"action": "propose", "proposal_id": name,
+                "mission": mission}
+        data.update(proposal_extra or {})
+        path = self.root / "proposals" / f"{name}.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def _writer_mission(self, mission_id, worker, path):
+        return {
+            "mission_id": mission_id, "agent": "A",
+            "worktree": str(self.workers[worker]),
+            "scope": "teste", "instructions": "Ajustar teste.",
+            "task_type": "teste", "authorization_reference": "batch-teste",
+            "paths": [path], "execution_profile": "code",
+            "permission_profile": "declared",
+            "permissions": [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "edit", "resource": path, "effect": "allow"},
+            ],
+            "question_policy": "allow", "question_auto_answer": "off",
+        }
+
+    def _write_proposal_raw(self, name, data):
+        path = self.root / "proposals" / f"{name}.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def test_approve_batch_default_limit_and_audit(self):
+        for index in range(1, 6):
+            self._proposal(f"prop-{index}", f"MISS-BATCH-{index}",
+                           worker=index)
+        result = coord_panel.approve_batch(self.root)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["count"], 3)
+        self.assertEqual(result["mission_ids"],
+                         ["MISS-BATCH-1", "MISS-BATCH-2",
+                          "MISS-BATCH-3"])
+        queue_files = sorted(p.name for p in (self.root / "queue").glob("*"))
+        self.assertEqual(queue_files, ["001.json", "002.json", "003.json"])
+        import stat
+        for name in queue_files:
+            mode = stat.S_IMODE(
+                (self.root / "queue" / name).stat().st_mode)
+            self.assertEqual(mode, 0o600)
+        audit = [json.loads(line) for line in
+                 (self.root / "approvals.jsonl").read_text().splitlines()]
+        self.assertEqual(audit[-1]["action"], "approve_batch")
+        self.assertEqual(audit[-1]["authorized_by"], "painel")
+        self.assertEqual(audit[-1]["mission_ids"],
+                         ["MISS-BATCH-1", "MISS-BATCH-2",
+                          "MISS-BATCH-3"])
+        self.assertEqual(len(audit[-1]["queue_files"]), 3)
+        self.assertEqual(result["max_items"], 3)
+        skipped = {s["file"]: s["reason"] for s in result["skipped"]}
+        self.assertIn("limite do lote", skipped["prop-4.json"])
+        self.assertIn("limite do lote", skipped["prop-5.json"])
+
+    def test_approve_batch_caps_max_items_at_five(self):
+        for index in range(1, 6):
+            self._proposal(f"prop-{index}", f"MISS-CAP-{index}",
+                           worker=index)
+        result = coord_panel.approve_batch(self.root, max_items=99)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["max_items"], 5)
+        self.assertEqual(result["count"], 5)
+        self.assertEqual(len(list((self.root / "queue").glob("*.json"))), 5)
+
+    def test_batch_rejects_high_risk_keyword_outside_path_paid_dirty_pool(self):
+        # safe base para garantir que só o seguro é aprovado
+        self._proposal("safe", "MISS-SAFE-1", worker=1)
+        self._proposal(
+            "high", "MISS-HIGH-1", worker=2,
+            mission_overrides={"paths": ["src/Foo.kt"],
+                               "execution_profile": "code",
+                               "permission_profile": "read_only"})
+        self._proposal(
+            "keyword", "MISS-KW-1", worker=3,
+            mission_overrides={
+                "instructions": "Isso precisa de merge depois."})
+        self._proposal(
+            "title", "MISS-TITLE-1", worker=4,
+            proposal_extra={"title": "Decisão de produto pendente"})
+        self._proposal(
+            "outside-path", "MISS-OUTP-1", worker=5,
+            mission_overrides={"paths": ["../fora.md"],
+                               "execution_profile": "code"})
+        self._proposal(
+            "paid", "MISS-PAID-1", worker=1,
+            mission_overrides={
+                "model_ref": "opencode-go/deepseek-v4.1-flash",
+                "paid_criterion": "qualidade",
+                "paid_justification": "teste"})
+        self._proposal(
+            "dirty", "MISS-DIRTY-1", worker=2)
+        (self.workers[2] / "sujo.txt").write_text("sujo\n")
+        outside = self.base / "fora-worktree"
+        outside.mkdir()
+        (outside / "docs/operations").mkdir(parents=True)
+        (outside / "docs/operations/AGENT_KERNEL.md").write_text("# K\n")
+        self._proposal(
+            "outside-pool", "MISS-OUTPOOL-1", worker=outside)
+        result = coord_panel.approve_batch(self.root, max_items=5)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mission_ids"], ["MISS-SAFE-1"])
+        reasons = {s["file"]: s["reason"] for s in result["skipped"]}
+        self.assertIn("classify_risk", reasons["high.json"])
+        self.assertIn("termo de escalação", reasons["keyword.json"])
+        self.assertIn("termo de escalação", reasons["title.json"])
+        self.assertIn("path fora da worktree", reasons["outside-path.json"])
+        self.assertIn("pago/override", reasons["paid.json"])
+        self.assertIn("worktree suja", reasons["dirty.json"])
+        self.assertIn("fora de <state>/worktrees/worker-N",
+                      reasons["outside-pool.json"])
+        self.assertEqual(len(list((self.root / "queue").glob("*.json"))), 1)
+
+    def test_batch_rejects_path_overlap_and_wip_in_batch(self):
+        test_path = "android/app/src/test/java/FooTest.kt"
+        for index, worker in ((1, 1), (2, 2)):
+            data = {
+                "action": "propose",
+                "mission": self._writer_mission(
+                    f"MISS-OVL-{index}", worker, test_path),
+            }
+            self._write_proposal_raw(f"ovl-{index}", data)
+        result = coord_panel.approve_batch(self.root, max_items=2)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mission_ids"], ["MISS-OVL-1"])
+        skipped = {s["file"]: s["reason"] for s in result["skipped"]}
+        self.assertIn("trava por paths", skipped["ovl-2.json"])
+        # WIP 1 no mesmo assento com paths disjuntos
+        for path in (self.root / "proposals").glob("*.json"):
+            path.unlink()
+        for path in (self.root / "queue").glob("*.json"):
+            path.unlink()
+        (self.root / "approvals.jsonl").unlink(missing_ok=True)
+        first = "android/app/src/test/java/FooTest.kt"
+        second = "android/app/src/test/java/BarTest.kt"
+        self._write_proposal_raw("w1", {
+            "action": "propose",
+            "mission": self._writer_mission("MISS-WIP-1", 1, first)})
+        self._write_proposal_raw("w2", {
+            "action": "propose",
+            "mission": self._writer_mission("MISS-WIP-2", 1, second)})
+        result = coord_panel.approve_batch(self.root, max_items=2)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mission_ids"], ["MISS-WIP-1"])
+        skipped = {s["file"]: s["reason"] for s in result["skipped"]}
+        self.assertIn("WIP 1: assento worker-1", skipped["w2.json"])
+
+    def test_batch_rejects_overlap_with_active_mission(self):
+        test_path = "android/app/src/test/java/FooTest.kt"
+        self._write_proposal_raw("active-overlap", {
+            "action": "propose",
+            "mission": self._writer_mission("MISS-NEW-1", 1, test_path)})
+        state_path = self.root / "dispatcher" / "state.json"
+        state = json.loads(state_path.read_text())
+        state["missions"]["MISS-ACTIVE"] = {
+            "mission_id": "MISS-ACTIVE", "agent": "B",
+            "state": "RUNNING", "attempt": 1,
+            "worktree": str(self.workers[2]),
+            "paths": [test_path],
+            "permission_profile": "declared",
+            "permissions": [
+                {"action": "*", "resource": "*", "effect": "deny"},
+                {"action": "edit", "resource": test_path,
+                 "effect": "allow"},
+            ],
+        }
+        state_path.write_text(json.dumps(state))
+        result = coord_panel.approve_batch(self.root)
+        self.assertFalse(result["ok"])
+        self.assertIn("trava por paths", result["skipped"][0]["reason"])
+
+    def test_batch_budget_blocks_whole_or_extra_items(self):
+        import datetime
+        state_path = self.root / "dispatcher" / "state.json"
+        state = json.loads(state_path.read_text())
+        state["evaluations"] = [{
+            "mission_id": "MISS-USED",
+            "dispatched_at": datetime.datetime.now()
+            .astimezone().isoformat(),
+            "tokens": {"input": 0, "output": 0},
+            "cost": 0,
+        }]
+        state_path.write_text(json.dumps(state))
+        auto_path = self.root / "dispatcher" / "auto.json"
+        config = json.loads(auto_path.read_text())
+        config["max_missions_per_day"] = 1
+        auto_path.write_text(json.dumps(config))
+        self._proposal("b1", "MISS-BUDGET-1", worker=1)
+        blocked = coord_panel.approve_batch(self.root)
+        self.assertFalse(blocked["ok"])
+        self.assertIn("orçamento diário", blocked["error"])
+        self.assertEqual(list((self.root / "queue").glob("*.json")), [])
+        # com 2 missões/dia e 1 já usada, só cabe 1 no lote
+        config["max_missions_per_day"] = 2
+        auto_path.write_text(json.dumps(config))
+        self._proposal("b2", "MISS-BUDGET-2", worker=2)
+        result = coord_panel.approve_batch(self.root, max_items=2)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mission_ids"], ["MISS-BUDGET-1"])
+        skipped = {s["file"]: s["reason"] for s in result["skipped"]}
+        self.assertIn("orçamento do lote", skipped["b2.json"])
+
+    def test_batch_blocked_by_paused_disabled_and_invalid_input(self):
+        self._proposal("p1", "MISS-PAUSE-1", worker=1)
+        (self.root / "PAUSED").write_text("pausado\n")
+        paused = coord_panel.approve_batch(self.root)
+        self.assertFalse(paused["ok"])
+        self.assertIn("PAUSED", paused["error"])
+        (self.root / "PAUSED").unlink()
+        auto_path = self.root / "dispatcher" / "auto.json"
+        config = json.loads(auto_path.read_text())
+        config["enabled"] = False
+        auto_path.write_text(json.dumps(config))
+        disabled = coord_panel.approve_batch(self.root)
+        self.assertFalse(disabled["ok"])
+        self.assertIn("desligada", disabled["error"])
+        config["enabled"] = True
+        auto_path.write_text(json.dumps(config))
+        for bad in (0, -1, "abc", True):
+            result = coord_panel.approve_batch(self.root,
+                                               max_items=bad)
+            self.assertFalse(result["ok"])
+            self.assertIn("max_items", result["error"])
+
+    def test_batch_skips_duplicate_and_non_propose(self):
+        self._proposal("ok", "MISS-OK-1", worker=1)
+        self._proposal("dup", "MISS-OK-1", worker=2)
+        self._write_proposal_raw("pronto", {
+            "action": "pronto_para_pr", "item_id": "BL-1"})
+        result = coord_panel.approve_batch(self.root, max_items=3)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["mission_ids"], ["MISS-OK-1"])
+        self.assertEqual(len(list((self.root / "queue").glob("*.json"))), 1)
+        audit = [json.loads(line) for line in
+                 (self.root / "approvals.jsonl").read_text().splitlines()]
+        self.assertEqual(audit[-1]["action"], "approve_batch")
+        self.assertEqual(len(audit[-1]["mission_ids"]), 1)
 
 
 class HandlerHttpTest(unittest.TestCase):
@@ -1480,6 +2077,92 @@ class HandlerHttpTest(unittest.TestCase):
             self.assertIn("somente leitura", data["message"])
             mocked.assert_not_called()
         self.assertEqual(self.post_json("/nao-existe", {})[0], 404)
+
+
+    def test_get_decisions_config_and_ops_status_routes(self):
+        status, body = self.get("/api/decisions?project=bt")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["project_id"], "bt")
+        self.assertEqual(data["items"], [])
+        self.assertEqual(data["count"], 0)
+        status, body = self.get("/api/decisions?project=ha")
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertEqual(data["count"], 0)
+        self.assertEqual(self.get("/api/decisions?project=nope")[0], 404)
+        status, body = self.get("/api/config-status?project=bt")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["status"]["rotation_active"])
+        self.assertEqual(data["status"]["question_timeout_seconds"], 900)
+        self.assertFalse(json.loads(
+            self.get("/api/config-status?project=ha")[1])["ok"])
+        self.assertEqual(
+            self.get("/api/config-status?project=nope")[0], 404)
+        status, body = self.get("/api/ops-status?project=bt")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertTrue(data["status"]["ok"])
+        self.assertIn("queue", data["status"])
+        self.assertIn("dirty_worktrees", data["status"])
+        self.assertFalse(json.loads(
+            self.get("/api/ops-status?project=ha")[1])["ok"])
+        self.assertEqual(self.get("/api/ops-status?project=nope")[0], 404)
+
+    def test_post_approve_batch_and_archive_routes(self):
+        from unittest import mock
+        with mock.patch.object(
+                coord_panel, "approve_batch",
+                return_value={"ok": True, "count": 2,
+                              "mission_ids": ["M-A", "M-B"],
+                              "approved": [{}, {}]}) as mocked:
+            status, data = self.post_json("/approve-batch", {
+                "project": "bt", "max_items": "2"})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertIn("2 proposta(s) aprovada(s) em lote", data["message"])
+            self.assertIn("M-A", data["message"])
+            mocked.assert_called_once()
+            self.assertEqual(mocked.call_args.kwargs["state_dir"],
+                             self.state)
+            self.assertEqual(mocked.call_args.kwargs["max_items"], "2")
+        with mock.patch.object(coord_panel, "approve_batch") as mocked:
+            status, data = self.post_json("/approve-batch", {
+                "project": "ha", "max_items": "2"})
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
+            mocked.assert_not_called()
+        with mock.patch.object(
+                coord_panel, "archive_artifacts",
+                return_value={"ok": True, "count": 3,
+                              "moved": [{}, {}, {}]}) as mocked:
+            status, data = self.post_json("/archive-artifacts", {
+                "project": "bt", "older_than_hours": "24"})
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertIn("3 artefato(s) arquivado(s)", data["message"])
+            mocked.assert_called_once()
+            kwargs = mocked.call_args.kwargs
+            self.assertEqual(kwargs["state_dir"], self.state)
+            self.assertEqual(kwargs["older_than_hours"], 24.0)
+            self.assertFalse(kwargs["dry_run"])
+            self.assertEqual(kwargs["authorized_by"], "painel")
+        with mock.patch.object(coord_panel, "archive_artifacts") as mocked:
+            status, data = self.post_json("/archive-artifacts", {
+                "project": "ha"})
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
+            mocked.assert_not_called()
+        with mock.patch.object(coord_panel, "archive_artifacts") as mocked:
+            status, data = self.post_json("/archive-artifacts", {
+                "project": "bt", "older_than_hours": "abc"})
+            self.assertFalse(data["ok"])
+            self.assertIn("Não foi possível arquivar", data["message"])
+            mocked.assert_not_called()
 
 
 class BackgroundAndActionsTest(unittest.TestCase):

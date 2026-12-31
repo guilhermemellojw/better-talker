@@ -20,8 +20,10 @@ import html
 import json
 import os
 import base64
+import re
 import subprocess
 import time
+import unicodedata
 import urllib.request
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -409,8 +411,440 @@ def _collect_missions(state: dict) -> list[dict]:
     return missions
 
 
+def _dev_window_marker(state_dir: Path) -> dict:
+    root = Path(state_dir)
+    marker = root / "DEV-WINDOW"
+    active = marker.exists()
+    info = {"active": active, "marker": str(marker), "until": None,
+            "activated_at": None, "expired": False}
+    if active:
+        payload = _read_json(marker)
+        if isinstance(payload, dict):
+            info["until"] = payload.get("until")
+            info["activated_at"] = payload.get("activated_at")
+        else:
+            try:
+                raw = marker.read_text(encoding="utf-8",
+                                       errors="replace").strip()
+            except OSError:
+                raw = ""
+            info["until"] = raw or None
+        until = _parse_iso(info.get("until"))
+        if until is not None:
+            now = datetime.datetime.now(datetime.timezone.utc)
+            info["expired"] = until <= now
+    return info
+
+
+def _remaining(limit, used):
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)):
+        return None
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        used = 0
+    return max(0, limit - used)
+
+
+def _usage_from_state(state: dict, *, today: str | None = None) -> dict:
+    today = today or datetime.datetime.now(
+        datetime.timezone.utc).date().isoformat()
+    todays = [e for e in (state.get("evaluations") or [])
+              if isinstance(e, dict)
+              and str(e.get("finished_at") or e.get("dispatched_at") or "")
+              .startswith(today)]
+    return {
+        "date": today,
+        "missions": len({e.get("mission_id") for e in todays}),
+        "tokens": sum(_token_count(e) for e in todays),
+        "paid_cost": sum(float(e.get("cost") or 0) for e in todays
+                         if e.get("cost_category") not in (None, "free")),
+    }
+
+
+def config_status(state_dir: Path | None = None, *,
+                  snap: dict | None = None) -> dict:
+    """Estado efetivo de configuração para badges e avisos do painel."""
+    if snap is not None and isinstance(snap.get("config_status"), dict) \
+            and state_dir is None:
+        return snap["config_status"]
+    root = Path(state_dir) if state_dir is not None else None
+    auto = snap.get("auto_config") if isinstance(snap, dict) else None
+    coord = snap.get("coordinator_config") if isinstance(snap, dict) else None
+    usage = snap.get("usage") if isinstance(snap, dict) else None
+    paused = snap.get("paused") if isinstance(snap, dict) else None
+    config_error = None
+    if root is not None:
+        if usage is None:
+            state_data = _read_json(
+                root / "dispatcher" / "state.json") or {}
+            if isinstance(state_data, dict):
+                usage = _usage_from_state(state_data)
+        auto_path = root / "dispatcher" / "auto.json"
+        if auto_path.exists():
+            loaded = _read_json(auto_path)
+            if isinstance(loaded, dict):
+                auto = loaded
+            else:
+                auto = {}
+                config_error = "auto.json inválido; nada despachado"
+        elif auto is None:
+            auto = {}
+        if coord is None:
+            loaded_coord = _read_json(
+                root / "dispatcher" / "coordinator.json")
+            coord = loaded_coord if isinstance(loaded_coord, dict) else {}
+        if paused is None:
+            paused = ((root / "PAUSED").exists()
+                      or (root / "dispatcher" / "PAUSED").exists())
+        dev_window = _dev_window_marker(root)
+    else:
+        if auto is None:
+            auto = {}
+        if coord is None:
+            coord = {}
+        if paused is None:
+            paused = False
+        dev_window = (snap.get("dev_window")
+                      if isinstance(snap, dict)
+                      and isinstance(snap.get("dev_window"), dict)
+                      else {"active": False, "marker": None,
+                            "until": None, "expired": False})
+    auto = auto if isinstance(auto, dict) else {}
+    coord = coord if isinstance(coord, dict) else {}
+    usage = usage if isinstance(usage, dict) else {}
+    default_model_ref = auto.get("default_model_ref")
+    if not isinstance(default_model_ref, str) or not default_model_ref.strip():
+        default_model_ref = None
+    rotation_active = not bool(default_model_ref)
+    rotation_warning = None
+    if default_model_ref:
+        rotation_warning = (
+            f"default_model_ref={default_model_ref} ativo: a rotação "
+            "ponderada AUTO-9 fica desligada; use o automático para "
+            "voltar à rotação")
+    auto_answer = auto.get("coordinator_auto_answer", False) is True
+    max_auto = auto.get("max_auto_answers_per_cycle", 1)
+    if isinstance(max_auto, bool) or not isinstance(max_auto, int):
+        max_auto = 1
+    timeout = auto.get("question_timeout_seconds", 900)
+    if isinstance(timeout, bool) or not isinstance(timeout, int):
+        timeout = 900
+    limits = {
+        "missions": auto.get("max_missions_per_day"),
+        "tokens": auto.get("max_tokens_per_day"),
+        "paid_cost": auto.get("max_paid_cost_per_day"),
+    }
+    usage_clean = {
+        "missions": usage.get("missions") or 0,
+        "tokens": usage.get("tokens") or 0,
+        "paid_cost": usage.get("paid_cost") or 0,
+    }
+    remaining = {
+        "missions": _remaining(limits["missions"],
+                               usage_clean["missions"]),
+        "tokens": _remaining(limits["tokens"], usage_clean["tokens"]),
+        "paid_cost": _remaining(limits["paid_cost"],
+                                usage_clean["paid_cost"]),
+    }
+    warnings = []
+    if rotation_warning:
+        warnings.append(rotation_warning)
+    if dev_window.get("active"):
+        until = dev_window.get("until") or "?"
+        warnings.append(f"DEV-WINDOW ativa até {until}")
+    if auto_answer:
+        warnings.append("coordinator_auto_answer=true (AUTO-12 ligado)")
+    if paused:
+        warnings.append("PAUSED presente: fila pausada")
+    if config_error:
+        warnings.append(config_error)
+    return {
+        "rotation_active": rotation_active,
+        "default_model_ref": default_model_ref,
+        "rotation_warning": rotation_warning,
+        "dev_window": dev_window,
+        "coordinator_auto_answer": auto_answer,
+        "max_auto_answers_per_cycle": max_auto,
+        "question_timeout_seconds": timeout,
+        "paused": bool(paused),
+        "budget": {
+            "usage": usage_clean,
+            "limits": limits,
+            "remaining": remaining,
+        },
+        "config_error": config_error,
+        "warnings": warnings,
+    }
+
+
+def _norm_text(value) -> str:
+    decomposed = unicodedata.normalize("NFKD", str(value or ""))
+    return "".join(ch for ch in decomposed
+                   if not unicodedata.combining(ch)).lower()
+
+
+def _dirty_worktrees_for_decisions(state_dir: Path | None,
+                                   snap: dict | None) -> list[dict]:
+    if state_dir is None:
+        return []
+    try:
+        import coord_ops
+        return coord_ops.dirty_worktrees(Path(state_dir))
+    except Exception:
+        return []
+
+
+def _decisions_from_snap(snap: dict, *, allowed: bool = True,
+                         config: dict | None = None,
+                         dirty: list[dict] | None = None,
+                         project_id: str = "") -> list[dict]:
+    base = {"project_id": project_id} if project_id else {}
+    decisions: list[dict] = []
+    # 1) propostas aguardando aprovação
+    for proposal in snap.get("pending_proposals") or []:
+        data = proposal.get("data") or {}
+        mission = data.get("mission") or {}
+        coordinator = data.get("coordinator") or {}
+        filename = str(proposal.get("file") or "")
+        mission_id = str(mission.get("mission_id")
+                         or coordinator.get("source_mission_id")
+                         or filename)
+        item_id = str(coordinator.get("item_id")
+                      or mission.get("item_id") or "")
+        stage = str(coordinator.get("stage")
+                    or mission.get("task_type") or "")
+        title_bits = [part for part in (item_id, stage) if part]
+        title = " · ".join(title_bits) or "Proposta aguardando aprovação"
+        summary = _shorten(
+            mission.get("instructions") or mission.get("scope") or "", 160)
+        decisions.append({
+            **base,
+            "id": f"proposal:{filename}",
+            "kind": "proposal",
+            "kind_label": "Proposta",
+            "severity": "warn",
+            "title": title,
+            "summary": summary,
+            "mission_id": mission_id,
+            "age_seconds": _age_seconds(proposal.get("mtime")),
+            "actions": ["approve"] if allowed else [],
+            "action": "approve" if allowed else None,
+            "target": {"file": filename, "mission_id": mission_id,
+                       "item_id": item_id, "stage": stage},
+        })
+    # 2) perguntas pendentes (question_policy != forbid)
+    forbid_ids = {
+        str(m.get("mission_id")) for m in (snap.get("missions") or [])
+        if isinstance(m, dict) and m.get("question_policy") == "forbid"}
+    for question in snap.get("pending_questions") or []:
+        if not isinstance(question, dict):
+            continue
+        mid = str(question.get("mission_id") or "")
+        if mid in forbid_ids:
+            continue
+        session_id = str(question.get("session_id") or "")
+        form_id = str(question.get("form_id") or "")
+        title = str(question.get("title") or "Pergunta do agente")
+        summary = str(question.get("description") or title)
+        decisions.append({
+            **base,
+            "id": f"question:{session_id}:{form_id}",
+            "kind": "question",
+            "kind_label": "Pergunta do agente",
+            "severity": "warn",
+            "title": _shorten(title, 100),
+            "summary": _shorten(summary, 180),
+            "mission_id": mid,
+            "age_seconds": question.get("age_seconds"),
+            "actions": (["reply_question", "interrupt_question"]
+                        if allowed else []),
+            "action": "reply_question" if allowed else None,
+            "target": {
+                "mission_id": mid,
+                "session_id": session_id,
+                "form_id": form_id,
+                "fields": question.get("fields") or [],
+            },
+            "question": question,
+        })
+    # 3) merges pendentes (escalação com PR aberta/CI verde filtrada)
+    for escalation in snap.get("escalations") or []:
+        data = escalation.get("data") or {}
+        pr_url = str(data.get("pr_url") or "")
+        if not pr_url:
+            continue
+        reason = str(data.get("reason") or "")
+        filename = str(escalation.get("file") or "")
+        decisions.append({
+            **base,
+            "id": f"merge_pr:{pr_url}",
+            "kind": "merge_pr",
+            "kind_label": "PR pronto para merge",
+            "severity": "warn",
+            "title": _shorten(reason, 80) or "PR aguardando merge",
+            "summary": _shorten(reason, 180),
+            "mission_id": "",
+            "age_seconds": _age_seconds(escalation.get("mtime")),
+            "actions": ["merge"] if allowed else [],
+            "action": "merge" if allowed else None,
+            "target": {"pr_url": pr_url, "file": filename,
+                       "reason": reason},
+        })
+    # 4) worktrees sujas sem missão ativa
+    for item in dirty or []:
+        if not isinstance(item, dict):
+            continue
+        if item.get("active"):
+            continue
+        seat = str(item.get("seat") or Path(
+            str(item.get("path") or "")).name)
+        dirty_files = item.get("dirty_files") or []
+        decisions.append({
+            **base,
+            "id": f"dirty_worktree:{seat}",
+            "kind": "dirty_worktree",
+            "kind_label": "Worktree suja",
+            "severity": "warn",
+            "title": f"Worktree suja · {seat}",
+            "summary": _shorten(
+                f"{len(dirty_files)} arquivo(s): " + ", ".join(
+                    str(name) for name in dirty_files[:5])
+                + ("…" if len(dirty_files) > 5 else ""), 180),
+            "mission_id": "",
+            "age_seconds": None,
+            "actions": ["reconcile"] if allowed else [],
+            "action": "reconcile" if allowed else None,
+            "target": {
+                "seat": seat,
+                "path": item.get("path"),
+                "dirty_files": dirty_files,
+                "dirty_count": item.get("dirty_count",
+                                        len(dirty_files)),
+                "reconcile_command": (
+                    f"python3 .opencode/scripts/coord_ops.py reconcile "
+                    f"--worktree {item.get('path')} --against origin/main"),
+            },
+        })
+    # 5) avisos de configuração efetiva
+    cfg = config if isinstance(config, dict) else {}
+    dev_window = cfg.get("dev_window") if isinstance(
+        cfg.get("dev_window"), dict) else {}
+    if dev_window.get("active"):
+        until = str(dev_window.get("until") or "?")
+        decisions.append({
+            **base,
+            "id": "config:dev_window",
+            "kind": "config_alert",
+            "config_key": "dev_window",
+            "kind_label": "Configuração",
+            "severity": "warn",
+            "title": "DEV-WINDOW ativa",
+            "summary": f"Limites ampliados até {until}; restaurar ao "
+                       "encerrar a janela.",
+            "mission_id": "",
+            "age_seconds": None,
+            "actions": [],
+            "action": None,
+            "target": dev_window,
+        })
+    if cfg.get("default_model_ref"):
+        ref = str(cfg["default_model_ref"])
+        decisions.append({
+            **base,
+            "id": "config:default_model_ref",
+            "kind": "config_alert",
+            "config_key": "default_model_ref",
+            "kind_label": "Configuração",
+            "severity": "warn",
+            "title": "Modelo fixo ativo",
+            "summary": f"default_model_ref={ref}; rotação AUTO-9 "
+                       "desligada — use o automático para rotacionar.",
+            "mission_id": "",
+            "age_seconds": None,
+            "actions": [],
+            "action": None,
+            "target": {"default_model_ref": ref},
+        })
+    if cfg.get("paused"):
+        decisions.append({
+            **base,
+            "id": "config:paused",
+            "kind": "config_alert",
+            "config_key": "paused",
+            "kind_label": "Configuração",
+            "severity": "danger",
+            "title": "Fila pausada",
+            "summary": "PAUSED presente — nenhuma missão nova inicia "
+                       "até retomar.",
+            "mission_id": "",
+            "age_seconds": None,
+            "actions": ["resume"] if allowed else [],
+            "action": "resume" if allowed else None,
+            "target": {},
+        })
+    if cfg.get("coordinator_auto_answer"):
+        max_auto = cfg.get("max_auto_answers_per_cycle", 1)
+        decisions.append({
+            **base,
+            "id": "config:coordinator_auto_answer",
+            "kind": "config_alert",
+            "config_key": "coordinator_auto_answer",
+            "kind_label": "Configuração",
+            "severity": "warn",
+            "title": "AUTO-12 ligado",
+            "summary": f"coordinator_auto_answer=true "
+                       f"(max_auto_answers_per_cycle={max_auto}); "
+                       "monitore approvals.jsonl.",
+            "mission_id": "",
+            "age_seconds": None,
+            "actions": [],
+            "action": None,
+            "target": {"max_auto_answers_per_cycle": max_auto},
+        })
+    if cfg.get("config_error"):
+        decisions.append({
+            **base,
+            "id": "config:auto_config_error",
+            "kind": "config_alert",
+            "config_key": "config_error",
+            "kind_label": "Configuração",
+            "severity": "danger",
+            "title": "Configuração inválida",
+            "summary": str(cfg["config_error"]),
+            "mission_id": "",
+            "age_seconds": None,
+            "actions": [],
+            "action": None,
+            "target": {},
+        })
+    return decisions
+
+
+def pending_decisions(state_dir: Path = STATE_DIR, *,
+                      snap: dict | None = None, allowed: bool = True,
+                      repo_slug: str = "",
+                      project_id: str = "") -> list[dict]:
+    """Decisões pendentes agregadas com chave estável e ação por cartão."""
+    root = Path(state_dir)
+    if snap is None:
+        snap = snapshot(root, repo_slug=repo_slug,
+                        allowed_actions=allowed,
+                        project_id=project_id)
+        if isinstance(snap.get("pending_decisions"), list):
+            return snap["pending_decisions"]
+    cfg = snap.get("config_status")
+    if not isinstance(cfg, dict):
+        cfg = config_status(root, snap=snap)
+    dirty = _dirty_worktrees_for_decisions(root, snap)
+    return _decisions_from_snap(
+        snap, allowed=allowed, config=cfg, dirty=dirty,
+        project_id=project_id)
+
+
 def snapshot(state_dir: Path = STATE_DIR,
-             repo_slug: str = DEFAULT_GITHUB_REPO) -> dict:
+             repo_slug: str = DEFAULT_GITHUB_REPO, *,
+             allowed_actions: bool = True,
+             project_id: str = "") -> dict:
+    state_dir = Path(state_dir)
     dispatcher = state_dir / "dispatcher"
     state = _read_json(dispatcher / "state.json") or {}
     missions = _collect_missions(state)
@@ -434,18 +868,7 @@ def snapshot(state_dir: Path = STATE_DIR,
             except Exception:
                 pass
             results.append({"file": path.name, "verdict_line": head})
-    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-    todays = [e for e in (state.get("evaluations") or [])
-              if isinstance(e, dict)
-              and str(e.get("finished_at") or e.get("dispatched_at") or "")
-              .startswith(today)]
-    usage = {
-        "date": today,
-        "missions": len({e.get("mission_id") for e in todays}),
-        "tokens": sum(_token_count(e) for e in todays),
-        "paid_cost": sum(float(e.get("cost") or 0) for e in todays
-                         if e.get("cost_category") not in (None, "free")),
-    }
+    usage = _usage_from_state(state)
     known = {m["mission_id"] for m in missions}
     queued_ids = {((q["data"] or {}).get("mission_id")) for q in queue}
     pending_queue = [q for q in queue
@@ -471,7 +894,7 @@ def snapshot(state_dir: Path = STATE_DIR,
         questions = [item for item in questions
                      if isinstance(item, dict)
                      and item.get("mission_id") not in forbid_ids]
-    return {
+    base = {
         "paused": (state_dir / "PAUSED").exists()
         or (dispatcher / "PAUSED").exists(),
         "usage": usage,
@@ -488,6 +911,11 @@ def snapshot(state_dir: Path = STATE_DIR,
         "open_prs": _open_prs(repo_slug),
         "results": results,
     }
+    base["config_status"] = config_status(state_dir, snap=base)
+    base["pending_decisions"] = pending_decisions(
+        state_dir, snap=base, allowed=allowed_actions,
+        repo_slug=repo_slug, project_id=project_id)
+    return base
 
 
 def _esc(value) -> str:
@@ -1137,7 +1565,8 @@ def _question_fields_html(fields, prefix: str) -> str:
     return "".join(blocks)
 
 
-def _question_card(question: dict, index: int) -> str:
+def _question_card(question: dict, index: int, *,
+                   allowed: bool = True) -> str:
     mission_id = str(question.get("mission_id") or "")
     session_id = str(question.get("session_id") or "")
     form_id = str(question.get("form_id") or "")
@@ -1167,6 +1596,28 @@ def _question_card(question: dict, index: int) -> str:
                  if description else "")
     meta_html = (f'<span class="meta">{_esc(meta)}</span>'
                  if meta else "")
+    actions = ""
+    if allowed:
+        actions = (
+            f'<form method="post" action="/reply-question" '
+            f'data-confirm="{_esc(confirm_reply)}" data-confirm-kind="">'
+            f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+            f'<input type="hidden" name="session_id" value="{_esc(session_id)}">'
+            f'<input type="hidden" name="form_id" value="{_esc(form_id)}">'
+            f'{_question_fields_html(fields, safe_prefix)}'
+            f'<div class="card-actions"><button type="submit" '
+            f'class="btn btn-sm">Responder</button></div></form>'
+            f'<form method="post" action="/interrupt-question" '
+            f'data-confirm="{_esc(confirm_interrupt)}" data-confirm-kind="danger">'
+            f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
+            f'<input type="hidden" name="session_id" value="{_esc(session_id)}">'
+            f'<input type="hidden" name="form_id" value="{_esc(form_id)}">'
+            f'<div class="card-actions"><button type="submit" '
+            f'class="btn btn-sm btn-danger">Interromper e escalar</button>'
+            f'</div></form>')
+    else:
+        actions = ('<p class="meta">Projeto somente leitura: resposta '
+                   'desabilitada.</p>')
     return (
         f'<li class="attention-card question-card">'
         f'<div class="card-top"><span class="mono">{_esc(mission_id)}</span>'
@@ -1174,22 +1625,7 @@ def _question_card(question: dict, index: int) -> str:
         f'{meta_html}</div>'
         f'<p class="card-title">{_esc(title)}</p>'
         f'{desc_html}'
-        f'<form method="post" action="/reply-question" '
-        f'data-confirm="{_esc(confirm_reply)}" data-confirm-kind="">'
-        f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
-        f'<input type="hidden" name="session_id" value="{_esc(session_id)}">'
-        f'<input type="hidden" name="form_id" value="{_esc(form_id)}">'
-        f'{_question_fields_html(fields, safe_prefix)}'
-        f'<div class="card-actions"><button type="submit" '
-        f'class="btn btn-sm">Responder</button></div></form>'
-        f'<form method="post" action="/interrupt-question" '
-        f'data-confirm="{_esc(confirm_interrupt)}" data-confirm-kind="danger">'
-        f'<input type="hidden" name="mission_id" value="{_esc(mission_id)}">'
-        f'<input type="hidden" name="session_id" value="{_esc(session_id)}">'
-        f'<input type="hidden" name="form_id" value="{_esc(form_id)}">'
-        f'<div class="card-actions"><button type="submit" '
-        f'class="btn btn-sm btn-danger">Interromper e escalar</button>'
-        f'</div></form></li>')
+        f'{actions}</li>')
 
 
 def _question_block(snap: dict) -> str:
@@ -1267,34 +1703,213 @@ def _limited_block(snap: dict) -> str:
             f'<span class="pill">{count}</span></h3>{body}</div>')
 
 
-def _attention_html(snap: dict) -> str:
-    proposals = snap.get("pending_proposals") or []
-    questions = snap.get("pending_questions") or []
-    escalations = snap.get("escalations") or []
+def _config_badges_html(snap: dict) -> str:
+    cfg = snap.get("config_status")
+    if not isinstance(cfg, dict):
+        cfg = config_status(None, snap=snap)
+    badges = []
+    paused = bool(cfg.get("paused"))
+    badges.append(
+        f'<span class="badge {"danger" if paused else "completed"}" '
+        f'title="{"PAUSED presente" if paused else "Sem PAUSED"}">'
+        f'{"Fila pausada" if paused else "Fila ativa"}</span>')
+    if cfg.get("rotation_active"):
+        badges.append(
+            '<span class="badge completed" title="Sem default_model_ref: '
+            'rotação ponderada AUTO-9 ativa">Rotação AUTO-9 ativa</span>')
+    else:
+        ref = str(cfg.get("default_model_ref") or "?")
+        badges.append(
+            f'<span class="badge warn" title="O padrão global desliga a '
+            f'rotação AUTO-9; use automático para rotacionar">Modelo fixo: '
+            f'{_esc(ref)} · rotação AUTO-9 desligada</span>')
+    dev = cfg.get("dev_window") if isinstance(
+        cfg.get("dev_window"), dict) else {}
+    if dev.get("active"):
+        until = str(dev.get("until") or "?")
+        badges.append(
+            f'<span class="badge warn" title="Marcador DEV-WINDOW '
+            f'presente">DEV-WINDOW ativa até {_esc(until)}</span>')
+    else:
+        badges.append('<span class="badge">DEV-WINDOW inativa</span>')
+    if cfg.get("coordinator_auto_answer"):
+        max_auto = cfg.get("max_auto_answers_per_cycle", 1)
+        badges.append(
+            f'<span class="badge warn" title="AUTO-12 limitado a '
+            f'{_esc(max_auto)}/ciclo">AUTO-12 ligado</span>')
+    else:
+        badges.append('<span class="badge">AUTO-12 desligado</span>')
+    badges.append(
+        f'<span class="badge">Timeout pergunta: '
+        f'{_esc(cfg.get("question_timeout_seconds", 900))}s</span>')
+    budget = cfg.get("budget") if isinstance(cfg.get("budget"), dict) else {}
+    usage = budget.get("usage") if isinstance(
+        budget.get("usage"), dict) else {}
+    limits = budget.get("limits") if isinstance(
+        budget.get("limits"), dict) else {}
+    remaining = budget.get("remaining") if isinstance(
+        budget.get("remaining"), dict) else {}
+    if remaining.get("missions") is not None:
+        badges.append(
+            f'<span class="badge" title="Orçamento restante hoje">Restam '
+            f'{_esc(_fmt_int_br(remaining.get("missions")))} / '
+            f'{_esc(_fmt_int_br(limits.get("missions")))} missões hoje'
+            f'</span>')
+    if remaining.get("tokens") is not None:
+        badges.append(
+            f'<span class="badge" title="Tokens restantes hoje">Restam '
+            f'{_esc(_compact_tokens(remaining.get("tokens")))} tokens'
+            f'</span>')
+    if cfg.get("config_error"):
+        badges.append(
+            f'<span class="badge danger" title="{_esc(cfg["config_error"])}">'
+            'Configuração inválida</span>')
+    return '<div class="config-badges">' + "".join(badges) + '</div>'
+
+
+def _decisions_block(snap: dict, decisions: list[dict],
+                     allowed: bool = True) -> str:
+    cards = []
+    for index, decision in enumerate(decisions):
+        kind = str(decision.get("kind") or "")
+        actions = decision.get("actions") or []
+        meta_bits = [str(decision.get("kind_label") or "")]
+        age = decision.get("age_seconds")
+        if age is not None:
+            try:
+                meta_bits.append(_format_duration(float(age)))
+            except Exception:
+                pass
+        meta = " · ".join(bit for bit in meta_bits if bit)
+        meta_html = (f'<span class="meta">{_esc(meta)}</span>'
+                     if meta else "")
+        title = str(decision.get("title") or "")
+        summary = str(decision.get("summary") or "")
+        if kind == "question" and isinstance(
+                decision.get("question"), dict):
+            cards.append(_question_card(
+                decision["question"], index, allowed=allowed))
+            continue
+        actions_html = ""
+        if kind == "proposal":
+            file = str((decision.get("target") or {}).get("file") or "")
+            if allowed and "approve" in actions:
+                confirm = (f"Aprovar a proposta "
+                           f"{decision.get('mission_id') or file} e "
+                           "enfileirar a missão?")
+                actions_html = (
+                    f'<form method="post" action="/approve" '
+                    f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+                    f'<input type="hidden" name="file" value="{_esc(file)}">'
+                    '<div class="card-actions"><button type="submit" '
+                    'class="btn btn-sm">Aprovar</button></div></form>')
+        elif kind == "merge_pr":
+            target = decision.get("target") or {}
+            pr_url = str(target.get("pr_url") or "")
+            if allowed and "merge" in actions and pr_url:
+                confirm = f"Fazer merge do PR {pr_url}?"
+                actions_html = (
+                    f'<div class="card-actions">'
+                    f'<a class="btn btn-sm btn-secondary" '
+                    f'href="{_esc(pr_url)}" target="_blank" '
+                    f'rel="noopener">Abrir PR</a>'
+                    f'<form method="post" action="/merge" '
+                    f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+                    f'<input type="hidden" name="pr_url" value="{_esc(pr_url)}">'
+                    '<button type="submit" class="btn btn-sm btn-success">'
+                    'Fazer merge</button></form></div>')
+        elif kind == "dirty_worktree":
+            target = decision.get("target") or {}
+            command = str(target.get("reconcile_command") or "")
+            actions_html = (
+                '<details class="decision-reconcile">'
+                '<summary class="btn btn-sm btn-secondary">Reconciliar'
+                '</summary>'
+                '<p class="meta">Reconciliação manual (não aloca assento '
+                'sujo; não executa checkout/reset/clean):</p>'
+                f'<pre class="pre">{_esc(command)}</pre></details>')
+        elif kind == "config_alert":
+            if allowed and "resume" in actions:
+                actions_html = (
+                    '<form method="post" action="/resume" '
+                    'data-confirm="Retomar a fila?" data-confirm-kind="">'
+                    '<div class="card-actions"><button type="submit" '
+                    'class="btn btn-sm btn-success">Retomar fila</button>'
+                    '</div></form>')
+        cards.append(
+            f'<li class="attention-card decision-card decision-{_esc(kind)}">'
+            f'<div class="card-top"><span class="badge">'
+            f'{_esc(decision.get("kind_label") or kind)}</span>'
+            f'{meta_html}</div>'
+            f'<p class="card-title">{_esc(title)}</p>'
+            f'<p class="meta">{_esc(summary)}</p>'
+            f'{actions_html}</li>')
+    archive = ""
+    if allowed:
+        archive = (
+            '<form method="post" action="/approve-batch" '
+            'class="batch-form" data-confirm="Aprovar em lote até o limite '
+            'de propostas de baixo risco elegíveis? Aprovação individual '
+            'continua para risco, termos de escalação ou fora da política." '
+            'data-confirm-kind="">'
+            '<label for="batch-max-items">Lote (máx. 5)</label>'
+            '<input id="batch-max-items" type="number" name="max_items" '
+            'min="1" max="5" value="3" inputmode="numeric">'
+            '<div class="card-actions"><button type="submit" '
+            'class="btn btn-sm">Aprovar em lote</button></div></form>'
+            '<form method="post" action="/archive-artifacts" '
+            'data-confirm="Arquivar artefatos concluídos/órfãos antigos? '
+            'Nada será apagado; os arquivos vão para *-arquivo/." '
+            'data-confirm-kind="">'
+            '<div class="card-actions"><button type="submit" '
+            'class="btn btn-sm btn-secondary">Arquivar concluídos</button>'
+            '</div></form>')
+    count = len(decisions)
+    if cards:
+        body = f'<ul class="attention-list">{"".join(cards)}</ul>'
+    else:
+        state = "Fila pausada." if snap.get("paused") else "Fila ativa."
+        body = (f'<p class="empty">Nada aguardando decisão agora. '
+                f'{state}</p>')
+    return (
+        '<div class="attention-block decisions-block" '
+        'aria-labelledby="decisions-title">'
+        '<h3 id="decisions-title"><span>O que precisa de mim agora</span>'
+        f'<span class="pill {"warn" if count else "ok"}">{count}</span></h3>'
+        f'{body}<div class="decisions-footer">{archive}</div></div>')
+
+
+def _attention_html(snap: dict, project: dict | None = None) -> str:
+    allowed = True if project is None else bool(
+        (project.get("capabilities") or {}).get("actions"))
+    decisions = snap.get("pending_decisions")
+    if not isinstance(decisions, list):
+        cfg = snap.get("config_status")
+        if not isinstance(cfg, dict):
+            cfg = config_status(None, snap=snap)
+        decisions = _decisions_from_snap(
+            snap, allowed=allowed, config=cfg, dirty=[],
+            project_id=(project or {}).get("id") or "")
+    blocks = [_decisions_block(snap, decisions, allowed=allowed)]
+    # Perguntas foram dobradas em "O que precisa de mim agora" (sem
+    # duplicidade com a caixa antiga). Propostas/escalações detalhadas e
+    # missões limitadas continuam abaixo com o contexto completo.
+    if snap.get("pending_proposals"):
+        blocks.append(_proposal_block(snap))
+    if snap.get("escalations"):
+        blocks.append(_escalation_block(snap))
     limited = [m for m in (snap.get("missions") or [])
                if m.get("state") in _LIMITED_STATES]
-    blocks = []
-    if proposals:
-        blocks.append(_proposal_block(snap))
-    if questions:
-        blocks.append(_question_block(snap))
-    if escalations:
-        blocks.append(_escalation_block(snap))
     if limited:
         blocks.append(_limited_block(snap))
-    if not blocks:
-        state = "Fila pausada." if snap.get("paused") else "Fila ativa."
-        blocks_html = f'<p class="empty">Nada aguardando decisão agora. {state}</p>'
-        pill = '<span class="pill ok">0</span>'
-    else:
-        blocks_html = f'<div class="attention-grid">{"".join(blocks)}</div>'
-        total = (len(proposals) + len(questions) + len(escalations)
-                 + len(limited))
-        pill = f'<span class="pill warn">{total} pendente(s)</span>'
+    total = len(decisions) + len(limited)
+    pill = (f'<span class="pill {"warn" if total else "ok"}">'
+            f'{total} pendente(s)</span>')
     return (
         '<section class="panel attention" aria-labelledby="attention-title">'
         '<div class="section-head"><h2 id="attention-title">Precisa de atenção</h2>'
-        f'{pill}</div>{blocks_html}</section>')
+        f'{pill}</div><div class="attention-grid">{"".join(blocks)}</div>'
+        '</section>')
 
 
 def _budget_html(snap: dict) -> str:
@@ -1808,7 +2423,11 @@ def _project_snapshot(project: dict) -> dict | None:
     path = Path(state_dir)
     if not path.is_dir():
         return None
-    return snapshot(path, repo_slug=project.get("github") or "")
+    return snapshot(
+        path, repo_slug=project.get("github") or "",
+        allowed_actions=bool((project.get("capabilities") or {}).get(
+            "actions")),
+        project_id=project["id"])
 
 
 def _parse_iso(value):
@@ -1871,6 +2490,15 @@ def _panel_leases(state_dir: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _seat_worktree_status(state_dir: Path, seat_id: str) -> dict:
+    try:
+        import coord_ops
+        return coord_ops.worktree_git_status(
+            Path(state_dir) / "worktrees" / seat_id)
+    except Exception:
+        return {"dirty": False, "dirty_files": [], "dirty_count": 0}
+
+
 def _project_seats(project: dict, snap: dict | None = None,
                    missions: list[dict] | None = None) -> list[dict]:
     caps = project.get("capabilities") or {}
@@ -1893,11 +2521,18 @@ def _project_seats(project: dict, snap: dict | None = None,
                       None)
         latest = own[0] if own else None
         mission = active or latest
+        wt_status = _seat_worktree_status(state_dir, seat_id)
+        dirty = bool(wt_status.get("dirty"))
+        dirty_files = list(wt_status.get("dirty_files") or [])
         if active is not None:
             state_name = "dispatching" if active.get("state") == "DISPATCHING" else "working"
             agent = active.get("agent") or "?"
             verb = "Iniciando" if state_name == "dispatching" else "Executando"
             text = f"{verb} {active.get('mission_id')} · agente {agent}"
+        elif dirty:
+            state_name = "dirty"
+            text = ("Worktree suja — reconciliar antes do próximo ciclo "
+                    f"({len(dirty_files)} arquivo(s))")
         elif latest is not None and latest.get("state") in _LIMITED_STATES:
             state_name = "limited"
             text = f"Limite do modelo · {latest.get('mission_id')}"
@@ -1927,6 +2562,9 @@ def _project_seats(project: dict, snap: dict | None = None,
                                 else None),
             "live_available": bool(mission and mission.get("session_id")),
             "result_available": bool(mission and mission.get("result_file")),
+            "dirty": dirty,
+            "dirty_files": dirty_files,
+            "inactive": bool(dirty and active is None),
         })
     return seats
 
@@ -3042,6 +3680,7 @@ PAGE_JS = r"""
   const SEAT_STATE_LABELS = {
     working: 'Executando', dispatching: 'Iniciando', limited: 'Limite do modelo',
     idle: 'Ocioso', paused: 'Pausado', blocked: 'Bloqueado', error: 'Erro',
+    dirty: 'Worktree suja',
     asking: 'Pergunta'
   };
   function formatDuration(seconds) {
@@ -3591,6 +4230,7 @@ SHELL_CSS = r"""
  color:var(--project-color,var(--accent));flex:none}
 .seat-card.state-working .seat-avatar{animation:bob .5s infinite alternate;
  box-shadow:0 0 18px #4ade8055}
+.seat-card.state-dirty .seat-avatar{border-color:#f59e0b;color:#f59e0b;}
 .seat-card.state-limited .seat-avatar{border-color:#fbbf24;color:#fbbf24;
  animation:pulse 1.8s ease-in-out infinite alternate}
 .seat-card.state-idle .seat-avatar{opacity:.72}
@@ -3668,6 +4308,7 @@ _SEAT_STATE_LABELS = {
     "blocked": "Bloqueado",
     "error": "Erro",
     "asking": "Pergunta",
+    "dirty": "Worktree suja",
 }
 
 
@@ -3981,7 +4622,8 @@ def _project_body_content(snap: dict, project: dict) -> str:
     budget = _budget_html(snap)
     queue_block = _queue_block(snap)
     backlog = _backlog_html(Path(project["repo_path"]))
-    attention = _attention_html(snap)
+    attention = _attention_html(snap, project)
+    config_badges = _config_badges_html(snap)
     prs = _prs_html(snap)
     missions = _missions_html(snap)
     missions_tools = _missions_tools(snap)
@@ -3990,6 +4632,7 @@ def _project_body_content(snap: dict, project: dict) -> str:
     results_count = len(snap.get("results") or [])
     model_dialog = _model_dialog_html(snap)
     return f"""
+ <div id="config-region" data-region="config">{config_badges}</div>
  <div id="attention-region" data-region="attention">{attention}</div>
  <div class="grid">
   {scene}
@@ -4196,11 +4839,14 @@ def _render_shell(*, title: str, page: str, active: str,
 
 
 def _attention_count_snap(snap: dict) -> int:
+    limited = sum(1 for m in (snap.get("missions") or [])
+                  if m.get("state") in _LIMITED_STATES)
+    if isinstance(snap.get("pending_decisions"), list):
+        return len(snap["pending_decisions"]) + limited
     return (len(snap.get("pending_proposals") or [])
             + len(snap.get("pending_questions") or [])
             + len(snap.get("escalations") or [])
-            + sum(1 for m in (snap.get("missions") or [])
-                  if m.get("state") in _LIMITED_STATES))
+            + limited)
 
 
 def _render_overview_page(registry: dict, overview: dict) -> str:
@@ -5193,6 +5839,383 @@ def approve_proposal(filename: str, state_dir: Path = STATE_DIR,
             "output": (result.stdout or result.stderr)[-2000:]}
 
 
+def _path_inside_worktree(worktree, raw_path) -> bool:
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return False
+    path = raw_path.strip().replace("\\", "/")
+    while path.startswith("./"):
+        path = path[2:]
+    if (not path or path.startswith("/")
+            or re.match(r"^[A-Za-z]:", path)):
+        return False
+    parts = [part for part in path.split("/") if part not in ("", ".")]
+    if not parts or any(part == ".." for part in parts):
+        return False
+    try:
+        root = Path(worktree).resolve()
+        candidate = root.joinpath(*parts).resolve()
+        candidate.relative_to(root)
+    except (OSError, ValueError):
+        return False
+    return candidate != root
+
+
+def _worktree_under_pool(state_root: Path, worktree) -> bool:
+    try:
+        wt = Path(str(worktree)).resolve()
+        expected = (Path(state_root) / "worktrees").resolve()
+    except (OSError, ValueError):
+        return False
+    return wt.parent == expected and bool(
+        re.fullmatch(r"worker-[1-9][0-9]*", wt.name))
+
+
+def _worktree_clean_for_batch(worktree) -> tuple[bool, str | None]:
+    try:
+        import coord_ops
+        info = coord_ops.worktree_git_status(Path(str(worktree)))
+    except Exception as exc:
+        return False, f"não foi possível ler status da worktree: {exc}"
+    if not info.get("is_git"):
+        return False, info.get("error") or "worktree não é git"
+    if info.get("error"):
+        return False, str(info["error"])
+    if info.get("dirty"):
+        return False, (
+            f"worktree suja ({info.get('dirty_count')} arquivo(s)); "
+            "reconciliar antes do próximo ciclo")
+    return True, None
+
+
+def _batch_escalation_terms(coord) -> list[str]:
+    terms = []
+    raw_terms = list(getattr(coord, "ESCALATION_KEYWORDS", ()) or ())
+    raw_terms += ["schema", "trust", "release", "merge",
+                  "decisao de produto", "decisão de produto"]
+    for term in raw_terms:
+        normalized = _norm_text(term)
+        if normalized and normalized not in terms:
+            terms.append(normalized)
+    return terms
+
+
+def _batch_text_blob(proposal: dict, mission: dict) -> str:
+    parts = []
+    for key in ("title", "decision", "reason", "instructions", "summary"):
+        value = proposal.get(key)
+        if value is not None:
+            parts.append(str(value))
+    for key in ("instructions", "scope", "task_type", "risk_reason"):
+        value = mission.get(key)
+        if value is not None:
+            parts.append(str(value))
+    return _norm_text(" ".join(parts))
+
+
+def _batch_is_paid_override(validated: dict, mission: dict) -> bool:
+    if validated.get("paid_criterion") or mission.get("paid_criterion"):
+        return True
+    for source in (validated, mission):
+        ref = source.get("model_ref")
+        if isinstance(ref, str) and ref.strip():
+            provider = ref.strip().split("/", 1)[0]
+            if provider == "opencode-go":
+                return True
+    return False
+
+
+def approve_batch(state_dir: Path = STATE_DIR, *, max_items=3) -> dict:
+    """Aprova em lote propostas de baixo risco, com política fechada.
+
+    Clique humano explícito; watcher_auto_approve continua false. Só
+    enfileira propostas action=propose que passam em validate_mission,
+    têm paths não vazios dentro da worktree, classify_risk=low, nenhum
+    termo de escalação em título/decisão/instruções, worktree sob
+    <state>/worktrees/worker-N limpa, sem conflito de paths/WIP com
+    lote/missões ativas e dentro do orçamento diário. A gravação ocorre
+    sob _panel_queue_lock + _panel_state_lock reutilizando
+    coord_coordinator.approve_proposal (PAUSED, enabled, dedup e
+    numeração atômica NNN.json preservados) e audita approve_batch.
+    """
+    requested_raw = 3 if max_items is None or max_items == "" else max_items
+    try:
+        requested = int(requested_raw)
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "max_items inválido"}
+    if isinstance(requested_raw, bool) or requested < 1:
+        return {"ok": False, "error": "max_items deve ser inteiro >= 1"}
+    limit = min(requested, 5)
+    state_dir = Path(state_dir)
+    root = state_dir
+    state_file = root / "dispatcher" / "state.json"
+    queue_dir = root / "queue"
+    proposals_dir = root / "proposals"
+    if _state_paused(root):
+        return {"ok": False, "error": (
+            "fila pausada (PAUSED); retome a fila para aprovar em lote")}
+    try:
+        import coord_dispatcher as disp
+        import coord_coordinator as coord
+        import coord_dispatcher_auto as auto
+    except Exception as exc:
+        return {"ok": False, "error": f"módulos da automação indisponíveis: {exc}"}
+    try:
+        config = auto.load_config(str(state_file))
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if not config.get("enabled"):
+        return {"ok": False, "error": (
+            "Fase 2 desligada (auto.json ausente ou enabled=false); "
+            "nada aprovado em lote")}
+    try:
+        state = disp.load_state(str(state_file))
+    except Exception as exc:
+        return {"ok": False, "error": f"estado ilegível: {exc}"}
+    usage = auto.daily_usage(state)
+    initial_block = auto.budget_block(config, usage)
+    if initial_block:
+        return {"ok": False, "error": (
+            f"orçamento diário da Fase 2: {initial_block}; "
+            "nada aprovado em lote")}
+    if not proposals_dir.is_dir():
+        return {"ok": False, "error": "nenhuma proposta encontrada",
+                "approved": [], "skipped": []}
+    terms = _batch_escalation_terms(coord)
+    queued_ids = set()
+    if queue_dir.is_dir():
+        for name in os.listdir(queue_dir):
+            if not name.endswith(".json"):
+                continue
+            data = _read_json(queue_dir / name)
+            if isinstance(data, dict) and data.get("mission_id"):
+                queued_ids.add(str(data["mission_id"]))
+
+    def evaluate(proposal_file: Path, proposal_data: dict, current_state: dict,
+                 extra_missions: list[dict], current_usage: dict,
+                 already_selected: int) -> tuple[dict | None, str | None]:
+        if proposal_data.get("action") != "propose" or \
+                not isinstance(proposal_data.get("mission"), dict):
+            return None, "não é proposta enfileirável (action=propose)"
+        mission_raw = proposal_data["mission"]
+        try:
+            validated = disp.validate_mission(dict(mission_raw))
+        except Exception as exc:
+            return None, f"validate_mission: {exc}"
+        mission_id = validated["mission_id"]
+        if mission_id in (current_state.get("missions") or {}) or \
+                mission_id in queued_ids or \
+                any(m.get("mission_id") == mission_id
+                    for m in extra_missions):
+            return None, f"missão {mission_id} já registrada/enfileirada"
+        paths = validated.get("paths")
+        worktree = validated.get("worktree")
+        if not isinstance(paths, list) or not paths:
+            return None, "paths vazios"
+        if not all(_path_inside_worktree(worktree, p) for p in paths):
+            return None, "path fora da worktree"
+        if validated.get("risk") != "low" or \
+                disp.classify_risk(paths).get("risk") != "low":
+            return None, (
+                "classify_risk não é low: "
+                f"{validated.get('risk_reason') or validated.get('risk')}")
+        blob = _batch_text_blob(proposal_data, mission_raw)
+        for term in terms:
+            if term in blob:
+                return None, f"termo de escalação no texto: {term}"
+        if _batch_is_paid_override(validated, mission_raw):
+            return None, "modelo pago/override D-014 exige aprovação individual"
+        if not _worktree_under_pool(root, worktree):
+            return None, "worktree fora de <state>/worktrees/worker-N"
+        clean, clean_error = _worktree_clean_for_batch(worktree)
+        if not clean:
+            return None, clean_error or "worktree suja"
+        conflict = disp.path_lock_conflict(
+            current_state, validated, extra_active=extra_missions)
+        if conflict:
+            return None, conflict
+        wip = disp.wip_conflict(
+            current_state, validated, extra_active=extra_missions)
+        if wip:
+            return None, wip
+        simulated = dict(current_usage)
+        simulated["missions"] = int(current_usage.get("missions") or 0) \
+            + int(already_selected)
+        budget = auto.budget_block(config, simulated)
+        if budget:
+            return None, f"orçamento do lote: {budget}"
+        return validated, None
+
+    selected: list[dict] = []
+    skipped: list[dict] = []
+    try:
+        proposal_files = sorted(proposals_dir.glob("*.json"))
+    except OSError as exc:
+        return {"ok": False, "error": f"não foi possível listar propostas: {exc}"}
+    for proposal_file in proposal_files:
+        data = _read_json(proposal_file)
+        if not isinstance(data, dict):
+            skipped.append({"file": proposal_file.name,
+                            "reason": "JSON inválido"})
+            continue
+        if data.get("action") != "propose":
+            continue
+        if len(selected) >= limit:
+            skipped.append({"file": proposal_file.name,
+                            "reason": f"limite do lote ({limit})"})
+            continue
+        validated, reason = evaluate(
+            proposal_file, data, state, [m["mission"] for m in selected],
+            usage, len(selected))
+        if validated is None:
+            skipped.append({"file": proposal_file.name,
+                            "reason": reason or "não elegível"})
+            continue
+        selected.append({"file": proposal_file.name,
+                         "path": proposal_file,
+                         "proposal": data,
+                         "mission": validated})
+    if not selected:
+        detail = skipped[0]["reason"] if skipped else "nenhuma proposta"
+        return {
+            "ok": False,
+            "error": f"nenhuma proposta elegível para lote ({detail})",
+            "approved": [], "count": 0, "max_items": limit,
+            "skipped": skipped,
+        }
+    approved: list[dict] = []
+    skipped_extra: list[dict] = []
+    audit_warning = None
+    try:
+        with _panel_queue_lock(queue_dir):
+            with _panel_state_lock(state_file):
+                if _state_paused(root):
+                    return {"ok": False, "error": (
+                        "fila pausada (PAUSED); nada aprovado em lote"),
+                        "approved": [], "count": 0, "skipped": skipped}
+                try:
+                    fresh_config = auto.load_config(str(state_file))
+                    fresh_state = disp.load_state(str(state_file))
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc),
+                            "approved": [], "count": 0, "skipped": skipped}
+                if not fresh_config.get("enabled"):
+                    return {"ok": False, "error": (
+                        "Fase 2 desligada; nada aprovado em lote"),
+                        "approved": [], "count": 0, "skipped": skipped}
+                fresh_usage = auto.daily_usage(fresh_state)
+                fresh_block = auto.budget_block(fresh_config, fresh_usage)
+                if fresh_block:
+                    return {"ok": False, "error": (
+                        f"orçamento diário da Fase 2: {fresh_block}; "
+                        "nada aprovado em lote"),
+                        "approved": [], "count": 0, "skipped": skipped}
+                extra_missions: list[dict] = []
+                for candidate in selected:
+                    validated, reason = evaluate(
+                        candidate["path"], candidate["proposal"],
+                        fresh_state, extra_missions, fresh_usage,
+                        len(approved))
+                    if validated is None:
+                        skipped_extra.append({
+                            "file": candidate["file"],
+                            "reason": reason or "não elegível"})
+                        continue
+                    simulated = dict(fresh_usage)
+                    simulated["missions"] = int(
+                        fresh_usage.get("missions") or 0) + len(approved)
+                    budget = auto.budget_block(fresh_config, simulated)
+                    if budget:
+                        skipped_extra.append({
+                            "file": candidate["file"],
+                            "reason": f"orçamento do lote: {budget}"})
+                        continue
+                    try:
+                        outcome = coord.approve_proposal(
+                            str(candidate["path"]),
+                            queue_dir=str(queue_dir),
+                            state_path=str(state_file),
+                            queue_locked=True)
+                    except Exception as exc:
+                        skipped_extra.append({
+                            "file": candidate["file"],
+                            "reason": str(exc)})
+                        continue
+                    approved.append({
+                        "mission_id": validated["mission_id"],
+                        "queue_file": outcome["queue_file"],
+                        "proposal_file": str(candidate["path"]),
+                    })
+                    extra_missions.append(validated)
+                if approved:
+                    all_skipped = skipped + skipped_extra
+                    record = {
+                        "action": "approve_batch",
+                        "authorized_by": "painel",
+                        "at": datetime.datetime.now(
+                            datetime.timezone.utc).isoformat(
+                                timespec="seconds"),
+                        "max_items": limit,
+                        "requested_max_items": requested,
+                        "mission_ids": [item["mission_id"]
+                                        for item in approved],
+                        "queue_files": [item["queue_file"]
+                                        for item in approved],
+                        "proposal_files": [item["proposal_file"]
+                                           for item in approved],
+                        "skipped": all_skipped[:50],
+                    }
+                    audit_warning = _audit_append(root, record)
+    except Exception as exc:
+        return {"ok": False, "error": f"falha ao gravar lote: {exc}",
+                "approved": approved, "count": len(approved),
+                "skipped": skipped + skipped_extra}
+    if not approved:
+        detail = (skipped_extra[0]["reason"]
+                  if skipped_extra else "nenhuma proposta elegível")
+        return {
+            "ok": False,
+            "error": f"nenhuma proposta elegível para lote ({detail})",
+            "approved": [], "count": 0, "max_items": limit,
+            "skipped": skipped + skipped_extra,
+        }
+    result = {
+        "ok": True,
+        "approved": approved,
+        "count": len(approved),
+        "mission_ids": [item["mission_id"] for item in approved],
+        "queue_files": [item["queue_file"] for item in approved],
+        "max_items": limit,
+        "requested_max_items": requested,
+        "skipped": skipped + skipped_extra,
+    }
+    if audit_warning:
+        result["warning"] = (
+            f"falha ao auditar em approvals.jsonl: {audit_warning}")
+    return result
+
+
+def archive_artifacts(state_dir: Path = STATE_DIR, *,
+                      older_than_hours: float = 24.0,
+                      dry_run: bool = False,
+                      authorized_by: str = "painel") -> dict:
+    """Higiene explícita: arquiva concluídos/órfãos via coord_ops."""
+    try:
+        import coord_ops
+        return coord_ops.archive_artifacts(
+            state_dir, older_than_hours=older_than_hours,
+            dry_run=dry_run, authorized_by=authorized_by)
+    except Exception as exc:
+        return {"ok": False, "error": f"falha na higiene: {exc}"}
+
+
+def ops_status(state_dir: Path = STATE_DIR) -> dict:
+    try:
+        import coord_ops
+        return coord_ops.status(state_dir)
+    except Exception as exc:
+        return {"ok": False, "error": f"falha no status de ops: {exc}"}
+
+
 def set_paused(paused: bool, state_dir: Path = STATE_DIR) -> dict:
     for path in (state_dir / "PAUSED", state_dir / "dispatcher" / "PAUSED"):
         if paused:
@@ -5459,6 +6482,17 @@ def action_message(path: str, result, form: dict) -> str:
             return f"PR #{data.get('closed')} fechado sem merge."
         if path == "/merge":
             return f"PR #{data.get('merged')} mergeado."
+        if path == "/approve-batch":
+            count = data.get("count") or len(data.get("approved") or [])
+            ids = data.get("mission_ids") or []
+            suffix = f": {', '.join(ids)}" if ids else ""
+            return f"{count} proposta(s) aprovada(s) em lote{suffix}."
+        if path == "/archive-artifacts":
+            count = data.get("count") or len(data.get("moved") or [])
+            if count:
+                return (f"{count} artefato(s) arquivado(s) em *-arquivo/ "
+                        "(nada apagado).")
+            return "Nenhum artefato elegível para arquivar."
         return "Ação concluída."
     prefix = {
         "/approve": "Não foi possível aprovar a proposta",
@@ -5473,6 +6507,8 @@ def action_message(path: str, result, form: dict) -> str:
         "/start-item": "Não foi possível iniciar a missão",
         "/close-pr": "Não foi possível fechar o PR",
         "/merge": "Não foi possível fazer merge",
+        "/approve-batch": "Não foi possível aprovar o lote",
+        "/archive-artifacts": "Não foi possível arquivar os artefatos",
     }.get(path, "Não foi possível concluir a ação")
     detail = _brief(data.get("error") or data.get("output") or "")
     return f"{prefix}: {detail}" if detail else f"{prefix}."
@@ -5510,10 +6546,12 @@ class Handler(BaseHTTPRequestHandler):
         form = urllib.parse.parse_qs(
             self.rfile.read(length).decode("utf-8", "replace"))
         allowed_paths = {
-            "/approve", "/pause", "/resume", "/resume-mission",
-            "/discard-mission", "/set-mission-model", "/set-default-model",
+            "/approve", "/approve-batch", "/pause", "/resume",
+            "/resume-mission", "/discard-mission",
+            "/set-mission-model", "/set-default-model",
             "/reply-question", "/interrupt-question",
             "/start-item", "/close-pr", "/merge",
+            "/archive-artifacts",
         }
         if self.path not in allowed_paths:
             self.send_response(404)
@@ -5538,6 +6576,23 @@ class Handler(BaseHTTPRequestHandler):
             value = (form.get("file") or form.get("mission_id") or [""])[0]
             if self.path == "/approve":
                 result = approve_proposal(value, state_dir=state_dir, repo=repo)
+            elif self.path == "/approve-batch":
+                result = approve_batch(
+                    state_dir=state_dir,
+                    max_items=(form.get("max_items") or ["3"])[0])
+            elif self.path == "/archive-artifacts":
+                raw_hours = (form.get("older_than_hours") or ["24"])[0]
+                try:
+                    hours = float(raw_hours)
+                    if hours < 0:
+                        raise ValueError
+                except (TypeError, ValueError):
+                    result = {"ok": False,
+                              "error": "older_than_hours inválido"}
+                else:
+                    result = archive_artifacts(
+                        state_dir=state_dir, older_than_hours=hours,
+                        dry_run=False, authorized_by="painel")
             elif self.path == "/pause":
                 result = set_paused(True, state_dir=state_dir)
             elif self.path == "/resume":
@@ -5659,6 +6714,67 @@ class Handler(BaseHTTPRequestHandler):
                 "configured": snap is not None,
                 "snapshot": snap,
             })
+            return
+        if path == "/api/decisions":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False,
+                            "error": "projeto não encontrado"}, 404)
+                return
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else None)
+            if not state_dir or not (project.get("capabilities") or {}).get("automation") \
+                    or not state_dir.is_dir():
+                self._json({"ok": False, "project_id": project["id"],
+                            "error": "projeto sem automação configurada",
+                            "items": [], "count": 0})
+                return
+            allowed = bool((project.get("capabilities") or {}).get("actions"))
+            items = pending_decisions(
+                state_dir, allowed=allowed,
+                repo_slug=project.get("github") or "",
+                project_id=project["id"])
+            self._json({"ok": True, "project_id": project["id"],
+                        "items": items, "count": len(items)})
+            return
+        if path == "/api/config-status":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False,
+                            "error": "projeto não encontrado"}, 404)
+                return
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else None)
+            if not state_dir or not (project.get("capabilities") or {}).get("automation"):
+                self._json({"ok": False, "project_id": project["id"],
+                            "error": "projeto sem automação configurada"})
+                return
+            status = config_status(state_dir)
+            self._json({"ok": True, "project_id": project["id"],
+                        "status": status})
+            return
+        if path == "/api/ops-status":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False,
+                            "error": "projeto não encontrado"}, 404)
+                return
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else None)
+            if not state_dir or not (project.get("capabilities") or {}).get("automation"):
+                self._json({"ok": False, "project_id": project["id"],
+                            "error": "projeto sem automação configurada"})
+                return
+            status = ops_status(state_dir)
+            self._json({"ok": bool(status.get("ok")),
+                        "project_id": project["id"],
+                        "status": status})
             return
         if path == "/api/attention":
             self._json(attention_api())

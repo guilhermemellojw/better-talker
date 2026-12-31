@@ -64,6 +64,34 @@ ESCALATION_KEYWORDS = (
     "schema", "trust", "release", "merge", "decisao de produto",
     "decisão de produto", "politica trust", "política trust",
 )
+EXECUTION_PROFILES = ("docs", "code", "review")
+
+
+def _normalize_rel_path(path: Any) -> str:
+    normalized = str(path or "").strip().replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
+def _docs_only_paths(paths: Sequence[str]) -> bool:
+    if not paths:
+        return False
+    for raw in paths:
+        path = _normalize_rel_path(raw)
+        if not (path.startswith("docs/") and path.endswith(".md")):
+            return False
+        if ".." in path.split("/"):
+            return False
+    return True
+
+
+def _derive_execution_profile(paths: Sequence[str], stage: str) -> str:
+    if _docs_only_paths(paths):
+        return "docs"
+    if stage == "revisao":
+        return "review"
+    return "code"
 
 
 def _norm(text: str) -> str:
@@ -394,7 +422,8 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                   queue_dir: Optional[str],
                   default_model_ref: Optional[str] = None,
                   question_policy: str = "allow",
-                  question_auto_answer: str = "off"
+                  question_auto_answer: str = "off",
+                  execution_profile: Optional[str] = None
                   ) -> dict[str, Any]:
     if question_policy not in ("allow", "forbid"):
         raise disp.DispatchError(
@@ -402,6 +431,16 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
     if question_auto_answer not in ("off", "bounded"):
         raise disp.DispatchError(
             "question_auto_answer deve ser 'off' ou 'bounded'")
+    if execution_profile is None:
+        execution_profile = _derive_execution_profile(paths, stage)
+    if execution_profile not in EXECUTION_PROFILES:
+        raise disp.DispatchError(
+            "execution_profile deve ser 'docs', 'code' ou 'review'")
+    if execution_profile == "docs" and not _docs_only_paths(paths):
+        raise disp.DispatchError(
+            "execution_profile=docs exige paths somente docs/*.md")
+    read_only_profile = (execution_profile in ("docs", "review")
+                         or stage == "revisao")
     forbid_question = question_policy == "forbid"
     mission_id = _mission_id(item["id"], stage, state, queue_dir)
     excerpt = (result_text or "").strip()
@@ -418,35 +457,65 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         "nem toque nenhum outro arquivo, sem commit, sem push, sem "
         "PR, sem merge, sem schema/TRUST/release. ")
     if stage == "diagnostico":
-        build_cmd = build_gate.build_command(worktree)
-        instructions = common + (
-            f"Diagnóstico com compilação: rode exatamente o comando "
-            f"`{build_cmd}` e confirme ou negue o defeito "
-            "na main atual com arquivo e linhas, onde ele nasce, o "
-            "delta mínimo sugerido sem aplicar e sobreposição com "
-            "itens da mesma família se visível nos paths. Veredito "
-            "explícito obrigatório já na primeira linha da resposta, "
-            "no formato exato "
-            f"'RESULTADO {mission_id} — Defeito confirmado' ou "
-            f"'RESULTADO {mission_id} — Defeito não confirmado' "
-            "— nunca só no fim, para um corte da resposta não "
-            "perder o essencial. Depois detalhe arquivo, linhas e "
-            "delta mínimo sugerido.")
-        scope = f"compilação; diagnóstico do {item['id']}"
-        profile = "declared"
-        permissions = _diagnosis_permissions(
-            worktree, paths, question_policy=question_policy)
+        if read_only_profile:
+            instructions = common + (
+                f"Diagnóstico somente leitura ({execution_profile}), "
+                "sem BUILD: não execute compilação nem o build gate. "
+                "Confirme ou negue o defeito na referência atual com "
+                "arquivo e linhas, onde ele nasce, o delta mínimo "
+                "sugerido sem aplicar e sobreposição com itens da "
+                "mesma família se visível nos paths. Veredito "
+                "explícito obrigatório já na primeira linha da resposta, "
+                "no formato exato "
+                f"'RESULTADO {mission_id} — Defeito confirmado' ou "
+                f"'RESULTADO {mission_id} — Defeito não confirmado' "
+                "— nunca só no fim, para um corte da resposta não "
+                "perder o essencial. Depois detalhe arquivo, linhas e "
+                "delta mínimo sugerido.")
+            scope = (f"somente leitura; sem BUILD; diagnóstico do "
+                     f"{item['id']}")
+            profile, permissions = "read_only", None
+        else:
+            build_cmd = build_gate.build_command(worktree)
+            instructions = common + (
+                f"Diagnóstico com compilação: rode exatamente o comando "
+                f"`{build_cmd}` e confirme ou negue o defeito "
+                "na main atual com arquivo e linhas, onde ele nasce, o "
+                "delta mínimo sugerido sem aplicar e sobreposição com "
+                "itens da mesma família se visível nos paths. Veredito "
+                "explícito obrigatório já na primeira linha da resposta, "
+                "no formato exato "
+                f"'RESULTADO {mission_id} — Defeito confirmado' ou "
+                f"'RESULTADO {mission_id} — Defeito não confirmado' "
+                "— nunca só no fim, para um corte da resposta não "
+                "perder o essencial. Depois detalhe arquivo, linhas e "
+                "delta mínimo sugerido.")
+            scope = f"compilação; diagnóstico do {item['id']}"
+            profile = "declared"
+            permissions = _diagnosis_permissions(
+                worktree, paths, question_policy=question_policy)
     elif stage == "implementacao":
-        instructions = common + (
-            "Implementação a partir do diagnóstico anterior (abaixo): "
-            "aplique somente o delta mínimo confirmado, nos paths "
-            "declarados. Revisão será de outro agente; não se "
-            "autorrevise nem aprove o próprio delta.\n\n"
-            f"Diagnóstico anterior:\n{excerpt}")
-        scope = f"escrita somente em {paths_text}; sem commit/PR/merge"
-        profile = "declared"
-        permissions = _declared_permissions(
-            worktree, paths, question_policy=question_policy)
+        if read_only_profile:
+            instructions = common + (
+                f"Perfil de execução {execution_profile}: somente "
+                "leitura, sem BUILD; não compile e não edite arquivos. "
+                "Registre o delta mínimo/plano de edição a partir do "
+                "diagnóstico anterior (abaixo), sem aplicar.\n\n"
+                f"Diagnóstico anterior:\n{excerpt}")
+            scope = (f"somente leitura; sem BUILD; plano do "
+                     f"{item['id']}")
+            profile, permissions = "read_only", None
+        else:
+            instructions = common + (
+                "Implementação a partir do diagnóstico anterior (abaixo): "
+                "aplique somente o delta mínimo confirmado, nos paths "
+                "declarados. Revisão será de outro agente; não se "
+                "autorrevise nem aprove o próprio delta.\n\n"
+                f"Diagnóstico anterior:\n{excerpt}")
+            scope = f"escrita somente em {paths_text}; sem commit/PR/merge"
+            profile = "declared"
+            permissions = _declared_permissions(
+                worktree, paths, question_policy=question_policy)
     elif stage == "revisao":
         instructions = common + (
             "Revisão independente (autor diferente do revisor): "
@@ -465,15 +534,34 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         scope = f"somente leitura; revisão independente do {item['id']}"
         profile, permissions = "read_only", None
     else:  # correcao
-        instructions = common + (
-            "Correção agrupada do grafo de defeitos da revisão anterior (abaixo): "
-            "corrija TODOS os defeitos do grafo numa única missão, nos paths "
-            "declarados, sem ampliar o delta. Nova revisão será de "
-            f"outro agente.\n\nRevisão anterior:\n{excerpt}")
-        scope = f"escrita somente em {paths_text}; correção agrupada"
-        profile = "declared"
-        permissions = _declared_permissions(
-            worktree, paths, question_policy=question_policy)
+        if read_only_profile:
+            instructions = common + (
+                f"Perfil de execução {execution_profile}: somente "
+                "leitura, sem BUILD; não compile e não edite arquivos. "
+                "Registre o plano de correção do grafo de defeitos da "
+                "revisão anterior (abaixo), sem aplicar.\n\n"
+                f"Revisão anterior:\n{excerpt}")
+            scope = (f"somente leitura; sem BUILD; plano de correção "
+                     f"do {item['id']}")
+            profile, permissions = "read_only", None
+        else:
+            instructions = common + (
+                "Correção agrupada do grafo de defeitos da revisão anterior (abaixo): "
+                "corrija TODOS os defeitos do grafo numa única missão, nos paths "
+                "declarados, sem ampliar o delta. Nova revisão será de "
+                f"outro agente.\n\nRevisão anterior:\n{excerpt}")
+            scope = f"escrita somente em {paths_text}; correção agrupada"
+            profile = "declared"
+            permissions = _declared_permissions(
+                worktree, paths, question_policy=question_policy)
+    if execution_profile == "docs":
+        instructions += (
+            "\n\nPerfil de execução: docs — sem BUILD; não compile "
+            "nem execute o build gate.")
+    elif execution_profile == "review":
+        instructions += (
+            "\n\nPerfil de execução: review — somente leitura; "
+            "sem BUILD.")
     if forbid_question:
         instructions += (
             "\n\nPolítica desta missão: question_policy=forbid — não use "
@@ -505,6 +593,7 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         "paths": paths,
         "question_policy": question_policy,
         "question_auto_answer": question_auto_answer,
+        "execution_profile": execution_profile,
         "permission_profile": profile,
         "authorization_reference":
             f"fase3-{item['id'].lower()}-{stage}",
@@ -584,7 +673,8 @@ def propose_next(*, backlog_path: str, state_path: str,
                  config_file: Optional[str] = None,
                  seat_worktrees: bool = False,
                  workers: Optional[int] = None,
-                 question_auto_answer: str = "off") -> dict[str, Any]:
+                 question_auto_answer: str = "off",
+                 execution_profile: Optional[str] = None) -> dict[str, Any]:
     """Propõe a próxima missão da receita; não enfileira nada."""
     config = load_config(state_path, config_file)
     default_model_ref = _configured_default_model_ref(state_path)
@@ -771,7 +861,8 @@ def propose_next(*, backlog_path: str, state_path: str,
             paths=list(paths), source=source, result_text=result_text,
             cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir,
             default_model_ref=default_model_ref,
-            question_auto_answer=question_auto_answer)
+            question_auto_answer=question_auto_answer,
+            execution_profile=execution_profile)
         if stage in ("implementacao", "correcao"):
             mission["coordinator"]["author_agent"] = agent
         elif source is not None:
@@ -854,9 +945,9 @@ def _queue_lock(queue_dir: str):
         os.close(fd)
 
 
-def enqueue_mission(mission: dict[str, Any], *, queue_dir: str,
-                    state_path: str) -> str:
-    """Enfileira respeitando kill switch, orçamento e lock de fila."""
+def _enqueue_mission_unlocked(mission: dict[str, Any], *, queue_dir: str,
+                              state_path: str) -> str:
+    """Enfileira com o lock de fila já tomado pelo chamador."""
     import coord_dispatcher_auto as auto  # tardio: evita ciclo
     import coord_dispatcher_shadow as shadow
 
@@ -874,55 +965,67 @@ def enqueue_mission(mission: dict[str, Any], *, queue_dir: str,
         raise disp.DispatchError(
             f"orçamento diário da Fase 2: {blocked}; nada enfileirado")
     disp.validate_mission(dict(mission))
-    with _queue_lock(queue_dir):
-        state = disp.load_state(state_path)
-        if mission["mission_id"] in state.get("missions", {}):
+    state = disp.load_state(state_path)
+    if mission["mission_id"] in state.get("missions", {}):
+        raise disp.DispatchError(
+            f"missão {mission['mission_id']} já registrada no estado; "
+            "sem duplicar")
+    existing = [name for name in os.listdir(queue_dir)
+                if name.endswith(".json")]
+    for name in existing:
+        try:
+            with open(os.path.join(queue_dir, name),
+                      encoding="utf-8") as handle:
+                queued = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if queued.get("mission_id") == mission["mission_id"]:
             raise disp.DispatchError(
-                f"missão {mission['mission_id']} já registrada no estado; "
-                "sem duplicar")
-        existing = [name for name in os.listdir(queue_dir)
-                    if name.endswith(".json")]
-        for name in existing:
-            try:
-                with open(os.path.join(queue_dir, name),
-                          encoding="utf-8") as handle:
-                    queued = json.load(handle)
-            except (OSError, ValueError):
-                continue
-            if queued.get("mission_id") == mission["mission_id"]:
-                raise disp.DispatchError(
-                    f"missão {mission['mission_id']} já está na fila "
-                    f"({name}); sem duplicar")
-        numbers = [int(m.group(1)) for name in existing
-                   if (m := re.match(r"(\d+)", name))]
-        filename = f"{(max(numbers) + 1) if numbers else 1:03d}.json"
-        path = os.path.join(queue_dir, filename)
-        tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(mission, handle, ensure_ascii=False, indent=2,
-                      sort_keys=True)
-            handle.write("\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(tmp, path)
-        return path
+                f"missão {mission['mission_id']} já está na fila "
+                f"({name}); sem duplicar")
+    numbers = [int(m.group(1)) for name in existing
+               if (m := re.match(r"(\d+)", name))]
+    filename = f"{(max(numbers) + 1) if numbers else 1:03d}.json"
+    path = os.path.join(queue_dir, filename)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        json.dump(mission, handle, ensure_ascii=False, indent=2,
+                  sort_keys=True)
+        handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(tmp, path)
+    return path
+
+
+def enqueue_mission(mission: dict[str, Any], *, queue_dir: str,
+                    state_path: str) -> str:
+    """Enfileira respeitando kill switch, orçamento e lock de fila."""
+    with _queue_lock(queue_dir):
+        return _enqueue_mission_unlocked(
+            mission, queue_dir=queue_dir, state_path=state_path)
 
 
 def approve_proposal(proposal_file: str, *, queue_dir: str,
-                     state_path: str) -> dict[str, Any]:
+                     state_path: str,
+                     queue_locked: bool = False) -> dict[str, Any]:
     with open(proposal_file, encoding="utf-8") as handle:
         proposal = json.load(handle)
     if proposal.get("action") != "propose" or \
             not isinstance(proposal.get("mission"), dict):
         raise disp.DispatchError(
             "arquivo não é uma proposta enfileirável do coordenador")
-    path = enqueue_mission(proposal["mission"], queue_dir=queue_dir,
-                           state_path=state_path)
+    if queue_locked:
+        path = _enqueue_mission_unlocked(
+            proposal["mission"], queue_dir=queue_dir,
+            state_path=state_path)
+    else:
+        path = enqueue_mission(proposal["mission"], queue_dir=queue_dir,
+                               state_path=state_path)
     return {"mode": "coordinator", "action": "enqueued",
             "mission_id": proposal["mission"]["mission_id"],
             "queue_file": path, "posts": 0, "enqueued": True}
-
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
@@ -962,6 +1065,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         help="AUTO-12: opt-in de resposta automática "
                              "limitada para a missão proposta "
                              "(default off)")
+    parser.add_argument("--execution-profile",
+                        choices=EXECUTION_PROFILES, default=None,
+                        help="perfil de execução derivado dos paths "
+                             "(docs/code/review; default derivado)")
     args = parser.parse_args(argv)
     try:
         if args.approve_proposal:
@@ -977,7 +1084,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 paths=args.paths, config_file=args.config,
                 seat_worktrees=args.seat_worktrees,
                 workers=args.workers,
-                question_auto_answer=args.question_auto_answer)
+                question_auto_answer=args.question_auto_answer,
+                execution_profile=args.execution_profile)
             write_proposal(args.state, result)
             if args.auto_enqueue:
                 config = load_config(args.state, args.config)
