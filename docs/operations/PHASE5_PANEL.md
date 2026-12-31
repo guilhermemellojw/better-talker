@@ -344,3 +344,22 @@ OpenChamber) e pensar em PWA.
 - **Legibilidade/UX (pontos tocados):** pluralização PT-BR no HUD de atenção
   ("1 item precisa..." / "N itens precisam..."), alinhada no JS de refresh.
 - **Sem regressão:** lazy-load/refresh incremental preservados (C.1/C.2).
+
+## PR D — polimento técnico (fatia segura)
+
+- **CSS/JS serving (auditado):** o shell já entrega CSS/JS externos
+  (`/static/panel.css?v=...`, `/static/panel.js?v=...`, `Cache-Control:
+  no-store`), sem `<style>`/`<script>` inline; rotas, manifest e service
+  worker coerentes. HTML inicial medido: **85765 bytes** (CSS 113624,
+  JS 69445 separados) no servidor temp.
+- **Duplicatas CSS:** varredura identificou seletores repetidos (muitos em
+  media queries/contextos distintos); **não removidos** nesta fatia por risco
+  de regressão visual — consolidar apenas com prova por contexto/bloco.
+- **Endpoints/PWA (auditado):** `/manifest.webmanifest`, `/sw.js`,
+  `/offline`, `/icon.svg` e `/api/*` listados possuem referência em
+  código/testes; nenhum removido por falta de prova de consumidor zero.
+- **Testes:** mantidos asserts de fluxo/ARIA/dados; desacoplamento
+  markup-vs-comportamento ficou como residual (risco de perda de cobertura).
+- **Residuais:** pluralização PT-BR restante, contraste/tipografia/alvos
+  >=44px fora dos pontos tocados, consolidação de tokens/duplicatas com
+  evidência visual por faixa, e eventual separação maior de testes.
