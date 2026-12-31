@@ -101,3 +101,45 @@ OpenChamber) e pensar em PWA.
   só para a casca; `/api/` nunca é cacheado). Instalável como app no
   próprio computador. Acesso pelo celular continua fora: o painel só
   escuta `127.0.0.1` até decisão expressa com token.
+
+## Corte E1 — composição responsiva e legibilidade
+
+- **Palco viewport-first (desktop ≥1200px):** a sala ocupa a largura útil e
+  `min-height: calc(100vh - 14.5rem)`; o SVG do escritório escala dentro da
+  moldura, sem coluna vazia à direita. HUD único no topo com `N precisa de
+  você` (discreto em 0, destacado com pendência), barra fina de uso do dia e
+  `PAUSED` só quando pausado. Badges de configuração (modelo fixo, DEV-WINDOW,
+  AUTO-12, mentor, timeout, restantes) saem do fluxo principal e vivem na
+  seção **Configuração** do drawer **Build/Infra**.
+- **Janela não maximizada / tablet (720–1199px):** sidebar colapsa em barra de
+  ícones com botão `☰` (abre menu off-canvas com backdrop; `Esc` fecha e foco
+  volta); topbar compacta; HUD em até duas linhas; sala com `min-height: 60vh`
+  e viewBox escalado; drawers com `min(420px, 90vw)`, backdrop e foco
+  restaurado. Zero scroll horizontal em 1024×640 e 900×600.
+- **Mobile (<720px):** o palco vira **cartões** `worker-1..N` (boneco, papel,
+  estado, modelo, ações **Modelo/Sessão/Dossiê**) com alvos ≥44px; SVG do
+  escritório fica opcional/recolhível atrás de **Ver sala** (mesma verdade de
+  dados); **Tasks TV** e **Tarefas de hoje** aparecem em listas; os drawers de
+  zonas (Decisões, Mentor, Build/Infra, Arquivo, Timeline) e o drawer do
+  assento viram **bottom-sheet** `100vw` com `max-height: 85vh` e scroll
+  interno.
+- **Sem caixas vazias “0”:** HUD compacto, `Precisa de atenção`, `PRs abertos`
+  e colunas vazias de Tarefas de hoje só aparecem com conteúdo; `aria-live`
+  permanece para anunciar pendências quando surgirem.
+- **Cenário sem colisões:** placa retangular opaca da **Coordenação** com
+  título/estado curto; tags (`propostas`, `escalações`, `missões · tokens`)
+  numa faixa única da moldura; **Tasks TV** integrada na moldura (sem overlay
+  solto sobre o SVG); rótulos de papel legíveis; legenda de lighting discreta
+  no rodapé.
+- **Drawer do assento:** lista de assentos, `<details data-seat-timeline>` e
+  `<details class="seat-dossier">` saem do palco principal e ficam no drawer
+  aberto pelo clique no boneco (ou ação **Dossiê** no mobile), com o mesmo
+  conteúdo somente leitura e link JSON por assento.
+- **Backlog:** `backlog_items()` lê `Estado/próxima ação:` de cada seção
+  `### ID — título` e oferece somente itens `pronto` (ou sem o campo);
+  concluído/adiado/bloqueado/em-ciclo ficam fora do seletor. Sem itens prontos,
+  o painel mostra **Nenhum item pronto no backlog** e o botão fica desabilitado.
+- **Acessibilidade e limites:** `clamp()` para tipografia/espaçamento (meta
+  ≥12px; estado/título ≥14px), alvos ≥44px, `prefers-reduced-motion`,
+  `prefers-contrast:more`, PT-BR, `_esc`, `127.0.0.1` e APIs atuais mantidos;
+  nenhum backend novo ou mutação de `state.json`/fila.

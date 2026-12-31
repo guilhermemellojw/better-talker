@@ -1871,6 +1871,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'data-role="{_esc(role_key)}" '
             f'data-role-label="{_esc(role_label)}" '
             f'data-model-action="seat" '
+            f'data-seat-open="{_esc(seat_id)}" '
             f'data-mission="{_esc(mission_id)}" '
             f'data-project-id="{_esc((project or {}).get("id") or "")}" '
             f'aria-label="Modelo do assento {_esc(seat_id)}" '
@@ -1896,6 +1897,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     status_items = []
     timeline_blocks = []
     dossier_blocks = []
+    seat_detail_blocks = []
+    seat_mobile_cards = []
     project_id = str((project or {}).get("id") or "")
     today_data = _tasks_today_from_snap(snap, project)
     tv_data = _tasks_tv_data(seats, today_data, coord_state)
@@ -1903,11 +1906,51 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     timeline_data = _timeline_events_for_page(snap, project)
     timeline_html = _timeline_drawer_html(timeline_data)
     timeline_count = len(timeline_data.get("events") or [])
-    for seat in seats:
+    for seat_index, seat in enumerate(seats):
         seat_id = str(seat.get("id") or "")
         role_label = str(seat.get("role_label") or "Sem missão")
+        seat_state = str(seat.get("state") or "idle")
+        seat_mission = str(seat.get("mission_id") or "")
+        seat_model = _seat_model_label(seat)
+        seat_text = str(seat.get("text") or _SEAT_STATE_LABELS.get(
+            seat_state, "Ocioso"))
+        seat_live = (
+            f'<button type="button" class="btn btn-sm btn-secondary" '
+            f'data-live-mission="{_esc(seat_mission)}" '
+            f'data-project-id="{_esc(project_id)}">Sessão</button>'
+            if seat_mission else
+            '<button type="button" class="btn btn-sm btn-secondary" disabled>'
+            'Sessão</button>')
+        seat_mobile_cards.append(
+            f'<li class="seat-mobile-card" data-mobile-seat="{_esc(seat_id)}" '
+            f'data-mobile-state="{_esc(seat_state)}">'
+            f'<span class="seat-mobile-doll" data-mobile-doll="{_esc(seat_state)}" '
+            'aria-hidden="true">'
+            '<span class="sm-head"><span class="sm-face"></span></span>'
+            f'<span class="sm-body"><span class="sm-label">{seat_index + 1}</span></span>'
+            f'<span class="sm-prop">{_esc(_doll_prop(seat_state))}</span></span>'
+            '<div class="seat-mobile-main">'
+            f'<h4 class="seat-mobile-title">{_esc(seat.get("label") or seat_id)} '
+            f'<span class="mono">{_esc(seat_id)}</span></h4>'
+            f'<p class="seat-mobile-meta"><span class="seat-role" '
+            f'data-mobile-role="{_esc(seat_id)}">{_esc(role_label)}</span> '
+            f'<span class="badge">{_esc(seat_text)}</span></p>'
+            f'<p class="seat-mobile-meta">Modelo: <span class="mono" '
+            f'data-mobile-model="{_esc(seat_id)}">{_esc(seat_model)}</span></p>'
+            '<div class="seat-mobile-actions">'
+            f'<button type="button" class="btn btn-sm btn-secondary" '
+            f'data-model-action="seat" data-seat="{_esc(seat_id)}" '
+            f'data-mission="{_esc(seat_mission)}" '
+            f'data-project-id="{_esc(project_id)}">Modelo</button>'
+            f'{seat_live}'
+            f'<button type="button" class="btn btn-sm btn-secondary" '
+            f'data-seat-open="{_esc(seat_id)}">Dossiê</button>'
+            '</div></div></li>')
         status_items.append(
             f'<li data-seat-row="{_esc(seat_id)}">'
+            f'<button type="button" class="seat-row-btn" '
+            f'data-seat-select="{_esc(seat_id)}" aria-pressed="false" '
+            f'aria-label="Ver assento {_esc(seat_id)}">'
             f'<span class="status-dot {_esc(seat.get("state"))}" '
             f'data-seat-dot="{_esc(seat_id)}" aria-hidden="true"></span>'
             f'<b>{_esc(seat.get("label") or seat_id)}</b>'
@@ -1916,7 +1959,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'{_esc(role_label)}</span>'
             f'<span data-seat-status="{_esc(seat_id)}">'
             f'{_esc(seat.get("text") or _SEAT_STATE_LABELS.get(str(seat.get("state")), "Ocioso"))}'
-            '</span></li>')
+            '</span></button></li>')
         dossier_blocks.append(_seat_dossier_html(seat, project))
         entries = seat.get("timeline")
         if not isinstance(entries, list):
@@ -1960,6 +2003,27 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'data-seat-timeline="{_esc(seat_id)}">'
             f'<summary>Linha do tempo · {_esc(seat.get("label") or seat_id)}'
             '</summary>' + timeline_body + '</details>')
+        mission_id = str(seat.get("mission_id") or "")
+        live_button = (
+            f'<button type="button" class="btn btn-sm btn-secondary" '
+            f'data-live-mission="{_esc(mission_id)}" '
+            f'data-project-id="{_esc(project_id)}">Sessão ao vivo</button>'
+            if mission_id else "")
+        seat_detail_blocks.append(
+            f'<section class="seat-detail" '
+            f'data-seat-detail="{_esc(seat_id)}" hidden>'
+            f'<h4 class="seat-detail-title">'
+            f'{_esc(seat.get("label") or seat_id)} · '
+            f'<span class="mono">{_esc(seat_id)}</span> · '
+            f'{_esc(role_label)}</h4>'
+            '<div class="seat-detail-actions">'
+            f'<button type="button" class="btn btn-sm btn-secondary" '
+            f'data-model-action="seat" data-seat="{_esc(seat_id)}" '
+            f'data-mission="{_esc(mission_id)}" '
+            f'data-project-id="{_esc(project_id)}">Modelo do assento</button>'
+            f'{live_button}</div>'
+            f'{timeline_blocks[-1]}{dossier_blocks[-1]}'
+            '</section>')
     usage = snap.get("usage") or {}
     tokens = usage.get("tokens") or 0
     project_name = (project or {}).get("name") or (snap.get("project_name") or "")
@@ -1998,9 +2062,11 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         '<span class="coord-crown" aria-hidden="true">◆</span>'
         '<span class="coord-head" aria-hidden="true"></span>'
         '<span class="coord-body" aria-hidden="true">C</span>'
+        '<span class="coord-plate" data-coordination-plate>'
         '<span class="coord-label">Coordenação</span>'
         f'<span class="coord-state-label" data-coordination-label>'
-        f'{_esc(coord_state["state_label"])}</span></button>')
+        f'{_esc(coord_state["state_label"])}</span>'
+        '</span></button>')
     if active_delegations:
         defs = []
         for item in active_delegations:
@@ -2074,30 +2140,46 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    aria-labelledby="area-stations-title">
    <div class="zone-head"><h3 id="area-stations-title">Estações worker</h3>
     <span class="pill">{len(seats)} assento(s)</span></div>
-   <div class="scene-wrap station-floor">
-    <svg class="room-svg station-svg" viewBox="0 0 760 380" aria-hidden="true">
-     <polygon points="380,30 720,190 380,350 40,190" fill="#b98a5a"/>
-     <polygon points="380,60 660,190 380,330 100,190" fill="#cfa06e"/>
-     <polygon points="40,190 380,30 380,110 40,270" fill="#7d94ad"/>
-     <polygon points="720,190 380,30 380,110 720,270" fill="#93a9c0"/>
-     {''.join(desks)}
-    </svg>
-    {delegation_svg}
-    <div class="scene-overlay">
-     <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
-     <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
-     <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+   <ul class="seat-mobile-list" data-seat-mobile-list
+    aria-label="Estações worker em cartões">{"".join(seat_mobile_cards)}</ul>
+   <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
+    data-mobile-room-toggle aria-expanded="false"
+    aria-controls="station-stage">Ver sala</button>
+   <div class="room-frame">
+    <div class="room-frame-band">
+     <div class="room-tags" aria-label="Resumo da sala">
+      <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
+      <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
+      <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+     </div>
      {tv_html}
-     {coord_button}
-     {''.join(avatars)}
+    </div>
+    <div class="scene-wrap station-floor" id="station-stage">
+     <svg class="room-svg station-svg" viewBox="0 0 760 380" aria-hidden="true">
+      <polygon points="380,30 720,190 380,350 40,190" fill="#b98a5a"/>
+      <polygon points="380,60 660,190 380,330 100,190" fill="#cfa06e"/>
+      <polygon points="40,190 380,30 380,110 40,270" fill="#7d94ad"/>
+      <polygon points="720,190 380,30 380,110 720,270" fill="#93a9c0"/>
+      {''.join(desks)}
+     </svg>
+     {delegation_svg}
+     <div class="scene-overlay">
+      {coord_button}
+      {''.join(avatars)}
+     </div>
     </div>
    </div>
-   <ul class="seat-status" id="seat-status" aria-live="polite"
+  </section>
+  <section class="room-zone zone-drawer seat-drawer"
+   id="zone-seat" data-zone-drawer="seat" role="dialog"
+   aria-modal="true" aria-labelledby="area-seat-title" hidden>
+   <div class="zone-head"><h3 id="area-seat-title">Assento</h3>
+    <div class="zone-head-actions">
+     <button type="button" class="btn-icon zone-drawer-close"
+      data-drawer-close aria-label="Fechar assento">✕</button></div></div>
+   <ul class="seat-status seat-switcher" id="seat-status" aria-live="polite"
     aria-label="Estado dos assentos">{"".join(status_items)}</ul>
-   <div class="seat-timelines" data-seat-timelines
-    aria-label="Linha do tempo por assento">{"".join(timeline_blocks)}</div>
-   <div class="seat-dossiers" data-seat-dossiers
-    aria-label="Dossiês de memória por assento">{"".join(dossier_blocks)}</div>
+   <div class="seat-detail-list">{"".join(seat_detail_blocks)}</div>
   </section>
   <section class="room-zone zone-drawer area-decisions lighting-{area_lighting['decisions']}"
    id="zone-decisions" data-area="decisions" data-zone-drawer="decisions"
@@ -2129,6 +2211,11 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
      <button type="button" class="btn-icon zone-drawer-close"
       data-drawer-close aria-label="Fechar Build/Infra">✕</button></div></div>
    {_infra_zone_html(snap, cfg, area_lighting['infra'])}
+   <div id="config-region" data-region="config" class="infra-config"
+    data-config-panel aria-label="Configuração e limites">
+    <h4>Configuração</h4>
+    {_config_badges_html(snap)}
+   </div>
   </section>
   <section class="room-zone zone-drawer area-archive lighting-{area_lighting['archive']}"
    id="zone-archive" data-area="archive" data-zone-drawer="archive"
@@ -3730,12 +3817,7 @@ def _attention_html(snap: dict, project: dict | None = None, *,
     if limited:
         blocks.append(_limited_block(snap))
     if not blocks:
-        return (
-            '<section class="panel attention" aria-labelledby="attention-title">'
-            '<div class="section-head"><h2 id="attention-title">Precisa de atenção</h2>'
-            '<span class="pill ok">0</span></div>'
-            '<p class="empty">Sem pendências adicionais fora da sala.</p>'
-            '</section>')
+        return ""
     total = (len(decisions) if include_decisions else 0) + len(limited)
     if not include_decisions:
         total += (len(snap.get("pending_proposals") or [])
@@ -3814,10 +3896,14 @@ def _backlog_html(repo: Path | None = None) -> str:
         selector = (f'<select id="start-item" name="item" required>{options}</select>')
         summary = (f'<p class="hint" id="start-item-summary">'
                    f'{_esc(items[0][0])} — {_esc(items[0][1])}</p>')
+        button_attrs = 'type="submit" class="btn"'
     else:
-        selector = ('<input id="start-item" name="item" type="text" '
-                    'placeholder="BL-090" required autocomplete="off">')
-        summary = ""
+        selector = ('<select id="start-item" name="item" required disabled>'
+                    '<option value="">Nenhum item pronto no backlog</option>'
+                    '</select>')
+        summary = ('<p class="hint" id="start-item-summary" data-backlog-empty>'
+                   'Nenhum item pronto no backlog</p>')
+        button_attrs = 'type="submit" class="btn" disabled'
     return (
         '<section class="panel backlog-panel" aria-labelledby="backlog-title">'
         '<h2 id="backlog-title">Começar item do backlog</h2>'
@@ -3830,7 +3916,7 @@ def _backlog_html(repo: Path | None = None) -> str:
         'placeholder="ex.: app/src/Foo.kt lib/Bar.kt" autocomplete="off">'
         '<p class="hint">Separe por espaço. Deixe vazio para usar o escopo '
         'padrão do item.</p></div>'
-        '<div class="form-actions"><button type="submit" class="btn">'
+        f'<div class="form-actions"><button {button_attrs}>'
         'Começar missão</button></div></form></section>')
 
 
@@ -3985,7 +4071,7 @@ def _ci_badge(ci) -> tuple[str, bool]:
 def _prs_html(snap: dict) -> str:
     prs = snap.get("open_prs") or []
     if not prs:
-        body = '<p class="empty">Nenhum PR aberto.</p>'
+        return ""
     else:
         cards = []
         for pr in prs:
@@ -5038,10 +5124,9 @@ def _tasks_board_html(today_data: dict | None,
                    f'<span class="badge">{_esc(verdict)}</span></p>'
                    if verdict else "")
                 + f'<div class="card-actions">{result_btn}</div></li>')
-        if cards:
-            body = f'<ul class="task-card-list">{"".join(cards)}</ul>'
-        else:
-            body = '<p class="empty">Nada aqui.</p>'
+        if not cards:
+            continue
+        body = f'<ul class="task-card-list">{"".join(cards)}</ul>'
         columns_html.append(
             f'<section class="task-column" data-task-column="{key}" '
             f'aria-label="{_esc(label)}">'
@@ -5049,6 +5134,8 @@ def _tasks_board_html(today_data: dict | None,
             f'{body}</section>')
     total = int(counts.get("total") or 0)
     queued = int(counts.get("queued") or 0)
+    if not columns_html:
+        return ""
     return (
         '<section class="panel tasks-board" data-tasks-board '
         'aria-labelledby="tasks-board-title">'
@@ -6465,25 +6552,39 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
 
 def _attention_strip_html(snap: dict, project: dict | None = None, *,
                           attention_items: list[dict] | None = None) -> str:
-    """HUD horizontal de atenção do landing (inclui intenções do mentor)."""
+    """HUD compacto de atenção do landing (inclui intenções do mentor).
+
+    Uma linha no topo: ``N precisa de você`` discreto quando 0 e destacado
+    quando há pendência; intenções do mentor e PAUSED só ocupam espaço
+    quando existem. Mantém ``aria-live`` para anunciar novos itens.
+    """
     items = attention_items if isinstance(attention_items, list) else \
         _project_attention_items(project, snap or {}) if project else []
     items = [item for item in items if isinstance(item, dict)]
     mentor_count = sum(1 for item in items
                        if item.get("kind") == "mentor_intent")
     paused = bool((snap or {}).get("paused"))
-    count_pill = (f'<span class="pill {"warn" if items else "ok"}" '
-                  f'data-attention-count>{len(items)}</span>')
+    count = len(items)
+    count_cls = "warn" if count else "calm"
+    count_label = f"{count} precisa de você" if count != 1 else "1 precisa de você"
+    count_button = (
+        f'<button type="button" class="hud-attention-btn {count_cls}" '
+        f'data-attention-count="{count}" data-drawer-open="decisions" '
+        f'aria-label="{_esc(count_label)}. Abrir Mesa de Decisões" '
+        f'title="{_esc(count_label)}">'
+        f'<span class="hud-attention-number">{count}</span> '
+        f'<span class="hud-attention-text">precisa de você</span></button>')
     mentor_pill = ""
     if mentor_count:
         mentor_pill = (
-            f'<span class="pill info" data-attention-mentor-count>'
-            f'🤝 {mentor_count} intenção(ões) do mentor</span>')
-    paused_pill = ('<span class="pill warn" data-attention-paused>'
-                   'Fila pausada</span>' if paused else
-                   '<span class="pill ok" data-attention-paused>Fila ativa</span>')
+            f'<span class="pill info hud-mentor" data-attention-mentor-count>'
+            f'🤝 {mentor_count}</span>')
+    paused_pill = (
+        '<span class="pill warn hud-paused" data-attention-paused>PAUSED</span>'
+        if paused else
+        '<span class="hud-paused" data-attention-paused hidden>PAUSED</span>')
     rows: list[str] = []
-    for item in items[:8]:
+    for item in items[:4]:
         kind = str(item.get("kind") or "")
         title = str(item.get("title") or "")
         summary = str(item.get("summary") or "")
@@ -6500,20 +6601,24 @@ def _attention_strip_html(snap: dict, project: dict | None = None, *,
             f'<span class="attention-strip-title">{_esc(title)}</span>'
             '</button></li>')
     if rows:
-        body = '<ul class="attention-strip-list">' + "".join(rows) + '</ul>'
+        items_html = (
+            '<ul class="attention-strip-list hud-attention-items">'
+            + "".join(rows) + '</ul>')
         if len(items) > len(rows):
-            body += (f'<a class="attention-strip-more" href="/atencao">'
-                     f'+{len(items) - len(rows)} ver todas</a>')
+            items_html += (f'<a class="attention-strip-more" href="/atencao">'
+                           f'+{len(items) - len(rows)}</a>')
     else:
-        body = ('<p class="attention-strip-empty" data-attention-empty>'
-                'Nada aguardando decisão agora.</p>')
+        items_html = ('<span class="sr-only" data-attention-empty>'
+                      'Nada aguardando decisão agora.</span>')
     return (
-        '<section class="attention-strip" data-attention-strip '
-        f'data-mentor-intents="{mentor_count}" aria-label="Atenção agora">'
+        f'<section class="attention-strip project-hud-attention '
+        f'{"has-attention" if count else "is-calm"}" data-attention-strip '
+        f'data-mentor-intents="{mentor_count}" aria-label="Atenção agora" '
+        f'aria-live="polite">'
         '<div class="attention-strip-head">'
         '<span class="attention-strip-label">Atenção agora</span>'
-        f'{count_pill}{mentor_pill}{paused_pill}</div>'
-        f'{body}</section>')
+        f'{count_button}{mentor_pill}{paused_pill}</div>'
+        f'{items_html}</section>')
 
 
 def _building_minimap_html(building: dict | None = None,
@@ -7591,6 +7696,215 @@ dialog#model-dialog::backdrop{background:rgba(4,8,14,.7)}
  .avatar,.room-zone,.building-room,.daily-usage-bar,.usage-fill{animation:none!important;
   transition:none!important}
 }
+
+/* Corte E1: composição responsiva, HUD único, drawer do assento e backlog */
+html,body{max-width:100%;overflow-x:hidden}
+.project-hud{display:flex;align-items:center;gap:.65rem;flex-wrap:nowrap;
+ background:var(--bg-elev);border:1px solid var(--line);
+ border-radius:var(--radius-sm);padding:.32rem .6rem;margin:0 0 .45rem;
+ min-height:2.65rem;min-width:0;box-shadow:var(--shadow)}
+.project-hud .attention-strip{flex:1 1 auto;min-width:0;margin:0;
+ padding:0;border:0;background:transparent;box-shadow:none;
+ display:flex;align-items:center;gap:.45rem;overflow:hidden}
+.project-hud .attention-strip-head{display:flex;flex-wrap:nowrap;gap:.4rem;
+ align-items:center;margin:0;min-width:0;flex:none}
+.project-hud .attention-strip-label{position:absolute;width:1px;height:1px;
+ margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);
+ white-space:nowrap;border:0}
+.hud-attention-btn{display:inline-flex;align-items:center;gap:.35rem;
+ min-height:2rem;padding:.2rem .65rem;border-radius:999px;
+ border:1px solid var(--line);background:var(--bg);color:var(--muted);
+ font:inherit;font-size:clamp(.75rem,.35vw + .68rem,.82rem);font-weight:700;
+ white-space:nowrap}
+.hud-attention-btn:hover{background:var(--bg-hover);color:var(--text)}
+.hud-attention-btn .hud-attention-number{font-size:clamp(.8rem,.35vw + .72rem,.9rem);
+ color:var(--text);font-variant-numeric:tabular-nums}
+.hud-attention-btn.calm{color:var(--muted);border-color:var(--line);
+ background:transparent;font-weight:600}
+.hud-attention-btn.warn{background:var(--warn-bg);border-color:#d97706;
+ color:var(--warn-text)}
+.hud-attention-btn.warn .hud-attention-number{color:var(--warn-text)}
+.hud-paused{display:inline-flex;align-items:center;border-radius:999px;
+ padding:.15rem .5rem;font-size:clamp(.75rem,.35vw + .68rem,.78rem);
+ font-weight:800}
+.hud-attention-items{display:flex;gap:.35rem;list-style:none;margin:0;
+ padding:0;overflow-x:auto;min-width:0;flex:1 1 auto}
+.hud-attention-items .attention-strip-item{flex:0 0 auto;
+ max-width:min(34vw,20rem)}
+.hud-attention-items .attention-strip-open{min-height:2rem}
+.project-hud .hud-usage{flex:0 1 27rem;min-width:11rem;margin-left:auto;
+ overflow:hidden}
+.project-hud .daily-usage-bar{display:flex;align-items:center;gap:.45rem;
+ margin:0;padding:0;border:0;background:transparent;box-shadow:none;
+ min-width:0}
+.project-hud .daily-usage-head{display:flex;flex-direction:column;
+ gap:0;min-width:0;margin:0;font-size:clamp(.75rem,.35vw + .67rem,.78rem);
+ line-height:1.15;color:var(--muted);white-space:nowrap;overflow:hidden;
+ text-overflow:ellipsis}
+.project-hud .daily-usage-head b{font-size:clamp(.75rem,.35vw + .68rem,.8rem);
+ color:var(--text)}
+.project-hud .daily-usage-head span{overflow:hidden;text-overflow:ellipsis}
+.project-hud .usage-track{flex:1 1 6rem;height:.32rem;min-width:3rem;
+ margin:0;border-radius:999px}
+.project-room[data-office-first="1"]{min-height:calc(100vh - 14.5rem);
+ display:flex;flex-direction:column;gap:.35rem;padding:.75rem .9rem}
+.project-room[data-office-first="1"] .section-head{margin:0}
+.project-room[data-office-first="1"] .zone-drawer-nav{margin:0 0 .1rem}
+.project-room[data-office-first="1"] .room-zones{display:flex;
+ flex-direction:column;gap:.55rem;flex:1 1 auto;min-height:0;
+ align-items:stretch}
+.project-room[data-office-first="1"] .room-zone[data-area="stations"]{
+ flex:1 1 auto;display:flex;flex-direction:column;min-height:0;
+ padding:.55rem .65rem}
+.room-frame{display:flex;flex-direction:column;gap:.45rem;flex:1 1 auto;
+ min-height:0}
+.room-frame-band{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;
+ justify-content:space-between;min-width:0}
+.room-tags{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;
+ min-width:0}
+.room-tags .tag{position:static;background:var(--bg);
+ border:1px solid var(--line);border-radius:999px;padding:.16rem .5rem;
+ color:var(--muted);font-size:clamp(.75rem,.3vw + .69rem,.78rem);
+ line-height:1.2;white-space:nowrap;max-width:min(100%,18rem);
+ overflow:hidden;text-overflow:ellipsis}
+.room-frame-band .tasks-tv{position:static;width:min(100%,22rem);
+ flex:0 1 22rem;margin-left:auto;z-index:auto}
+.room-frame-band .tasks-tv .tv-head{font-size:clamp(.75rem,.3vw + .69rem,.78rem)}
+.room-frame-band .tasks-tv .tv-frame{padding:.3rem .4rem}
+.room-frame-band .tasks-tv .tv-feed{max-height:3.4rem;font-size:clamp(.75rem,.3vw + .69rem,.78rem);
+ display:flex;flex-wrap:wrap;gap:.25rem .65rem}
+.room-frame-band .tasks-tv .tv-foot{font-size:clamp(.75rem,.3vw + .69rem,.76rem);
+ margin-top:.18rem;padding-top:.15rem}
+.project-room[data-office-first="1"] .station-floor{aspect-ratio:auto;
+ height:clamp(280px, calc(100vh - 32rem), 568px);min-height:280px;
+ width:100%;border-radius:12px;background:#243447}
+.project-room[data-office-first="1"] .station-floor .room-svg{
+ width:100%;height:100%;display:block}
+.scene-legend{font-size:clamp(.75rem,.3vw + .66rem,.76rem);opacity:.78;
+ margin:.3rem 0 0;gap:.3rem}
+.scene-legend li{padding:.06rem .38rem;background:transparent;border-color:transparent}
+.coordination-doll{width:auto;min-width:5.5rem;max-width:9rem}
+.coordination-doll .coord-plate{display:flex;flex-direction:column;
+ align-items:center;gap:.02rem;margin-top:.14rem;padding:.14rem .38rem;
+ background:#111827f2;border:1px solid #fbbf2499;border-radius:7px;
+ box-shadow:0 2px 8px #0008;max-width:8.6rem}
+.coordination-doll .coord-plate .coord-label{display:block;
+ font-size:clamp(.75rem,.4vw + .68rem,.8rem);line-height:1.15;margin:0;
+ color:#fff7ed;text-shadow:none;white-space:nowrap}
+.coordination-doll .coord-plate .coord-state-label{display:block;
+ font-size:clamp(.75rem,.4vw + .68rem,.78rem);line-height:1.15;margin:0;
+ max-width:none;color:#fde68a;text-shadow:none;white-space:normal}
+.avatar .doll-role{font-size:clamp(.75rem,.4vw + .66rem,.78rem);
+ bottom:-1.35rem}
+.zone-drawer{width:min(420px,90vw)}
+.seat-drawer .seat-switcher{display:flex;flex-wrap:wrap;gap:.35rem;
+ margin:0 0 .6rem;padding:0}
+.seat-drawer .seat-switcher li{display:block;margin:0}
+.seat-row-btn{display:inline-flex;flex-wrap:wrap;align-items:center;
+ justify-content:flex-start;gap:.35rem;width:100%;min-height:2rem;
+ padding:.28rem .55rem;border-radius:999px;border:1px solid var(--line);
+ background:var(--bg);color:var(--muted);font:inherit;font-size:.78rem;
+ font-weight:600;text-align:left;white-space:normal}
+.seat-row-btn:hover{background:var(--bg-hover);color:var(--text)}
+.seat-row-btn[aria-pressed="true"]{border-color:var(--accent);
+ background:#1b2d42;color:#fff}
+.seat-detail[hidden]{display:none}
+.seat-detail-title{font-size:clamp(.86rem,.4vw + .76rem,.96rem);
+ margin:.1rem 0 .45rem;color:var(--text)}
+.seat-detail-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin:0 0 .55rem}
+.infra-config{margin-top:.7rem;border-top:1px dashed var(--line);
+ padding-top:.55rem}
+.infra-config h4{font-size:clamp(.74rem,.3vw + .68rem,.8rem);
+ text-transform:uppercase;letter-spacing:.05em;color:var(--muted);
+ margin:0 0 .35rem}
+.infra-config .config-badges{display:flex;flex-wrap:wrap;gap:.35rem}
+.mobile-room-toggle{display:none}
+.seat-mobile-list{display:none;list-style:none;margin:0 0 .55rem;
+ padding:0;gap:.55rem}
+.seat-mobile-card{display:flex;gap:.65rem;align-items:flex-start;
+ background:var(--bg-elev-2);border:1px solid var(--line);
+ border-radius:var(--radius-sm);padding:.65rem;min-width:0}
+.seat-mobile-doll{position:relative;display:flex;flex-direction:column;
+ align-items:center;width:3rem;flex:none;padding-top:.1rem}
+.sm-head{display:block;width:1.7rem;height:1.7rem;border-radius:8px;
+ background:#4a3220;position:relative}
+.sm-face{position:absolute;left:.18rem;right:.18rem;top:.4rem;bottom:.12rem;
+ background:#f2c79b;border-radius:5px}
+.sm-body{display:flex;align-items:center;justify-content:center;
+ width:2.1rem;height:2rem;margin-top:.1rem;border-radius:6px;
+ background:#5b7fa6;color:#fff;font-weight:800;font-size:.85rem}
+.sm-prop{position:absolute;right:-.1rem;top:-.1rem;font-size:.8rem;
+ filter:drop-shadow(0 1px 2px #000)}
+.seat-mobile-main{min-width:0;flex:1;display:flex;flex-direction:column;gap:.22rem}
+.seat-mobile-title{font-size:clamp(.875rem,.4vw + .78rem,1rem);margin:0;
+ overflow-wrap:anywhere}
+.seat-mobile-meta{font-size:clamp(.75rem,.35vw + .68rem,.82rem);margin:0;
+ color:var(--muted);overflow-wrap:anywhere;display:flex;flex-wrap:wrap;
+ gap:.3rem;align-items:center}
+.seat-mobile-actions{display:flex;flex-wrap:wrap;gap:.4rem;margin-top:.2rem}
+.meta,.hint,.sub,.seat-meta,.seat-activity,.task-card .meta,.result-summary-grid{
+ font-size:clamp(.75rem,.35vw + .68rem,.84rem)}
+.badge,.pill{font-size:clamp(.75rem,.35vw + .67rem,.78rem)}
+#tasks-board-region:empty,#attention-region:empty,#prs-region:empty{
+ display:none}
+@media(max-width:1199px) and (min-width:720px){
+ .project-room[data-office-first="1"]{min-height:60vh;padding:.6rem .65rem}
+ .project-room[data-office-first="1"] .station-floor{height:clamp(240px,42vh,440px);
+ min-height:240px}
+ .zone-drawer-nav .btn{min-height:2.25rem;padding:.25rem .55rem;
+  font-size:clamp(.75rem,.4vw + .66rem,.82rem)}
+ .room-frame-band{gap:.3rem}
+ .room-frame-band .tasks-tv .tv-frame{padding:.2rem .35rem}
+ .room-frame-band .tasks-tv .tv-feed{max-height:2.4rem}
+ .room-frame-band .tasks-tv .tv-foot{margin-top:.12rem;padding-top:.1rem}
+ .project-hud{flex-wrap:wrap;row-gap:.3rem;padding:.32rem .55rem}
+ .project-hud .attention-strip{flex:1 1 100%;min-width:0}
+ .project-hud .hud-usage{flex:1 1 100%;margin-left:0;min-width:0}
+ .project-hud .daily-usage-head{font-size:clamp(.75rem,.4vw + .67rem,.8rem)}
+ .room-frame-band .tasks-tv{flex-basis:18rem;width:min(100%,18rem)}
+ .zone-drawer{width:min(420px,90vw)}
+}
+@media(max-width:719px){
+ body{padding:.5rem}
+ .project-room[data-office-first="1"]{min-height:auto;padding:.6rem .55rem}
+ .project-room[data-office-first="1"] .station-floor{display:none}
+ .project-room[data-office-first="1"] .room-zone.room-open .station-floor{
+  display:block;height:auto;aspect-ratio:760/380;min-height:0;margin-top:.4rem}
+ .project-room[data-office-first="1"] .room-zone.room-open .station-floor .room-svg{
+  height:auto;aspect-ratio:760/380}
+ .mobile-room-toggle{display:inline-flex;align-items:center;justify-content:center;
+  min-height:2.75rem;margin:.15rem 0;width:100%}
+ .seat-mobile-list{display:grid}
+ .room-frame-band{flex-direction:column;align-items:stretch}
+ .room-tags{gap:.25rem}
+ .room-tags .tag{max-width:100%;white-space:normal}
+ .room-frame-band .tasks-tv{width:100%;flex:1 1 100%;margin-left:0}
+ .room-frame-band .tasks-tv .tv-feed{max-height:none;display:grid;
+  grid-template-columns:1fr;gap:.25rem}
+ .room-frame-band .tasks-tv .tv-foot,.room-frame-band .tasks-tv .tv-task-row,
+ .room-frame-band .tasks-tv .tv-head{font-size:clamp(.75rem,.4vw + .7rem,.82rem)}
+ .project-hud{flex-wrap:wrap;row-gap:.3rem;padding:.3rem .45rem}
+ .project-hud .attention-strip{flex:1 1 100%;min-width:0}
+ .project-hud .hud-usage{flex:1 1 100%;margin-left:0;min-width:0}
+ .project-hud .daily-usage-head{font-size:clamp(.75rem,.4vw + .68rem,.8rem)}
+ .zone-drawer{width:100vw;max-width:100vw;top:auto;left:0;right:0;bottom:0;
+  max-height:85vh;border-radius:16px 16px 0 0;border-left:0;
+  border-top:1px solid var(--line-strong);padding:.85rem .85rem
+  calc(.85rem + env(safe-area-inset-bottom));overflow:auto}
+ .zone-drawer-close,.btn-icon{width:2.75rem;height:2.75rem;min-height:2.75rem}
+ .tasks-board-grid{display:flex;flex-direction:column}
+ .task-card{padding:.55rem .6rem}
+ .seat-row-btn{min-height:2.75rem}
+ .seat-detail-actions .btn,.seat-mobile-actions .btn,.zone-drawer-nav .btn{
+  min-height:2.75rem}
+ .project-lower.grid{grid-template-columns:1fr}
+ .app-main{padding:0 .55rem 5.25rem}
+ .header-building{display:none}
+ .page-header{gap:.35rem;margin-bottom:.45rem}
+ .page-header .eyebrow,.page-header .sub{display:none}
+ .page-header h1{font-size:clamp(1.15rem,5vw,1.35rem)}
+ .project-room[data-office-first="1"] .section-head .pill{font-size:.75rem}
+}
 """
 
 
@@ -8232,6 +8546,7 @@ PAGE_JS = r"""
   let openZoneDrawer = null;
   let openZoneDrawerSection = null;
   let zoneDrawerOpener = null;
+  let activeSeatId = null;
   const timelineReplay = {index: -1, timer: null};
   function timelineEventNodes() {
     return $$('[data-timeline-event-index]');
@@ -8349,6 +8664,37 @@ PAGE_JS = r"""
     if (backdrop) backdrop.hidden = !openZoneDrawer;
     document.body.classList.toggle('zone-drawer-open', !!openZoneDrawer);
   }
+  function syncSeatDetail() {
+    const drawer = document.querySelector('[data-zone-drawer="seat"]');
+    if (!drawer) return;
+    const blocks = $$('[data-seat-detail]', drawer);
+    let matched = null;
+    blocks.forEach(block => {
+      const active = block.dataset.seatDetail === activeSeatId;
+      block.hidden = !active;
+      if (active) matched = block;
+    });
+    $$('.seat-row-btn', drawer).forEach(btn => {
+      btn.setAttribute('aria-pressed',
+        btn.dataset.seatSelect === activeSeatId ? 'true' : 'false');
+    });
+    const title = $('#area-seat-title');
+    if (title) title.textContent = activeSeatId
+      ? ('Assento ' + activeSeatId) : 'Assento';
+  }
+  function openSeatDrawer(seatId, opener) {
+    const drawer = document.querySelector('[data-zone-drawer="seat"]');
+    if (!drawer) return;
+    activeSeatId = String(seatId || '');
+    if (openZoneDrawer !== 'seat') stopTimelineReplay();
+    openZoneDrawer = 'seat';
+    openZoneDrawerSection = null;
+    zoneDrawerOpener = opener || document.activeElement;
+    syncSeatDetail();
+    syncZoneDrawer();
+    const closeBtn = $('[data-drawer-close]', drawer);
+    if (closeBtn) closeBtn.focus();
+  }
   function openZoneDrawerByName(name, opener) {
     const requested = String(name || '');
     const panelName = requested === 'mentor' ? 'decisions' : requested;
@@ -8374,6 +8720,7 @@ PAGE_JS = r"""
     openZoneDrawer = null;
     openZoneDrawerSection = null;
     zoneDrawerOpener = null;
+    activeSeatId = null;
     syncZoneDrawer();
     if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
   }
@@ -8414,6 +8761,7 @@ PAGE_JS = r"""
       const regions = $$('[data-region]').map(el => el.dataset.region);
       regions.forEach(name => swapRegion(name, freshDoc));
       syncZoneDrawer();
+      syncSeatDetail();
       ['missions-count', 'results-count'].forEach(id => {
         const current = document.getElementById(id);
         const fresh = freshDoc.getElementById(id);
@@ -8735,6 +9083,29 @@ PAGE_JS = r"""
       openResult(result.file, result.opener, result.project);
       return;
     }
+    const mobileRoomToggle = event.target.closest('[data-mobile-room-toggle]');
+    if (mobileRoomToggle) {
+      const zone = mobileRoomToggle.closest('[data-area="stations"]');
+      if (zone) {
+        const open = !zone.classList.contains('room-open');
+        zone.classList.toggle('room-open', open);
+        mobileRoomToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+        mobileRoomToggle.textContent = open ? 'Recolher sala' : 'Ver sala';
+      }
+      return;
+    }
+    const seatSelect = event.target.closest('[data-seat-select]');
+    if (seatSelect) {
+      event.preventDefault();
+      openSeatDrawer(seatSelect.dataset.seatSelect || '', seatSelect);
+      return;
+    }
+    const seatOpen = event.target.closest('[data-seat-open]');
+    if (seatOpen) {
+      event.preventDefault();
+      openSeatDrawer(seatOpen.dataset.seatOpen || seatOpen.dataset.seat || '', seatOpen);
+      return;
+    }
     const modelTarget = event.target.closest('.avatar[data-model-action="seat"], [data-seat][data-model-action="seat"]');
     if (modelTarget) {
       openModelDialog(modelTarget.dataset.seat || '', modelTarget);
@@ -8802,7 +9173,23 @@ PAGE_JS = r"""
       updateJump();
     });
   }
+  function setSidebarOpen(open) {
+    const isOpen = !!open;
+    document.body.classList.toggle('sidebar-open', isOpen);
+    const toggle = $('#sidebar-toggle');
+    if (toggle) {
+      toggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+      toggle.setAttribute('aria-label', isOpen ? 'Fechar menu' : 'Abrir menu');
+    }
+    const backdrop = $('#sidebar-backdrop');
+    if (backdrop) backdrop.hidden = !isOpen;
+  }
   document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && document.body.classList.contains('sidebar-open')) {
+      event.preventDefault();
+      setSidebarOpen(false);
+      return;
+    }
     const liveBox = $('#live');
     const resultBox = $('#result-panel');
     const zoneBox = openZoneDrawer ? document.querySelector('[data-zone-drawer="' + openZoneDrawer + '"]') : null;
@@ -8831,6 +9218,12 @@ PAGE_JS = r"""
     }
   });
 
+  const sidebarToggle = $('[data-sidebar-toggle], #sidebar-toggle');
+  if (sidebarToggle) sidebarToggle.addEventListener('click', () => {
+    setSidebarOpen(!document.body.classList.contains('sidebar-open'));
+  });
+  const sidebarBackdrop = $('#sidebar-backdrop');
+  if (sidebarBackdrop) sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
   const refreshNow = $('#refresh-now');
   if (refreshNow) refreshNow.addEventListener('click', () => refreshAll());
   const projectSwitcher = $('#project-switcher');
@@ -9014,6 +9407,49 @@ SHELL_CSS = r"""
  .header-actions{width:100%;justify-content:space-between}
  .project-switcher{width:100%}
  .project-switcher select{flex:1;max-width:none;min-width:0}
+}
+
+/* Corte E1: sidebar em barra de ícones (720-1199) e menu off-canvas */
+.sidebar-toggle{display:none;min-height:2.75rem;min-width:2.75rem;
+ padding:.35rem .6rem;font-size:1rem}
+#sidebar-backdrop{display:none}
+@media(min-width:720px) and (max-width:1199px){
+ .app-shell{display:grid;grid-template-columns:4rem minmax(0,1fr)}
+ .topbar{flex-wrap:wrap;gap:.5rem}
+ .header-actions{width:auto;flex-wrap:wrap;justify-content:flex-start}
+ .project-switcher{width:auto}
+ .project-switcher select{flex:0 1 auto;max-width:15rem;min-width:9rem}
+ .sidebar{display:flex;position:sticky;top:0;align-self:start;height:100vh;
+  width:4rem;padding:.75rem .3rem;align-items:center;overflow:visible}
+ .sidebar .brand{padding:.2rem;justify-content:center}
+ .sidebar .brand > span:not(.brand-mark),.sidebar-label,.sidebar-foot,
+ .sidebar .nav-link > span:not(.nav-icon){display:none}
+ .sidebar .nav-links{width:100%}
+ .sidebar .nav-link{justify-content:center;padding:.5rem .25rem;
+  position:relative;min-height:2.75rem}
+ .sidebar .nav-badge{position:absolute;top:.15rem;right:.1rem;
+  min-width:1.1rem;padding:.02rem .25rem;font-size:.64rem}
+ .sidebar .nav-badge.zero{display:none}
+ .sidebar-toggle{display:inline-flex}
+ .bottom-nav{display:none}
+ .app-main{padding:0 .75rem 2rem}
+ body.sidebar-open .sidebar{position:fixed;left:0;top:0;bottom:0;width:14rem;
+  height:100vh;padding:1rem .7rem;align-items:stretch;overflow-y:auto;
+  z-index:80;box-shadow:14px 0 40px #000a}
+ body.sidebar-open .sidebar .brand > span:not(.brand-mark){display:block}
+ body.sidebar-open .sidebar-label,body.sidebar-open .sidebar-foot{
+  display:block}
+ body.sidebar-open .sidebar .nav-link{justify-content:flex-start;
+  padding:.5rem .65rem}
+ body.sidebar-open .sidebar .nav-link > span:not(.nav-icon){display:inline}
+ body.sidebar-open .sidebar .nav-badge{position:static;margin-left:auto;
+  min-width:1.35rem;padding:.08rem .45rem;font-size:.72rem}
+ #sidebar-backdrop:not([hidden]){display:block;position:fixed;inset:0;
+  background:rgba(4,8,14,.66);z-index:75}
+ body.sidebar-open{overflow:hidden}
+}
+@media(max-width:719px){
+ .sidebar-toggle{display:none}
 }
 """
 
@@ -9367,7 +9803,6 @@ def _project_body_content(snap: dict, project: dict, *,
     queue_block = _queue_block(snap)
     backlog = _backlog_html(Path(project["repo_path"]))
     attention = _attention_html(snap, project, include_decisions=False)
-    config_badges = _config_badges_html(snap)
     prs = _prs_html(snap)
     missions = _missions_html(snap)
     missions_tools = _missions_tools(snap)
@@ -9379,12 +9814,15 @@ def _project_body_content(snap: dict, project: dict, *,
     tasks_today = _tasks_today_from_snap(snap, project)
     tasks_board = _tasks_board_html(tasks_today, project)
     return f"""
- <div id="attention-strip-region" data-region="attention-strip">{attention_strip}</div>
+ <div id="attention-strip-region" data-region="attention-strip">
+  <div class="project-hud" data-project-hud aria-label="HUD da sala">
+   {attention_strip}
+   <div id="usage-region" data-region="usage" class="hud-usage">{usage_bar}</div>
+  </div>
+ </div>
  <div id="scene-region" data-region="scene">{scene}</div>
  <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
- <div id="usage-region" data-region="usage">{usage_bar}</div>
- <div id="config-region" data-region="config">{config_badges}</div>
- <div id="attention-region" data-region="attention">{attention}</div>
+ <div id="attention-region" data-region="attention" aria-live="polite">{attention}</div>
  <div class="project-lower grid">
   <div id="budget-region" data-region="budget">{budget}</div>
   <div class="side-col">
@@ -9424,7 +9862,7 @@ def _nav_link(href: str, icon: str, label: str, key: str, active: str,
         zero = " zero" if badge == 0 else ""
         badge_html = (f'<span class="nav-badge{zero}" '
                       f'data-nav-attention>{badge}</span>')
-    return (f'<a class="{cls}" href="{href}">'
+    return (f'<a class="{cls}" href="{href}" aria-label="{_esc(label)}">'
             f'<span class="nav-icon" aria-hidden="true">{icon}</span>'
             f'<span>{_esc(label)}</span>{badge_html}</a>')
 
@@ -9437,7 +9875,7 @@ def _bottom_link(href: str, icon: str, label: str, key: str, active: str,
         zero = " zero" if badge == 0 else ""
         badge_html = (f'<span class="bottom-badge{zero}" '
                       f'data-nav-attention>{badge}</span>')
-    return (f'<a class="{cls}" href="{href}">'
+    return (f'<a class="{cls}" href="{href}" aria-label="{_esc(label)}">'
             f'<span class="bottom-icon" aria-hidden="true">{icon}</span>'
             f'<span>{_esc(label)}</span>{badge_html}</a>')
 
@@ -9563,7 +10001,7 @@ def _render_shell(*, title: str, page: str, active: str,
 </head><body data-page="{_esc(page)}" data-project="{_esc(body_project)}">
 <a class="skip-link" href="#main">Pular para o conteúdo</a>
 <div class="app-shell">
- <aside class="sidebar" aria-label="Navegação principal">
+ <aside class="sidebar" id="app-sidebar" aria-label="Navegação principal">
   <a class="brand" href="/"><span class="brand-mark" aria-hidden="true">BT</span>
    <span>Central<small>operações &amp; agentes</small></span></a>
   <div class="sidebar-label">Navegação</div>
@@ -9574,6 +10012,7 @@ def _render_shell(*, title: str, page: str, active: str,
   <header class="topbar">
    <div class="topbar-title"><div class="topbar-title-label">Central de operações</div></div>
    <div class="header-actions">
+    <button type="button" id="sidebar-toggle" class="btn btn-sm btn-secondary sidebar-toggle" data-sidebar-toggle aria-controls="app-sidebar" aria-expanded="false" aria-label="Abrir menu">☰</button>
     {switcher}
     <span id="conn-status" class="conn" role="status" aria-live="polite"><span class="dot" aria-hidden="true"></span><span id="conn-label">Ao vivo</span><span id="last-updated" class="conn-time" aria-hidden="true"></span></span>
     <button type="button" id="refresh-now" class="btn btn-secondary btn-sm" title="Atualizar dados agora">↻ Atualizar</button>
@@ -9583,6 +10022,7 @@ def _render_shell(*, title: str, page: str, active: str,
  </div>
 </div>
 <nav class="bottom-nav" aria-label="Navegação principal">{bottom_links}</nav>
+<div id="sidebar-backdrop" hidden></div>
 <div id="toast" role="status" aria-live="polite" hidden></div>
 {_drawers_html()}
 <script src="/static/panel.js?v={version}" defer></script>
@@ -11536,7 +11976,13 @@ def start_item(item, paths_text, repo: Path = REPO,
             "error": None if ok else (out.stdout or out.stderr)[-300:]}
 
 def backlog_items(repo: Path = REPO):
-    """Itens do backlog para o seletor do painel."""
+    """Itens prontos do backlog para o seletor do painel.
+
+    Lê o campo ``Estado/próxima ação:`` de cada seção ``### ID — título``
+    e inclui somente itens ``pronto`` (ou sem o campo, compatibilidade).
+    Concluído, adiado, bloqueado, em-ciclo e outros estados ficam fora do
+    dropdown — dado stale (ex.: BL-115 concluído) não é oferecido.
+    """
     import re
     repo = Path(repo)
     try:
@@ -11544,9 +11990,23 @@ def backlog_items(repo: Path = REPO):
             encoding="utf-8")
     except OSError:
         return []
+    matches = list(re.finditer(
+        r"^### ((?:BL|AUTO)-\d+) — (.+)$", text, re.M))
     items = []
-    for m in re.finditer(r"^### ((?:BL|AUTO)-\d+) — (.+)$", text, re.M):
-        items.append((m.group(1), m.group(2).strip()))
+    for index, match in enumerate(matches):
+        end = matches[index + 1].start() if index + 1 < len(matches) \
+            else len(text)
+        block = text[match.end():end]
+        state_match = re.search(
+            r"Estado/próxima ação:\s*\*?\*?\s*([^\n]+)", block)
+        if state_match is not None:
+            raw = state_match.group(1).strip()
+            bold = re.search(r"`([^`]+)`", raw)
+            status = (bold.group(1) if bold else raw).strip()
+            normalized = _norm_text(status).strip(" .:;-")
+            if not normalized.startswith("pronto"):
+                continue
+        items.append((match.group(1), match.group(2).strip()))
     return items
 
 

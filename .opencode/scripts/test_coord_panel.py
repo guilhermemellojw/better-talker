@@ -70,7 +70,8 @@ class SnapshotTest(unittest.TestCase):
         page = coord_panel.render(coord_panel.snapshot(self.root))
         self.assertIn("painel de aprovação", page)
         self.assertIn("MODEL_LIMITED", page)
-        self.assertIn("PRs abertos", page)
+        self.assertNotIn("PRs abertos", page)
+        self.assertIn('data-region="prs"', page)
 
 
 
@@ -1857,7 +1858,8 @@ class OfficeRoomsTest(unittest.TestCase):
         project = {"id": "bt", "name": "Better Talker", "color": "#3b82f6",
                    "capabilities": {"automation": True, "actions": True}}
         scene = coord_panel._agent_scene(snap, project)
-        self.assertEqual(scene.count('data-model-action="seat"'), 3)
+        self.assertEqual(scene.count('data-doll="rich"'), 3)
+        self.assertGreaterEqual(scene.count('data-model-action="seat"'), 3)
         for index in range(1, 4):
             seat = f"worker-{index}"
             self.assertIn(f'data-seat="{seat}"', scene)
@@ -3401,11 +3403,11 @@ class OfficeFirstLandingTest(unittest.TestCase):
             # intenção do mentor nasceu no HUD/attention global
             self.assertIn("Intenção do mentor", page)
             self.assertIn("Mentor / Supervisor", page)
-            # atenção antes da sala; sala antes dos painéis auxiliares
+            # HUD (atenção + uso) antes da sala; sala antes dos painéis auxiliares
             self.assertLess(page.find('data-region="attention-strip"'),
-                            page.find('data-region="scene"'))
-            self.assertLess(page.find('data-region="scene"'),
                             page.find('data-region="usage"'))
+            self.assertLess(page.find('data-region="usage"'),
+                            page.find('data-region="scene"'))
             # drawers começam fechados (atributo hidden)
             decision_part = page.split('id="zone-decisions"', 1)[1]                 .split(">", 1)[0]
             self.assertIn("hidden", decision_part)
@@ -3908,10 +3910,10 @@ class OfficeCorteBTest(unittest.TestCase):
                     "aprovado", "data-tasks-tv", "data-tasks-tv-row",
                     'data-task-mission-id="MISS-TV-001"'):
                 self.assertIn(needle, body, needle)
+            self.assertLess(body.find('data-region="usage"'),
+                            body.find('data-region="scene"'))
             self.assertLess(body.find('data-region="scene"'),
                             body.find('data-region="tasks-board"'))
-            self.assertLess(body.find('data-region="tasks-board"'),
-                            body.find('data-region="usage"'))
             self.assertEqual(
                 hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
             self.assertFalse((state / "memory").exists())
@@ -4903,12 +4905,14 @@ class HandlerHttpTest(unittest.TestCase):
         agents = json.loads(body)
         self.assertIn("tasks_tv", agents)
         status, body = self.get("/?project=bt")
-        for needle in ("Tarefas de hoje", "data-tasks-board",
-                       "data-task-column", "data-tasks-tv",
+        for needle in ("data-region=\"tasks-board\"", "data-tasks-tv",
                        "data-tasks-tv-row", 'data-doll="rich"',
                        "data-doll-prop", 'class="hair"',
-                       'class="face"'):
+                       'class="face"', 'data-seat-open="worker-1"',
+                       'data-seat-detail="worker-1"'):
             self.assertIn(needle, body, needle)
+        # sem tarefas de hoje, o quadro vazio não ocupa espaço
+        self.assertNotIn("data-task-column", body)
         self.assertEqual(
             hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
 
@@ -5272,6 +5276,240 @@ class BackgroundAndActionsTest(unittest.TestCase):
             }))
             with self.assertRaises(ValueError):
                 coord_panel.load_projects(cfg)
+
+
+
+
+class OfficeCorteE1Test(unittest.TestCase):
+    """E1: composição responsiva, HUD, drawer do assento e backlog filtrado."""
+
+    def _project(self, root):
+        repo = root / "repo"
+        repo.mkdir()
+        return {
+            "id": "bt", "name": "BT", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(repo),
+            "state_dir": str(root / "state"),
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+
+    def _snap(self):
+        return {
+            "paused": False, "usage": {"missions": 1, "tokens": 100},
+            "pending_queue": [], "pending_proposals": [], "escalations": [],
+            "results": [], "pending_decisions": [], "missions": [],
+            "auto_config": {"workers": 2, "max_missions_per_day": 10,
+                            "max_tokens_per_day": 5000,
+                            "max_paid_cost_per_day": 0.5},
+            "coordinator_config": {},
+        }
+
+    def test_hud_unico_discreto_e_destacado_com_usage_e_paused(self):
+        empty = coord_panel._attention_strip_html(
+            {"paused": False}, {"id": "bt"}, attention_items=[])
+        self.assertIn('data-attention-strip', empty)
+        self.assertIn('hud-attention-btn calm', empty)
+        self.assertIn('data-attention-count="0"', empty)
+        self.assertIn('0</span> <span class="hud-attention-text">precisa de você',
+                      empty)
+        self.assertIn('data-attention-empty', empty)
+        self.assertNotIn('Nada aguardando decisão agora</p>', empty)
+        item = {"kind": "proposal", "kind_label": "Proposta",
+                "title": "BL-1", "summary": "pronta"}
+        busy = coord_panel._attention_strip_html(
+            {"paused": True}, {"id": "bt"}, attention_items=[item])
+        self.assertIn('hud-attention-btn warn', busy)
+        self.assertIn('data-attention-count="1"', busy)
+        self.assertIn('data-attention-kind="proposal"', busy)
+        self.assertIn('<span class="pill warn hud-paused" '
+                      'data-attention-paused>PAUSED</span>', busy)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(pathlib.Path(tmp))
+            body = coord_panel._project_body_content(
+                self._snap(), project)
+            hud = body.split('data-region="attention-strip"', 1)[1] \
+                .split('data-region="scene"', 1)[0]
+            self.assertIn('data-project-hud', hud)
+            self.assertIn('data-daily-usage-bar', hud)
+            self.assertIn('id="usage-region" data-region="usage"', hud)
+            self.assertLess(body.find('data-region="usage"'),
+                            body.find('data-region="scene"'))
+            # badges saíram do fluxo principal e vivem no drawer Build/Infra
+            self.assertEqual(body.count('id="config-region"'), 1)
+            self.assertGreater(body.find('id="config-region"'),
+                               body.find('id="zone-infra"'))
+            self.assertNotIn('data-config-panel', hud)
+            # caixas vazias não ocupam espaço
+            self.assertNotIn('Precisa de atenção', body)
+            self.assertNotIn('PRs abertos', body)
+
+    def test_caixas_vazias_e_colunas_de_tarefas_ocultas(self):
+        self.assertEqual(coord_panel._attention_html(
+            {"pending_proposals": [], "escalations": [], "missions": [],
+             "pending_decisions": []}, include_decisions=False), "")
+        self.assertEqual(coord_panel._prs_html({"open_prs": []}), "")
+        empty_board = coord_panel._tasks_board_html({
+            "today": "2026-12-31", "items": [], "all": [],
+            "counts": {"total": 0, "running": 0, "done": 0,
+                       "attention": 0, "queued": 0}})
+        self.assertEqual(empty_board, "")
+        row = {"mission_id": "MISS-E1", "state": "RUNNING",
+               "state_label": "Executando", "role_label": "Execução"}
+        board = coord_panel._tasks_board_html({
+            "today": "2026-12-31", "items": [row], "all": [row],
+            "counts": {"total": 1, "running": 1, "done": 0,
+                       "attention": 0, "queued": 0}})
+        self.assertIn('data-task-column="running"', board)
+        self.assertNotIn('data-task-column="queued"', board)
+        self.assertNotIn('data-task-column="done"', board)
+        self.assertNotIn('data-task-column="attention"', board)
+        self.assertNotIn('Nada aqui', board)
+
+    def test_backlog_items_filtra_concluidos_e_estados_nao_prontos(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = pathlib.Path(tmp)
+            ops = repo / "docs" / "operations"
+            ops.mkdir(parents=True)
+            (ops / "BACKLOG.md").write_text(
+                "# Backlog\n\n"
+                "### BL-001 — Item pronto\n"
+                "- **Estado/próxima ação:** `pronto` — pode iniciar.\n\n"
+                "### BL-002 — Item sem estado\n"
+                "- **Valor:** legado compatível.\n\n"
+                "### BL-115 — Item concluído\n"
+                "- **Estado/próxima ação:** `concluído` em 31/12/2026 — PR #190.\n\n"
+                "### BL-117 — Item bloqueado\n"
+                "- **Estado/próxima ação:** `bloqueado` — depende da fase 2.\n\n"
+                "### AUTO-6 — Item adiado\n"
+                "- **Estado/próxima ação:** `adiado` em 31/12/2026.\n\n"
+                "### AUTO-12 — Item em ciclo\n"
+                "- **Estado/próxima ação:** `em-ciclo` — aguardando.\n",
+                encoding="utf-8")
+            items = coord_panel.backlog_items(repo)
+            self.assertEqual([i[0] for i in items], ["BL-001", "BL-002"])
+            html = coord_panel._backlog_html(repo)
+            self.assertIn('value="BL-001"', html)
+            self.assertIn('value="BL-002"', html)
+            self.assertNotIn('BL-115', html)
+            self.assertNotIn('BL-117', html)
+            self.assertNotIn('AUTO-6', html)
+            self.assertNotIn('AUTO-12', html)
+            # sem itens prontos: mensagem clara e formulário sem item stale
+            (ops / "BACKLOG.md").write_text(
+                "### BL-115 — Item concluído\n"
+                "- **Estado/próxima ação:** `concluído` em 31/12/2026.\n",
+                encoding="utf-8")
+            self.assertEqual(coord_panel.backlog_items(repo), [])
+            empty = coord_panel._backlog_html(repo)
+            self.assertIn("Nenhum item pronto no backlog", empty)
+            self.assertNotIn("BL-115", empty)
+            self.assertIn("disabled", empty)
+
+    def test_drawer_do_assento_placa_tags_e_tv_na_moldura(self):
+        seats = [
+            {"id": "worker-1", "label": "Assento 1", "state": "working",
+             "mission_id": "MISS-E1", "role": "execucao",
+             "role_label": "Execução", "text": "Executando",
+             "model": "opencode/x", "timeline": [{
+                 "mission_id": "MISS-E1", "state": "RUNNING",
+                 "when": "2026-12-31T12:00:00+00:00"}],
+             "dossier": {"items": [], "counts": {}}},
+            {"id": "worker-2", "label": "Assento 2", "state": "idle",
+             "role": "sem_missao", "role_label": "Sem missão",
+             "text": "Ocioso", "dossier": {"items": [], "counts": {}}},
+        ]
+        snap = self._snap()
+        project = {"id": "bt", "name": "BT", "color": "#3b82f6",
+                   "capabilities": {"automation": True, "actions": True}}
+        room = coord_panel._agent_scene(snap, project, seats=seats)
+        stations = room[room.index('data-area="stations"'):room.index('id="zone-seat"')]
+        self.assertIn('class="room-frame-band"', stations)
+        self.assertIn('class="room-tags"', stations)
+        self.assertIn('board-tag', stations)
+        self.assertIn('data-tasks-tv', stations)
+        self.assertLess(stations.find('class="room-tags"'),
+                        stations.find('id="station-stage"'))
+        self.assertLess(stations.find('data-tasks-tv'),
+                        stations.find('id="station-stage"'))
+        # nada de histórico/dossiê/lista de assentos no palco principal
+        self.assertNotIn('id="seat-status"', stations)
+        self.assertNotIn('data-seat-timeline', stations)
+        self.assertNotIn('data-seat-dossier', stations)
+        self.assertNotIn('class="tag board-tag"',
+                         stations.split('id="station-stage"', 1)[1])
+        self.assertIn('data-mobile-room-toggle', stations)
+        self.assertIn('Ver sala', stations)
+        self.assertIn('class="seat-mobile-list"', stations)
+        self.assertIn('data-mobile-seat="worker-1"', stations)
+        for action in ('>Modelo</button>', '>Sessão</button>',
+                       '>Dossiê</button>'):
+            self.assertIn(action, stations, action)
+        drawer = room[room.index('id="zone-seat"'):]
+        self.assertIn('data-zone-drawer="seat"', drawer)
+        self.assertIn('id="seat-status"', drawer)
+        self.assertIn('data-seat-timeline="worker-1"', drawer)
+        self.assertIn('data-seat-dossier="worker-1"', drawer)
+        self.assertIn('data-seat-detail="worker-1"', drawer)
+        self.assertIn('data-seat-open="worker-1"', room)
+        self.assertIn('data-coordination-plate', room)
+        coord = room.split('class="coordination-doll"', 1)[1] \
+            .split('</button>', 1)[0]
+        self.assertIn('class="coord-plate"', coord)
+        self.assertIn('Coordenação', coord)
+        self.assertIn('data-coordination-label', coord)
+        css = coord_panel.PAGE_CSS
+        for marker in (
+                '.project-hud', '.hud-attention-btn',
+                '.coordination-doll .coord-plate',
+                'background:#111827f2',
+                '.room-frame-band .tasks-tv{position:static',
+                '.seat-mobile-list{display:none;',
+                '.seat-detail[hidden]',
+                'min-height:calc(100vh - 14.5rem)',
+                'clamp(280px, calc(100vh - 32rem), 568px)',
+                'width:min(420px,90vw)',
+                'overflow-x:hidden'):
+            self.assertIn(marker, css, marker)
+        js = coord_panel.PAGE_JS
+        for marker in ('openSeatDrawer', 'syncSeatDetail',
+                       'data-seat-open', 'data-seat-select',
+                       'data-mobile-room-toggle', 'activeSeatId'):
+            self.assertIn(marker, js, marker)
+
+    def test_responsivo_tablet_sidebar_e_mobile_cards_bottom_sheet(self):
+        css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
+        js = coord_panel.PAGE_JS
+        for marker in (
+                '@media(max-width:1199px) and (min-width:720px)',
+                '@media(max-width:719px)',
+                'grid-template-columns:4rem minmax(0,1fr)',
+                'sidebar-open', '#sidebar-backdrop',
+                'min-height:60vh',
+                'max-height:85vh', 'width:100vw',
+                'min-height:2.75rem',
+                'prefers-reduced-motion', 'prefers-contrast:more',
+                'overflow-x:hidden', 'clamp('):
+            self.assertIn(marker, css, marker)
+        for marker in ('setSidebarOpen', 'data-sidebar-toggle',
+                       'sidebar-open', 'data-mobile-room-toggle',
+                       'openSeatDrawer', 'syncSeatDetail'):
+            self.assertIn(marker, js, marker)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            project = self._project(root)
+            registry = {"version": 1, "default_project": "bt",
+                        "projects": [project], "source": "test"}
+            page = coord_panel._render_shell(
+                title="x", page="project", active="office",
+                project=project, content="<div>oi</div>",
+                registry=registry, attention_count=0)
+            for marker in ('id="sidebar-toggle"', 'data-sidebar-toggle',
+                           'aria-controls="app-sidebar"',
+                           'id="app-sidebar"', 'id="sidebar-backdrop"',
+                           'aria-label="Abrir menu"'):
+                self.assertIn(marker, page, marker)
 
 
 if __name__ == "__main__":
