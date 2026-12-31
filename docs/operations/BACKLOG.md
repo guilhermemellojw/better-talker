@@ -168,14 +168,13 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 
 | # | Item | Tipo | Prio | Estado |
 |---|---|---|---|---|
-| 1 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | pronto |
-| 2 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
-| 3 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 4 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
+| 1 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
+| 2 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
+| 3 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | em-ciclo (PR #200) |
 
-Itens de automação concluídos em 31/12/2026 (AUTO-2…5, AUTO-7…11)
-permanecem registrados com evidência nas seções próprias abaixo.
-Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
+Itens concluídos em 31/12/2026 (BL-115 #190, BL-021 #199, AUTO-2…5,
+AUTO-7…11) permanecem registrados com evidência nas seções próprias
+abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ---
 
@@ -196,6 +195,9 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Critério de aceite:** blocos acionáveis sem métrica inventada;
   transcrição não confiável é dita como tal.
 - **Evidência:** template UX, revisão independente, CI verde.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — PR #190
+  mergeado fast-forward `bd4f5c71` após correção dos testes do
+  `SpeechCoach`; `build-apk` verde.
 
 ### BL-021 — Referências clicáveis com conteúdo real (issue #21)
 
@@ -219,10 +221,12 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Paths expandidos na BUILD:** além dos paths da UX, `MainActivity.kt`
   (host que injeta `onOpenReference` e abre os leitores reais) e
   `docs/operations/BL021_REFERENCE_TARGET.md` (contrato/fronteira TRUST).
-- **Estado/próxima ação:** `em-ciclo` — discovery concluído
-  (`MISS-BL021-DISCOVERY-002`); implementação UX-REF-1D no PR #199 com
-  `ReferenceTarget` exato, host expandido e contrato TRUST documentado;
-  aguardando revisão/merge.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — PR #199
+  mergeado fast-forward `bc030afa` (suite JVM e `build-apk` verdes);
+  **limite registrado:** validação física/visual em dispositivo
+  (TalkBack, fonte ampliada, abertura/fechamento reais) permanece
+  pendente para a próxima janela de aparelho, conforme
+  `docs/operations/BL021_REFERENCE_TARGET.md`.
 - **Decisão de Guilherme:** construir (após discovery) e merge.
 
 ### BL-117 — Roteamento inteligente e continuidade (issue #117, P-53)
@@ -505,6 +509,35 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   31/12/2026 — não bloqueia a conclusão; fica como evolução visual
   opcional do painel.
 - **Decisão de Guilherme:** desenho, número de assentos e merges.
+
+### AUTO-12 — Resposta automática limitada do coordenador a perguntas
+
+- **Tipo/prioridade:** automação · P2 (reduz travamentos por perguntas
+  objetivas, mantendo decisões de risco com o mantenedor)
+- **Valor:** com ciclos reais de produto (BL-115/BL-021), perguntas
+  `question` ainda exigiam resposta manual ou timeout; AUTO-12 permite
+  opt-in bounded para responder apenas perguntas estruturais seguras.
+- **Risco:** responder algo indevido ou aumentar autonomia sem
+  consentimento; mitigado por default `coordinator_auto_answer=false`,
+  opt-in por missão `question_auto_answer=bounded`, whitelist
+  estrutural (multiselect sem custom, opções oferecidas, sem termos de
+  risco), limite por ciclo e auditoria em `approvals.jsonl`.
+- **Dependências:** AUTO-10 (ponte de perguntas) e painel Fase 5.
+- **Paths prováveis:** `.opencode/scripts/coord_dispatcher_auto.py`,
+  `coord_dispatcher.py`, `coord_coordinator.py`, `coord_panel.py`,
+  `docs/operations/DISPATCHER.md`, `AUTO_SERVICE.md`.
+- **Critério de aceite:** default off; custom/texto livre/termo de risco
+  nunca respondidos; opção válida oferecida responde sem `interrupt` e
+  mantém missão RUNNING; limite estourado/timeout segue
+  interrupt+CLOSED_UNKNOWN; `forbid` segue BLOCKED; PAUSED bloqueia;
+  auditoria completa.
+- **Evidência:** testes do resolvedor e integração (default off,
+  whitelist, auditoria, limite, PAUSED, ordem antes do timeout);
+  calibração supervisionada nas primeiras 2–3 missões com opt-in.
+- **Estado/próxima ação:** `em-ciclo` — implementação no PR #200,
+  aguardando revisão/merge; sem amostras reais de pergunta de produto
+  ainda, whitelist estrutural é fail-closed e não usa NLP de texto livre.
+- **Decisão de Guilherme:** desenho/opt-in bounded e merge.
 
 ---
 
