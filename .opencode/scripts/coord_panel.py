@@ -9517,19 +9517,36 @@ PAGE_JS = r"""
       btn.removeAttribute('aria-selected');
     });
   }
+  function focusSelector(el) {
+    if (!el || !el.tagName) return null;
+    if (el.id) return '#' + CSS.escape(el.id);
+    for (const attr of ['data-replay-play','data-replay-prev','data-replay-next','data-drawer-close','data-drawer-section-switch','data-model-action','data-result-file','data-focus-target','name']) {
+      const v = el.getAttribute && el.getAttribute(attr);
+      if (v === '' && attr.startsWith('data-')) return '[' + attr + ']';
+      if (v) return '[' + attr + '="' + CSS.escape(v) + '"]';
+    }
+    return null;
+  }
   function captureFragmentState(host) {
     const details = {};
     $$('details[data-persist-key]', host).forEach(d => { details[d.dataset.persistKey] = d.open; });
     const active = document.activeElement;
-    const focus = (active && host.contains(active) && active.id) ? {id: active.id, start: active.selectionStart, end: active.selectionEnd} : null;
-    return {scrollTop: host.scrollTop, details, focus};
+    const focus = (active && host.contains(active)) ? {id: active.id || null, selector: focusSelector(active), start: active.selectionStart, end: active.selectionEnd} : null;
+    const scroller = host.closest('[data-zone-drawer]') || host;
+    return {scrollTop: scroller.scrollTop, hostScrollTop: host.scrollTop, details, focus};
   }
   function restoreFragmentState(host, state) {
     if (!state) return;
     $$('details[data-persist-key]', host).forEach(d => { if (state.details && d.dataset.persistKey in state.details) d.open = !!state.details[d.dataset.persistKey]; });
-    host.scrollTop = state.scrollTop || 0;
-    if (state.focus && state.focus.id) {
-      const el = document.getElementById(state.focus.id);
+    const scroller = host.closest('[data-zone-drawer]') || host;
+    scroller.scrollTop = state.scrollTop || 0;
+    host.scrollTop = state.hostScrollTop || 0;
+    if (state.focus) {
+      let el = null;
+      if (state.focus.id) el = document.getElementById(state.focus.id);
+      if ((!el || !host.contains(el)) && state.focus.selector) {
+        try { const found = host.querySelector(state.focus.selector); if (found) el = found; } catch (_) {}
+      }
       if (el && host.contains(el) && typeof el.focus === 'function') {
         try { el.focus({preventScroll:true}); if (typeof state.focus.start === 'number' && el.setSelectionRange) el.setSelectionRange(state.focus.start, state.focus.end); } catch (_) {}
       }
