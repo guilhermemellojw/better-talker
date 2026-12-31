@@ -354,3 +354,11 @@ OpenChamber) e pensar em PWA.
 - Mesa de Decisões: decisões reais separadas de “Avisos informativos”; manutenção (lote/arquivar) recolhida; plural PT-BR corrigido.
 - Mentor: “Registrar intenção” recolhido por padrão; “Fatos consultados” permanece em `<details>`.
 - Sem merge/restart; sem mutação de state/config/units/locks.
+
+## Fix panel-clean-2 (pós-merge #228, 2026-03-31)
+
+- Mobile: `.hrm-mobile-actions` com botões dentro do viewport (sem `width:100%` empurrando “Operação”); alvos >=44px.
+- Operação > Resumo: `.ops-meters` com layout dedicado (label+valor completos, barra abaixo, sem clipping/overlap).
+- Tarefas de hoje: fechado por padrão, lista compacta (hora · papel · ID · resultado), sem parágrafo “Quadro somente leitura”, sem heading duplicado, plural PT-BR.
+- Home desktop: removidos header/breadcrumb/chips de projeto/Prédio e tags/pill do palco na rota da Sala (seletor + Ao vivo + Atualizar permanecem no topbar).
+- Mobile: removido vão vazio entre assentos e PROGRAMA (`.hrm-rails` sem esticar).

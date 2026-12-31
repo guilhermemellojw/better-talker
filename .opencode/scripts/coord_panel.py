@@ -2826,8 +2826,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
  <section class="room-zone hrm-rails lighting-{area_lighting['stations']}"
   data-area="stations" data-hrm-rails data-lighting="{area_lighting['stations']}"
   aria-labelledby="hrm-rails-title">
-  <div class="hrm-region-head"><h3 id="hrm-rails-title" title="Trilhos: assentos/operários e fluxo de missões">TRILHOS · OPERÁRIOS</h3>
-   <span class="pill">{len(seats)} {"assento" if len(seats) == 1 else "assentos"}</span></div>
+  <div class="hrm-region-head"><h3 id="hrm-rails-title" title="Trilhos: assentos/operários e fluxo de missões">TRILHOS · OPERÁRIOS</h3></div>
   <div class="hrm-mobile-actions" data-mobile-actions>
    <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
     data-mobile-room-toggle aria-expanded="false"
@@ -2838,10 +2837,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   </div>
   <ul class="seat-mobile-list" data-seat-mobile-list
    aria-label="Estações worker em cartões">{"".join(seat_mobile_cards)}</ul>
-  <div class="hrm-palco-frame-band" data-palco-frame aria-label="Moldura do palco">
-   <span class="hrm-palco-frame-title">PALCO · SALA ISOMÉTRICA</span>
-   <div class="hrm-palco-tags" data-palco-tags>{palco_tags_html}</div>
-  </div>
+
   <div class="hrm-floor-grid station-floor hrm-stage" id="hrm-grid-floor"
    data-hrm-grid data-hrm-palco data-rail-active="{rail_active}"
    data-rail-pulses="{active_flow}" aria-label="Palco isométrico da sala com trilhos e operários">
@@ -2979,7 +2975,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    </div>
   </details>
 
-  <details class="drawer-section" open>
+  <details class="drawer-section">
    <summary class="drawer-section-summary">Tarefas de hoje</summary>
    <div class="drawer-section-body">
     <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
@@ -5920,35 +5916,25 @@ def _tasks_board_html(today_data: dict | None,
             result_btn = ""
             if row.get("result_file") and project_id:
                 result_btn = (
-                    ' <button type="button" class="link-btn" '
+                    ' <button type="button" class="link-btn task-result-link" '
                     f'data-result-file="{_esc(row.get("result_file"))}" '
                     f'data-result-project="{_esc(project_id)}">resultado'
                     '</button>')
+            when = _local_time(row.get("when")) if row.get("when") else ""
             bits = []
-            if row.get("agent"):
-                bits.append(f'agente {_esc(row.get("agent"))}')
-            if row.get("seat"):
-                bits.append(f'assento {_esc(row.get("seat"))}')
-            if row.get("model"):
-                bits.append(f'<span class="mono">{_esc(row.get("model"))}</span>')
-            if row.get("when"):
-                bits.append(f'<time>{_esc(_local_time(row.get("when")))}</time>')
+            if when:
+                bits.append(f'<time class="task-time">{_esc(when)}</time>')
+            bits.append(f'<span class="task-role">{_esc(role_label)}</span>')
+            bits.append(f'<span class="mono task-id">{_esc(row.get("mission_id"))}</span>')
+            if verdict:
+                bits.append(f'<span class="badge task-verdict">{_esc(verdict)}</span>')
             cards.append(
-                '<li class="task-card" data-task-card '
+                '<li class="task-card task-card-compact" data-task-card '
                 f'data-task-mission-id="{_esc(row.get("mission_id"))}" '
                 f'data-task-state="{_esc(row.get("state"))}" '
                 f'data-task-role="{_esc(row.get("role"))}">'
-                '<div class="task-card-top">'
-                f'<span class="badge info">{_esc(role_label)}</span>'
-                f' <span class="mono">{_esc(row.get("mission_id"))}</span>'
-                '</div>'
-                f'<p class="meta">{_esc(row.get("state_label"))}'
-                + (f' · {" · ".join(bits)}' if bits else "")
-                + '</p>'
-                + (f'<p class="meta">Veredito: '
-                   f'<span class="badge">{_esc(verdict)}</span></p>'
-                   if verdict else "")
-                + f'<div class="card-actions">{result_btn}</div></li>')
+                f'<span class="task-line">{" <span class=\"task-sep\" aria-hidden=\"true\">·</span> ".join(bits)}'
+                f'{(" " + result_btn) if result_btn else ""}</span></li>')
         if not cards:
             continue
         body = f'<ul class="task-card-list">{"".join(cards)}</ul>'
@@ -5963,12 +5949,9 @@ def _tasks_board_html(today_data: dict | None,
         return ""
     return (
         '<section class="panel tasks-board" data-tasks-board '
-        'aria-labelledby="tasks-board-title">'
-        '<div class="section-head"><h2 id="tasks-board-title">Tarefas de '
-        'hoje</h2><span class="pill">'
-        f'{total} missão(ões) · {queued} na fila</span></div>'
-        '<p class="hint">Quadro somente leitura derivado de state.json e '
-        f'da fila; dia local {_esc(today_data.get("today") or "—")}.</p>'
+        'aria-label="Tarefas de hoje">'
+        '<div class="section-head"><p class="tasks-board-summary-meta">'
+        f'{total} {"missão" if total == 1 else "missões"} · {queued} na fila</p></div>'
         f'<div class="tasks-board-grid">{"".join(columns_html)}</div>'
         '</section>')
 
@@ -7842,6 +7825,12 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
 .ops-tools{display:flex;flex-wrap:wrap;gap:.45rem}
 .ops-tools .btn{min-height:2.75rem}
 .ops-meters{margin-top:.45rem}
+.ops-meters .hrm-meters{display:grid;gap:.65rem;min-width:0}
+.ops-meters .hrm-meter{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:.2rem .6rem;align-items:baseline;min-width:0;white-space:normal;font-size:.86rem}
+.ops-meters .hrm-meter-sep,.ops-meters .hrm-meter-divider{display:none}
+.ops-meters .hrm-meter-label{white-space:normal;overflow:visible;text-overflow:clip}
+.ops-meters .hrm-meter-value{white-space:normal;overflow:visible;text-overflow:clip;max-width:none;text-align:right;min-width:0}
+.ops-meters .hrm-meter-track{grid-column:1/-1;width:100%;height:.5rem}
 .hud-ops-btn{margin-left:auto;min-height:2.75rem;white-space:nowrap}
 @media(max-width:720px){.hud-ops-btn{display:none}}
 .decisions-maintenance .drawer-section-body,.maintenance-actions{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:flex-end}
@@ -8107,6 +8096,13 @@ body.zone-drawer-open{overflow:hidden}
 .task-card .meta{margin:.15rem 0;color:var(--muted);font-size:.74rem;
  overflow-wrap:anywhere}
 .task-card .card-actions{display:flex;flex-wrap:wrap;gap:.3rem}
+.task-card-compact{padding:.35rem .5rem}
+.task-card-compact .task-line{display:flex;flex-wrap:wrap;gap:.2rem .35rem;align-items:center;font-size:.78rem;color:var(--muted);line-height:1.35}
+.task-card-compact .task-id{color:var(--text)}
+.task-card-compact .task-role{color:var(--text);font-weight:600}
+.task-card-compact .task-sep{color:var(--muted);opacity:.7}
+.task-card-compact .task-result-link{margin-left:auto}
+.tasks-board-summary-meta{margin:0;color:var(--muted);font-size:.8rem}
 /* Corte C: drawers sobre a sala (decisões/mentor), timeline/replay leve */
 .project-room{overflow:visible}
 .project-room.lighting-off{filter:none}
@@ -10641,7 +10637,7 @@ SHELL_CSS = r"""
 @media(max-width:720px){
  body[data-page="project"]{height:auto;max-height:none;overflow:visible}
  .project-room[data-office-first="1"].hrm-floor{display:flex;flex-direction:column;
-  height:auto;max-height:none;overflow:visible;padding:.55rem .5rem;gap:.45rem}
+  height:auto;max-height:none;overflow:visible;padding:.55rem .5rem;gap:.45rem;justify-content:flex-start}
  .hrm-hud{flex-wrap:wrap;row-gap:.25rem;padding:.28rem .42rem}
  .hrm-hud #attention-strip-region{flex:1 1 100%}
  .hrm-hud .hud-usage{flex:1 1 100%;min-width:0;margin-left:0}
@@ -10797,7 +10793,7 @@ SHELL_CSS = r"""
  .hrm-hud .attention-strip-head{gap:.25rem}
  .hrm-hud .hud-attention-btn{min-height:2.75rem;padding:.15rem .45rem;
   font-size:.75rem}
- .hrm-rails{flex:1 1 auto;min-height:0;overflow:hidden;padding:.3rem .35rem}
+ .hrm-rails{flex:0 0 auto;min-height:0;overflow:hidden;padding:.3rem .35rem}
  .hrm-region-head{margin-bottom:.15rem}
  .hrm-region-head h3{font-size:.75rem}
  .hrm-commands{grid-template-columns:repeat(5,minmax(0,1fr));gap:.18rem;
@@ -10811,8 +10807,9 @@ SHELL_CSS = r"""
  .hrm-mobile-actions{display:flex;align-items:center;gap:.35rem;
   min-height:2.75rem;padding:.2rem 0;margin-bottom:.25rem;min-width:0}
  .hrm-mobile-actions .btn{min-height:2.75rem;padding:.2rem .55rem;
-  flex:none;font-size:.75rem}
- .hrm-mobile-actions .mobile-room-toggle,.hrm-mobile-actions [data-drawer-open="ops"]{display:inline-flex;align-items:center}
+  flex:1 1 0;min-width:0;font-size:.75rem}
+ .hrm-mobile-actions .mobile-room-toggle,.hrm-mobile-actions [data-drawer-open="ops"]{display:inline-flex;align-items:center;justify-content:center;width:auto;margin:0}
+ .hrm-mobile-actions [data-drawer-open="ops"]{flex:0 0 auto}
  .seat-mobile-list{display:grid;gap:.28rem;margin:0 0 .2rem}
  .seat-mobile-list .seat-mobile-card:nth-child(n+3){display:none}
  .seat-mobile-card{padding:.3rem .38rem;gap:.35rem;align-items:center}
@@ -11970,8 +11967,6 @@ def _render_project_page(registry: dict, project: dict, snap: dict | None,
         reason = ((summary or {}).get("availability") or {}).get("reason") \
             or project.get("unavailable_reason") or "automação não configurada"
         content = (
-            _project_header_html(project, summary, building=building,
-                                 registry=registry) +
             '<section class="panel"><div class="section-head">'
             '<h2>Automação não configurada</h2>'
             '<span class="pill">somente leitura</span></div>'
@@ -11982,8 +11977,7 @@ def _render_project_page(registry: dict, project: dict, snap: dict | None,
     else:
         body = _project_body_content(snap, project, seats=seats)
         body = _inject_project_field(body, project["id"])
-        content = _project_header_html(project, summary, building=building,
-                                       registry=registry) + body
+        content = body
     return _render_shell(
         title=f'{project["name"]} — Central Better Talker', page="project",
         active="office", project=project, content=content,
@@ -11997,9 +11991,7 @@ def render(snap: dict) -> str:
     seats = _scene_seats_from_snap(snap, project)
     body = _project_body_content(snap, project, seats=seats)
     body = _inject_project_field(body, project["id"])
-    building = _building_data(registry)
-    content = _project_header_html(project, None, building=building,
-                                   registry=registry) + body
+    content = body
     return _render_shell(
         title=f'{project["name"]} — painel de aprovação', page="project",
         active="office", project=project, content=content,

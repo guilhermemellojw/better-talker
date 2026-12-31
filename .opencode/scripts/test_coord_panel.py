@@ -532,7 +532,7 @@ class MultiProjectTest(unittest.TestCase):
                             if e["project"]["id"] == "bt")
             bt_page = coord_panel._render_project_page(
                 registry, bt, bt_entry["snapshot"], bt_entry["summary"])
-            self.assertIn("Better Talker — painel de aprovação", bt_page)
+            self.assertIn('data-project="bt"', bt_page)
             self.assertNotIn("&lt;span class=", bt_page)
             ha_entry = next(e for e in overview["entries"]
                             if e["project"]["id"] == "ha")
@@ -3372,7 +3372,6 @@ class OfficeFirstLandingTest(unittest.TestCase):
             for needle in (
                     'data-page="project"', 'data-office-first="1"',
                     'data-zone-drawers="decisions,mentor,infra,archive,timeline,ops"',
-                    "data-building-minimap", "data-minimap-project=",
                     "data-attention-strip", "data-attention-kind=",
                     'data-region="attention-strip"',
                     'data-drawer-open="decisions"',
@@ -4359,7 +4358,8 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/agentes")
         self.assertEqual(status, 302, "/agentes")
         status, body = self.get("/projetos/bt")
-        self.assertIn("Better Talker — painel de aprovação", body)
+        self.assertIn('data-page="project"', body)
+        self.assertIn('data-project="bt"', body)
         self.assertIn('name="project" value="bt"', body)
         status, body = self.get("/projetos/ha")
         self.assertIn("Automação não configurada", body)
@@ -4408,14 +4408,12 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/")
         self.assertIn('data-page="project"', body)
         self.assertIn('data-office-first="1"', body)
-        self.assertIn("data-building-minimap", body)
         self.assertNotIn('data-region="building"', body)
         status, body = self.get("/hoje")
         self.assertIn('data-region="building"', body)
         self.assertIn("building-room", body)
         status, body = self.get("/?project=bt")
         self.assertEqual(status, 200)
-        self.assertIn("Better Talker — painel de aprovação", body)
         self.assertIn('data-project="bt"', body)
         self.assertIn('data-area="stations"', body)
         self.assertEqual(self.get("/?project=nope")[0], 404)
@@ -5607,7 +5605,8 @@ class OfficeCorteE1BTest(unittest.TestCase):
         self.assertIn('class="room-svg station-svg hrm-room-svg"', room)
         self.assertIn('hrm-stage', room)
         self.assertIn('data-hrm-palco', room)
-        self.assertIn('data-palco-frame', room)
+        # frame-band removido da home (métricas vão para Operação > Resumo)
+        self.assertNotIn('data-palco-frame', room)
         self.assertIn('polygon points="380,30', room)
         rails = room[room.index('data-hrm-rails'):room.index('id="zone-seat"')]
         self.assertIn('data-mobile-room-toggle', rails)
@@ -6144,10 +6143,9 @@ class OfficeCorteE4Test(unittest.TestCase):
         self.assertIn('polygon points="40,190 380,30 380,110 40,270"', room)
         self.assertIn('data-hrm-palco', room)
         self.assertIn('hrm-floor-grid station-floor hrm-stage', room)
-        self.assertIn('data-palco-frame', room)
-        self.assertIn('PALCO · SALA ISOMÉTRICA', room)
-        self.assertIn('data-palco-tags', room)
-        self.assertIn('palco-board', room)
+        # frame-band removido da home (métricas vão para Operação > Resumo)
+        self.assertNotIn('data-palco-frame', room)
+        self.assertNotIn('data-palco-tags', room)
         self.assertIn('data-svg-desk="1"', room)
         self.assertIn('data-svg-desk="3"', room)
         self.assertIn('class="avatar worker-doll desk working hrm-doll"', room)
