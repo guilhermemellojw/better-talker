@@ -1971,5 +1971,61 @@ class DiscardMissionTest(unittest.TestCase):
         self.assertIn('"DISCARDED"', out.getvalue())
 
 
+class QuestionAutoAnswerMissionTest(unittest.TestCase):
+    """AUTO-12: campo por missão validado e propagado no registro."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.worktree = os.path.join(self.tmp.name, "wt")
+        os.makedirs(os.path.join(self.worktree, "docs",
+                                 "operations"))
+        with open(os.path.join(self.worktree, disp.KERNEL_REL), "w") as fh:
+            fh.write("# Kernel\n")
+        self.queue = os.path.join(self.tmp.name, "queue")
+        os.makedirs(self.queue)
+        self.state = os.path.join(self.tmp.name, "state.json")
+
+    def mission(self, **overrides):
+        mission = {
+            "mission_id": "MISS-QA-001", "agent": "A",
+            "worktree": self.worktree, "scope": "somente leitura",
+            "instructions": "Leia o kernel.", "task_type": "docs",
+            "authorization_reference": "auto12-teste",
+            "paths": ["docs/operations/DISPATCHER.md"],
+        }
+        mission.update(overrides)
+        return mission
+
+    def test_default_off_bounded_validated_and_recorded(self):
+        default = disp.validate_mission(self.mission())
+        self.assertEqual(default["question_auto_answer"], "off")
+        bounded = disp.validate_mission(
+            self.mission(question_auto_answer="bounded"))
+        self.assertEqual(bounded["question_auto_answer"], "bounded")
+        for bad in ("yes", "BOUNDED", 1):
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                disp.validate_mission(
+                    self.mission(question_auto_answer=bad))
+        self.assertRaises(disp.DispatchError,
+                          disp.validate_mission,
+                          self.mission(question_auto_answer="talvez"))
+
+    def test_bounded_mission_record_keeps_field(self):
+        mission = self.mission(question_auto_answer="bounded")
+        with open(os.path.join(self.queue, "001.json"), "w") as fh:
+            json.dump(mission, fh)
+        result = disp.dispatch_next(
+            FakeClient(), queue_dir=self.queue, state_path=self.state,
+            sleep=lambda _s: None, poll_seconds=0, timeout_seconds=5)
+        self.assertEqual(result["state"], "COMPLETED")
+        record = disp.load_state(self.state)["missions"]["MISS-QA-001"]
+        self.assertEqual(record["question_auto_answer"], "bounded")
+        # Retomada reconstrói a missão a partir do registro sem perder
+        # o opt-in por missão.
+        rebuilt = disp._mission_for_resume(record)
+        self.assertEqual(rebuilt["question_auto_answer"], "bounded")
+
+
 if __name__ == "__main__":
     unittest.main()

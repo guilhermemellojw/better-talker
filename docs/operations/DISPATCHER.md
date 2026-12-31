@@ -61,6 +61,13 @@ Campos opcionais:
   `Permission denied: question` (resultado de ferramenta/erro
   estruturado), a missão fecha `BLOCKED` sem reenvio, com avaliação
   `blocked` e lease do assento liberado.
+- `question_auto_answer`: `off` (default) ou `bounded` (AUTO-12,
+  opt-in explícito por missão). Só com `question_policy=allow`,
+  `question_auto_answer=bounded`, `coordinator.stage`/`cycle_id`
+  previstos e `coordinator_auto_answer=true` no `auto.json` o
+  despachante pode responder pergunta estrutural elegível sem
+  intervenção humana; qualquer dúvida/limite cai no timeout/escala
+  existente. O campo é validado e preservado no registro/retomada.
 - `coordinator`: metadados simples da Fase 3 (`cycle_id`, `item_id`,
   `stage`, `step`, `author_agent`), preservados no registro para o
   coordenador gerar a próxima missão e aplicar o teto por ciclo.

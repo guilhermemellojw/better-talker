@@ -697,6 +697,10 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
     if question_policy not in ("allow", "forbid"):
         raise DispatchError(
             "question_policy deve ser 'allow' ou 'forbid'")
+    question_auto_answer = mission.get("question_auto_answer", "off")
+    if question_auto_answer not in ("off", "bounded"):
+        raise DispatchError(
+            "question_auto_answer deve ser 'off' ou 'bounded'")
     model_ref = mission.get("model_ref")
     if model_ref is not None and not isinstance(model_ref, str):
         raise DispatchError("model_ref deve ser texto ou ausente")
@@ -729,6 +733,7 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
         "paid_criterion": mission.get("paid_criterion"),
         "paid_justification": mission.get("paid_justification"),
         "question_policy": question_policy,
+        "question_auto_answer": question_auto_answer,
         "permission_profile": profile,
         "permissions": permissions,
         "paths": paths,
@@ -2103,8 +2108,9 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             "mission_id", "agent", "worktree", "scope", "instructions",
             "task_type", "authorization_reference", "model_ref",
             "paid_criterion", "paid_justification", "permission_profile",
-            "permissions", "question_policy", "paths", "coordinator",
-            "risk", "qa_required", "risk_reason", "queue_file")},
+            "permissions", "question_policy", "question_auto_answer",
+            "paths", "coordinator", "risk", "qa_required",
+            "risk_reason", "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
         "instance_id": pilot.instance_identity(info),
@@ -2878,8 +2884,9 @@ def _mission_for_resume(record: dict[str, Any],
     keys = ("mission_id", "agent", "worktree", "scope", "instructions",
             "task_type", "authorization_reference", "model_ref",
             "paid_criterion", "paid_justification", "permission_profile",
-            "permissions", "question_policy", "paths", "coordinator",
-            "queue_file", "risk", "qa_required", "risk_reason")
+            "permissions", "question_policy", "question_auto_answer",
+            "paths", "coordinator", "queue_file", "risk",
+            "qa_required", "risk_reason")
     mission = {key: record.get(key) for key in keys if key in record}
     if mission.get("queue_file"):
         mission["_queue_file"] = mission["queue_file"]

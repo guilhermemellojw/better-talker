@@ -11,13 +11,14 @@ import os
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import coord_dispatcher as disp  # noqa: E402
 import coord_dispatcher_auto as auto  # noqa: E402
+import coord_question_bridge as bridge  # noqa: E402
 import coord_dispatcher_shadow as shadow  # noqa: E402
 from test_coord_dispatcher import CATALOG, FakeClient  # noqa: E402
 
@@ -440,6 +441,305 @@ class AutoTest(unittest.TestCase):
         expired = [entry for entry in logs if entry.get("question_expired")]
         self.assertEqual(len(expired), 1)
         self.assertEqual(expired[0]["mission_id"], "MISS-EXP-001")
+
+
+class Auto12Test(unittest.TestCase):
+    """AUTO-12: resposta automática limitada do coordenador (default off)."""
+
+    SAFE_FIELDS = [{
+        "id": "q0", "type": "multiselect",
+        "question": "Como continuar a leitura?",
+        "options": [
+            {"label": "Continuar leitura", "value": "opt_a"},
+            {"label": "Pausar leitura", "value": "opt_b"},
+        ],
+        "custom": False, "required": True,
+    }]
+
+    def setUp(self):
+        import sys
+        from pathlib import Path
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        from test_coord_question_bridge import FakeQuestionAPI, write_endpoint
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.dispatcher = self.root / "dispatcher"
+        self.dispatcher.mkdir()
+        self.queue = self.root / "queue"
+        self.queue.mkdir()
+        self.state_path = str(self.dispatcher / "state.json")
+        self.api = FakeQuestionAPI().start()
+        self.addCleanup(self.api.stop)
+        write_endpoint(self.root, self.api)
+        self.worktree = str(self.root / "worktrees" / "worker-1")
+        os.makedirs(self.worktree, exist_ok=True)
+
+    def write_config(self, **overrides):
+        config = {"enabled": True}
+        config.update(overrides)
+        path = auto.config_path(self.state_path)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump(config, handle)
+
+    def write_missions(self, missions):
+        disp._write_state(self.state_path, {
+            "missions": missions, "evaluations": [], "model_limits": {},
+        })
+
+    def mission(self, mission_id="MISS-Q-001", session_id="ses_q1", **extra):
+        record = {
+            "mission_id": mission_id, "agent": "A",
+            "state": "RUNNING", "attempt": 1, "session_id": session_id,
+            "worktree": self.worktree,
+            "model": {"ref": "opencode/hy4-flash-free"},
+            "question_policy": "allow",
+            "question_auto_answer": "bounded",
+            "coordinator": {
+                "cycle_id": "C-AUTO12-1", "item_id": "BL-1",
+                "stage": "implementacao", "step": 2,
+            },
+        }
+        record.update(extra)
+        return record
+
+    def add_safe_form(self, session_id="ses_q1", form_id="f1", **kwargs):
+        form = self.api.add_form(session_id, form_id,
+                                 fields=self.SAFE_FIELDS)
+        form.update(kwargs)
+        return form
+
+    def safe_question(self, mission_id="MISS-Q-001"):
+        return {
+            "mission_id": mission_id, "session_id": "ses_q1",
+            "form_id": "f1", "title": "Qual caminho seguir?",
+            "description": "Escolha uma opção oferecida pelo formulário.",
+            "metadata": {"kind": "question"},
+            "fields": [{
+                "id": "q0", "type": "multiselect", "label": "Caminho",
+                "description": "", "options": [
+                    {"value": "opt_a", "label": "Opção A"},
+                    {"value": "opt_b", "label": "Opção B"},
+                ], "custom": False, "required": True, "metadata": {},
+            }],
+        }
+
+    def test_config_defaults_and_validation(self):
+        self.write_config()
+        config = auto.load_config(self.state_path)
+        self.assertIs(config["coordinator_auto_answer"], False)
+        self.assertEqual(config["max_auto_answers_per_cycle"], 1)
+        self.write_config(coordinator_auto_answer=True,
+                          max_auto_answers_per_cycle=3)
+        config = auto.load_config(self.state_path)
+        self.assertIs(config["coordinator_auto_answer"], True)
+        self.assertEqual(config["max_auto_answers_per_cycle"], 3)
+        for bad in (1, "true", None):
+            self.write_config(coordinator_auto_answer=bad)
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                auto.load_config(self.state_path)
+        for bad in (-1, True, "1", 1.5, None):
+            self.write_config(max_auto_answers_per_cycle=bad)
+            with self.assertRaises(disp.DispatchError, msg=repr(bad)):
+                auto.load_config(self.state_path)
+
+    def test_default_off_never_answers(self):
+        self.write_config()
+        self.write_missions({"MISS-Q-001": self.mission()})
+        self.add_safe_form()
+        config = auto.load_config(self.state_path)
+        results = auto.auto_answer_questions(self.state_path, config)
+        self.assertEqual(results, [])
+        self.assertEqual(self.api.replies, [])
+        self.assertEqual(len(self.api.interrupts), 0)
+        self.assertFalse((self.root / "approvals.jsonl").exists())
+        state = disp.load_state(self.state_path)
+        self.assertEqual(state["missions"]["MISS-Q-001"]["state"], "RUNNING")
+        self.assertNotIn("auto_answer_counts", state)
+
+    def test_evaluate_structural_whitelist(self):
+        record = self.mission()
+        question = self.safe_question()
+        good = auto.evaluate_auto_answer(question, record)
+        self.assertTrue(good["ok"], good)
+        self.assertEqual(good["rule_id"], auto.AUTO_ANSWER_RULE_ID)
+        self.assertEqual(good["answer"], {"q0": ["opt_a"]})
+        self.assertEqual(good["cycle_id"], "C-AUTO12-1")
+
+        # Custom, texto livre, termo de risco, política/etapa/cycle inválidos.
+        custom = self.safe_question()
+        custom["fields"][0]["custom"] = True
+        free = self.safe_question()
+        free["fields"][0]["type"] = "string"
+        risky_title = self.safe_question()
+        risky_title["title"] = "Confirmar merge do PR?"
+        risky_option = self.safe_question()
+        risky_option["fields"][0]["options"][1]["label"] = "Aprovar schema"
+        accented = self.safe_question()
+        accented["metadata"] = {"note": "decisão sobre orçamento"}
+        no_options = self.safe_question()
+        no_options["fields"][0]["options"] = []
+        optional_only = self.safe_question()
+        optional_only["fields"][0]["required"] = False
+        bad_stage = self.safe_question()
+        bad_stage["metadata"] = {"stage": "revisao"}
+        cases = [
+            (custom, record),
+            (free, record),
+            (risky_title, record),
+            (risky_option, record),
+            (accented, record),
+            (no_options, record),
+            (optional_only, record),
+            (bad_stage, record),
+            (question, self.mission(question_policy="forbid")),
+            (question, self.mission(question_auto_answer="off")),
+            (question, self.mission(coordinator={"cycle_id": "C",
+                                                  "stage": "outra"})),
+            (question, self.mission(coordinator={"stage": "revisao"})),
+        ]
+        for q, r in cases:
+            result = auto.evaluate_auto_answer(q, r)
+            self.assertFalse(result["ok"], (q, r, result))
+
+    def test_unsafe_form_is_never_answered(self):
+        self.write_config(coordinator_auto_answer=True,
+                          max_auto_answers_per_cycle=2)
+        self.write_missions({"MISS-Q-001": self.mission()})
+        bad_fields = [{
+            "id": "q0", "type": "multiselect",
+            "question": "Revisar o merge do PR?",
+            "options": [{"label": "Sim", "value": "sim"},
+                        {"label": "Não", "value": "nao"}],
+            "custom": False, "required": True,
+        }]
+        self.api.add_form("ses_q1", "f1", fields=bad_fields)
+        custom_fields = [{
+            "id": "q0", "type": "multiselect",
+            "question": "Qual opção?",
+            "options": [{"label": "A", "value": "a"}],
+            "custom": True, "required": True,
+        }]
+        self.api.add_form("ses_q1", "f2", fields=custom_fields)
+        config = auto.load_config(self.state_path)
+        results = auto.auto_answer_questions(self.state_path, config)
+        self.assertEqual(results, [])
+        self.assertEqual(self.api.replies, [])
+        pending = bridge.collect_pending_questions(self.state_path)
+        self.assertEqual(len(pending), 2)
+
+    def test_safe_answer_unblocks_continuation_and_audits(self):
+        self.write_config(coordinator_auto_answer=True,
+                          max_auto_answers_per_cycle=1)
+        self.write_missions({"MISS-Q-001": self.mission()})
+        self.add_safe_form()
+        config = auto.load_config(self.state_path)
+        results = auto.auto_answer_questions(self.state_path, config)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["ok"])
+        self.assertEqual(results[0]["rule_id"], auto.AUTO_ANSWER_RULE_ID)
+        # Resposta usa exatamente a primeira opção oferecida pelo form.
+        self.assertEqual(self.api.replies[-1]["body"],
+                         {"answer": {"q0": ["opt_a"]}})
+        self.assertEqual(self.api.interrupts, [])
+        state = disp.load_state(self.state_path)
+        self.assertEqual(state["missions"]["MISS-Q-001"]["state"], "RUNNING")
+        self.assertEqual(state["auto_answer_counts"]["C-AUTO12-1"], 1)
+        audit_lines = (self.root / "approvals.jsonl").read_text().splitlines()
+        [entry] = [json.loads(line) for line in audit_lines if line.strip()]
+        self.assertEqual(entry["action"], "auto_answer_question")
+        self.assertEqual(entry["authorized_by"], "coordenador")
+        self.assertEqual(entry["rule_id"], auto.AUTO_ANSWER_RULE_ID)
+        self.assertEqual(entry["mission_id"], "MISS-Q-001")
+        self.assertEqual(entry["cycle_id"], "C-AUTO12-1")
+        self.assertEqual(entry["answer"], {"q0": ["opt_a"]})
+        self.assertEqual(entry["question"]["title"],
+                         "Qual caminho seguir?")
+        self.assertTrue(entry["at"])
+        self.assertEqual(bridge.collect_pending_questions(self.state_path), [])
+
+    def test_cycle_limit_escalates_to_existing_timeout(self):
+        self.write_config(coordinator_auto_answer=True,
+                          max_auto_answers_per_cycle=1)
+        self.write_missions({"MISS-Q-001": self.mission()})
+        self.api.add_form("ses_q1", "f1", fields=self.SAFE_FIELDS)
+        self.api.add_form("ses_q1", "f2", fields=self.SAFE_FIELDS)
+        now = datetime(2026, 12, 31, 12, 0, tzinfo=timezone.utc)
+        config = auto.load_config(self.state_path)
+        results = auto.auto_answer_questions(
+            self.state_path, config, now=now)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(len(self.api.replies), 1)
+        pending = bridge.collect_pending_questions(self.state_path, now=now)
+        self.assertEqual([q["form_id"] for q in pending], ["f2"])
+        closed = []
+
+        def close_mission(_root, mission_id, _reason):
+            closed.append(mission_id)
+            return {"state": "CLOSED_UNKNOWN"}
+
+        expired = bridge.expire_questions(
+            self.state_path, 30,
+            now=now + timedelta(seconds=31),
+            close_mission=close_mission,
+        )
+        self.assertEqual(len(expired), 1)
+        self.assertEqual(expired[0]["form_id"], "f2")
+        self.assertTrue(expired[0]["interrupted"])
+        self.assertEqual(expired[0]["close_result"]["state"],
+                         "CLOSED_UNKNOWN")
+        self.assertEqual(closed, ["MISS-Q-001"])
+        self.assertEqual(self.api.interrupts, ["ses_q1"])
+
+    def test_paused_blocks_auto_answer(self):
+        self.write_config(coordinator_auto_answer=True,
+                          max_auto_answers_per_cycle=1)
+        self.write_missions({"MISS-Q-001": self.mission()})
+        self.add_safe_form()
+        config = auto.load_config(self.state_path)
+        (self.root / "PAUSED").write_text("pausado\n")
+        self.assertEqual(
+            auto.auto_answer_questions(self.state_path, config), [])
+        (self.root / "PAUSED").unlink()
+        (self.dispatcher / "PAUSED").write_text("pausado\n")
+        self.assertEqual(
+            auto.auto_answer_questions(self.state_path, config), [])
+        self.assertEqual(self.api.replies, [])
+        self.assertEqual(len(bridge.collect_pending_questions(self.state_path)),
+                         1)
+
+    def test_loop_answers_before_expiring_questions(self):
+        from unittest import mock
+        self.write_config()
+        calls = []
+
+        def fake_answer(state_path, config):
+            calls.append("answer")
+            return []
+
+        def fake_expire(state_path, config):
+            calls.append("expire")
+            return []
+
+        def fake_cycle(**kwargs):
+            calls.append("cycle")
+            return {"mode": "auto", "blocked": True, "posts": 0,
+                    "reason": "teste"}
+
+        with mock.patch.object(auto, "auto_answer_questions_safe",
+                               side_effect=fake_answer) as answer_mock, \
+                mock.patch.object(auto, "expire_questions_safe",
+                                  side_effect=fake_expire), \
+                mock.patch.object(auto, "auto_cycle",
+                                  side_effect=fake_cycle):
+            auto.run_loop(
+                interval_seconds=0.01, max_cycles=1,
+                sleep=lambda _s: None, log=lambda _r: None,
+                queue_dir=str(self.queue), state_path=self.state_path,
+                config_file=auto.config_path(self.state_path),
+            )
+        self.assertEqual(calls[:2], ["answer", "expire"])
+        answer_mock.assert_called_once()
 
 
 if __name__ == "__main__":

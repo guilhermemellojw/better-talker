@@ -63,7 +63,9 @@ relido a cada ciclo — mudar teto ou desligar não pede reinício.
   "max_tokens_per_day": 500000,
   "max_paid_cost_per_day": 0,
   "no_progress_stall_seconds": 300,
-  "repeat_threshold": 3
+  "repeat_threshold": 3,
+  "coordinator_auto_answer": false,
+  "max_auto_answers_per_cycle": 1
 }
 ```
 
@@ -71,6 +73,41 @@ relido a cada ciclo — mudar teto ou desligar não pede reinício.
 detector AUTO-8 de repetição/falta de progresso (default 300s e 3);
 o serviço os repassa ao despacho e a retomada também os relê do
 `auto.json`. Ver [DISPATCHER.md](DISPATCHER.md).
+
+## Resposta automática limitada de perguntas (AUTO-12)
+
+`coordinator_auto_answer` é **false por padrão** (relido a cada ciclo;
+flag `false` ou `PAUSED` desliga imediatamente). Só há resposta
+automática quando todas as condições fechadas ocorrem juntas:
+
+- missão ativa com `question_policy=allow`, opt-in explícito
+  `question_auto_answer=bounded`, `coordinator.cycle_id` e
+  `coordinator.stage` em `diagnostico|implementacao|revisao|correcao`;
+- pergunta/form **multiselect**, `custom=false`, com opções já
+  oferecidas pelo próprio formulário (campos obrigatórios), sem
+  termos de risco (`merge`, `schema`, `trust`, `release`, `autonomia`,
+  `senha`, `token`, `pago`, `orçamento`, `escopo`, `aprovação`,
+  `decisão`, comparação normalizada sem acento) no título, descrição,
+  campos, opções ou metadados; `metadata.stage`, se presente, precisa
+  casar com `coordinator.stage`;
+- escolha determinística da **primeira opção oferecida** de cada campo
+  obrigatório; qualquer string livre, `custom=true`, termo proibido,
+  etapa divergente ou dúvida nunca é respondida e permanece no fluxo
+  humano/timeout.
+
+A resposta usa o caminho da ponte (`collect_pending_questions` +
+`validate_answer` + `reply_form`) antes de `expire_questions`: não
+chama `interrupt`, a missão continua `RUNNING` e o WIP só sai ao
+concluir/escalar/timeout. `max_auto_answers_per_cycle` (default 1)
+conta respostas bem-sucedidas por `cycle_id` em `auto_answer_counts`
+no estado, sob `_state_lock`; ao estourar, a pergunta restante não é
+respondida e cai no timeout/escala existente. Cada resposta grava em
+`approvals.jsonl`: `action=auto_answer_question`,
+`authorized_by=coordenador`, `rule_id`, `mission_id`, `cycle_id`,
+`question`, `answer` (opção exata oferecida) e `at`. `question_policy=forbid`
+continua fechando `BLOCKED` sem reenvio; `watcher_*`, `permission_policy`
+e D-014 não foram alterados. As primeiras missões com opt-in são a
+calibração supervisionada da whitelist.
 
 Os valores acima são os defaults atuais; campo ausente usa o
 default, `enabled` ausente é `false`. O teto de 12 missões/dia é

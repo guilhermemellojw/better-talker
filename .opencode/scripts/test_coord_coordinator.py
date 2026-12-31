@@ -410,5 +410,33 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(validated["question_policy"], "forbid")
 
 
+    def test_build_mission_question_auto_answer_default_and_bounded(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        default = coord.build_mission(
+            item=item, stage="diagnostico", agent="A",
+            worktree=self.worktree, paths=["src/Leitura.kt"],
+            source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+            step=1, state={"missions": {}}, queue_dir=self.queue)
+        self.assertEqual(default["question_auto_answer"], "off")
+        self.assertEqual(disp.validate_mission(default)
+                         ["question_auto_answer"], "off")
+        bounded = coord.build_mission(
+            item=item, stage="implementacao", agent="B",
+            worktree=self.worktree, paths=["src/Leitura.kt"],
+            source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+            step=2, state={"missions": {}}, queue_dir=self.queue,
+            question_auto_answer="bounded")
+        self.assertEqual(bounded["question_auto_answer"], "bounded")
+        self.assertEqual(disp.validate_mission(bounded)
+                         ["question_auto_answer"], "bounded")
+        with self.assertRaises(disp.DispatchError):
+            coord.build_mission(
+                item=item, stage="diagnostico", agent="A",
+                worktree=self.worktree, paths=["src/Leitura.kt"],
+                source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+                step=1, state={"missions": {}}, queue_dir=self.queue,
+                question_auto_answer="talvez")
+
+
 if __name__ == "__main__":
     unittest.main()

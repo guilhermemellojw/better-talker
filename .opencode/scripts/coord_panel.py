@@ -402,6 +402,8 @@ def _collect_missions(state: dict) -> list[dict]:
             "finished_at": mission.get("finished_at"),
             "session_id": mission.get("session_id"),
             "question_policy": mission.get("question_policy", "allow"),
+            "question_auto_answer": mission.get(
+                "question_auto_answer", "off"),
         })
     missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
     return missions
@@ -5366,16 +5368,20 @@ def close_pr(pr_url, runner=subprocess.run,
     return {"ok": True, "closed": int(m.group(1))}
 
 
-def start_item(item, paths_text, repo: Path = REPO):
+def start_item(item, paths_text, repo: Path = REPO,
+               question_auto_answer: str = "off"):
     """Começa um item do backlog pelo painel, sem terminal."""
     import re
     if not re.fullmatch(r"(BL|AUTO)-\d+", item or ""):
         return {"ok": False, "error": "item inválido"}
+    if question_auto_answer not in ("off", "bounded"):
+        return {"ok": False, "error": "question_auto_answer inválido"}
     repo = Path(repo)
     cmd = ["python3", str(repo / ".opencode/scripts/coord_coordinator.py"),
            "--backlog", str(repo / "docs/operations/BACKLOG.md"),
            "--item", item, "--worktree", str(repo),
-           "--seat-worktrees"]
+           "--seat-worktrees",
+           "--question-auto-answer", question_auto_answer]
     paths = [p for p in (paths_text or "").split() if p]
     if paths:
         cmd += ["--paths", *paths]
@@ -5567,9 +5573,13 @@ class Handler(BaseHTTPRequestHandler):
                     (form.get("form_id") or [""])[0],
                     state_dir=state_dir)
             elif self.path == "/start-item":
-                result = start_item((form.get("item") or [""])[0],
-                                    (form.get("paths") or [""])[0],
-                                    repo=repo)
+                result = start_item(
+                    (form.get("item") or [""])[0],
+                    (form.get("paths") or [""])[0],
+                    repo=repo,
+                    question_auto_answer=(
+                        form.get("question_auto_answer") or ["off"])[0],
+                )
             elif self.path == "/close-pr":
                 if not repo_slug:
                     result = {"ok": False,

@@ -393,11 +393,15 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                   state: dict[str, Any],
                   queue_dir: Optional[str],
                   default_model_ref: Optional[str] = None,
-                  question_policy: str = "allow"
+                  question_policy: str = "allow",
+                  question_auto_answer: str = "off"
                   ) -> dict[str, Any]:
     if question_policy not in ("allow", "forbid"):
         raise disp.DispatchError(
             "question_policy deve ser 'allow' ou 'forbid'")
+    if question_auto_answer not in ("off", "bounded"):
+        raise disp.DispatchError(
+            "question_auto_answer deve ser 'off' ou 'bounded'")
     forbid_question = question_policy == "forbid"
     mission_id = _mission_id(item["id"], stage, state, queue_dir)
     excerpt = (result_text or "").strip()
@@ -500,6 +504,7 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
         "task_type": f"{stage}-produto",
         "paths": paths,
         "question_policy": question_policy,
+        "question_auto_answer": question_auto_answer,
         "permission_profile": profile,
         "authorization_reference":
             f"fase3-{item['id'].lower()}-{stage}",
@@ -578,7 +583,8 @@ def propose_next(*, backlog_path: str, state_path: str,
                  paths: Optional[list[str]] = None,
                  config_file: Optional[str] = None,
                  seat_worktrees: bool = False,
-                 workers: Optional[int] = None) -> dict[str, Any]:
+                 workers: Optional[int] = None,
+                 question_auto_answer: str = "off") -> dict[str, Any]:
     """Propõe a próxima missão da receita; não enfileira nada."""
     config = load_config(state_path, config_file)
     default_model_ref = _configured_default_model_ref(state_path)
@@ -764,7 +770,8 @@ def propose_next(*, backlog_path: str, state_path: str,
             item=item, stage=stage, agent=agent, worktree=cycle_worktree,
             paths=list(paths), source=source, result_text=result_text,
             cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir,
-            default_model_ref=default_model_ref)
+            default_model_ref=default_model_ref,
+            question_auto_answer=question_auto_answer)
         if stage in ("implementacao", "correcao"):
             mission["coordinator"]["author_agent"] = agent
         elif source is not None:
@@ -950,6 +957,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--auto-enqueue", action="store_true",
                         help="enfileira a proposta gerada; exige "
                              "coordinator.json com auto_enqueue=true")
+    parser.add_argument("--question-auto-answer",
+                        choices=("off", "bounded"), default="off",
+                        help="AUTO-12: opt-in de resposta automática "
+                             "limitada para a missão proposta "
+                             "(default off)")
     args = parser.parse_args(argv)
     try:
         if args.approve_proposal:
@@ -964,7 +976,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 item_id=args.item, worktree=args.worktree,
                 paths=args.paths, config_file=args.config,
                 seat_worktrees=args.seat_worktrees,
-                workers=args.workers)
+                workers=args.workers,
+                question_auto_answer=args.question_auto_answer)
             write_proposal(args.state, result)
             if args.auto_enqueue:
                 config = load_config(args.state, args.config)

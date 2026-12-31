@@ -51,8 +51,9 @@ import re
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Callable, Optional, Sequence
 
 sys.dont_write_bytecode = True
@@ -77,6 +78,16 @@ DEFAULT_WORKERS = 1
 MAX_WORKERS = 8
 DEFAULT_QUESTION_TIMEOUT_SECONDS = 900
 MIN_QUESTION_TIMEOUT_SECONDS = 30
+DEFAULT_COORDINATOR_AUTO_ANSWER = False
+DEFAULT_MAX_AUTO_ANSWERS_PER_CYCLE = 1
+AUTO_ANSWER_RULE_ID = "multiselect_first_offered_option_bounded_v1"
+AUTO_ANSWER_STAGES = ("diagnostico", "implementacao", "revisao", "correcao")
+# Termos normalizados sem acento: qualquer ocorrência na pergunta/opções
+# escala para decisão humana (fail-closed estrutural, sem NLP).
+AUTO_ANSWER_RISK_TERMS = (
+    "merge", "schema", "trust", "release", "autonomia", "senha",
+    "token", "pago", "orcamento", "escopo", "aprovacao", "decisao",
+)
 _COORDINATOR_PROPOSAL_LOCK = threading.Lock()
 
 
@@ -213,6 +224,21 @@ def load_config(state_path: str,
             "auto.json: 'question_timeout_seconds' deve ser inteiro >= "
             f"{MIN_QUESTION_TIMEOUT_SECONDS}; nada despachado")
     config["question_timeout_seconds"] = question_timeout
+    auto_answer = raw.get("coordinator_auto_answer",
+                          DEFAULT_COORDINATOR_AUTO_ANSWER)
+    if not isinstance(auto_answer, bool):
+        raise disp.DispatchError(
+            "auto.json: 'coordinator_auto_answer' deve ser true/false; "
+            "nada despachado")
+    config["coordinator_auto_answer"] = auto_answer
+    max_auto = raw.get("max_auto_answers_per_cycle",
+                       DEFAULT_MAX_AUTO_ANSWERS_PER_CYCLE)
+    if isinstance(max_auto, bool) or not isinstance(max_auto, int) or \
+            max_auto < 0:
+        raise disp.DispatchError(
+            "auto.json: 'max_auto_answers_per_cycle' deve ser inteiro "
+            ">= 0; nada despachado")
+    config["max_auto_answers_per_cycle"] = max_auto
     stall = raw.get("no_progress_stall_seconds",
                     disp.DEFAULT_NO_PROGRESS_STALL_SECONDS)
     if isinstance(stall, bool) or not isinstance(stall, (int, float)) \
@@ -424,6 +450,359 @@ def expire_questions_safe(state_path: str,
         return []
 
 
+def _auto_answer_norm(value: Any) -> str:
+    text = unicodedata.normalize("NFKD", str(value or ""))
+    return "".join(ch for ch in text
+                   if not unicodedata.combining(ch)).lower()
+
+
+def _iter_texts(value: Any):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from _iter_texts(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from _iter_texts(item)
+
+
+def _question_risk_term(question: dict[str, Any]) -> Optional[str]:
+    texts = [
+        str(question.get("title") or ""),
+        str(question.get("description") or ""),
+    ]
+    texts.extend(_iter_texts(question.get("metadata")))
+    for field in question.get("fields") or []:
+        if not isinstance(field, dict):
+            continue
+        texts.append(str(field.get("label") or ""))
+        texts.append(str(field.get("description") or ""))
+        for option in field.get("options") or []:
+            if isinstance(option, dict):
+                texts.append(str(option.get("label") or ""))
+                texts.append(str(option.get("value") or ""))
+            else:
+                texts.append(str(option))
+    joined = " ".join(_auto_answer_norm(text) for text in texts)
+    for term in AUTO_ANSWER_RISK_TERMS:
+        if term in joined:
+            return term
+    return None
+
+
+def evaluate_auto_answer(question: dict[str, Any],
+                         record: Any) -> dict[str, Any]:
+    """Avaliação estrutural fail-closed de uma pergunta (AUTO-12).
+
+    Só aceita formulário cujos campos obrigatórios são ``multiselect`` com
+    ``custom=false`` e opções oferecidas pelo próprio form, em missão
+    ``question_policy=allow`` + ``question_auto_answer=bounded`` +
+    etapa/cycle previstos no coordenador e sem termos de risco. A escolha
+    é determinística e conservadora: primeira opção oferecida de cada
+    campo obrigatório; qualquer dúvida retorna ok=False e escala humana.
+    """
+    def reject(reason: str) -> dict[str, Any]:
+        return {"ok": False, "reason": reason}
+
+    if not isinstance(question, dict):
+        return reject("pergunta inválida")
+    if not isinstance(record, dict):
+        return reject("missão sem registro")
+    if question.get("mission_id") and \
+            question.get("mission_id") != record.get("mission_id"):
+        return reject("pergunta de outra missão")
+    if record.get("state") not in ("RUNNING", "DISPATCHING"):
+        return reject(f"missão não está ativa ({record.get('state')})")
+    if record.get("question_policy") != "allow":
+        return reject("question_policy não é allow")
+    if record.get("question_auto_answer") != "bounded":
+        return reject("question_auto_answer não é bounded")
+    coordinator = record.get("coordinator")
+    if not isinstance(coordinator, dict):
+        return reject("missão sem coordinator")
+    stage = coordinator.get("stage")
+    if stage not in AUTO_ANSWER_STAGES:
+        return reject(f"coordinator.stage fora da etapa prevista ({stage!r})")
+    cycle_id = coordinator.get("cycle_id")
+    if not isinstance(cycle_id, str) or not cycle_id.strip():
+        return reject("coordinator.cycle_id ausente")
+    metadata = question.get("metadata")
+    if isinstance(metadata, dict):
+        q_stage = metadata.get("stage") or metadata.get("coordinator_stage")
+        if q_stage is not None and q_stage != stage:
+            return reject(
+                f"etapa da pergunta ({q_stage!r}) diverge de "
+                f"coordinator.stage ({stage!r})")
+    risk = _question_risk_term(question)
+    if risk is not None:
+        return reject(f"termo de risco na pergunta/opções: {risk}")
+    fields = question.get("fields")
+    if not isinstance(fields, list) or not fields:
+        return reject("form sem campos")
+    answer: dict[str, Any] = {}
+    selected_options: list[dict[str, Any]] = []
+    for field in fields:
+        if not isinstance(field, dict):
+            return reject("campo de form inválido")
+        field_id = field.get("id")
+        if not isinstance(field_id, str) or not field_id.strip():
+            return reject("campo sem id")
+        if field.get("type") != "multiselect":
+            return reject(f"campo {field_id} não é multiselect")
+        if field.get("custom") is not False:
+            return reject(f"campo {field_id} permite custom")
+        options = field.get("options")
+        if not isinstance(options, list) or not options:
+            return reject(f"campo {field_id} sem opções oferecidas")
+        clean_options: list[dict[str, str]] = []
+        seen: set[str] = set()
+        for option in options:
+            if not isinstance(option, dict):
+                return reject(f"opção inválida em {field_id}")
+            value = option.get("value")
+            if not isinstance(value, str) or not value.strip():
+                return reject(f"opção sem valor em {field_id}")
+            if value in seen:
+                return reject(f"opção duplicada em {field_id}")
+            seen.add(value)
+            label = option.get("label")
+            clean_options.append({
+                "value": value,
+                "label": str(label if label is not None else value),
+            })
+        if field.get("required", True) is False:
+            continue
+        chosen = clean_options[0]
+        answer[field_id] = [chosen["value"]]
+        selected_options.append({
+            "field_id": field_id,
+            "value": chosen["value"],
+            "label": chosen["label"],
+        })
+    if not answer:
+        return reject("form sem campo obrigatório respondível")
+    import coord_question_bridge as bridge_mod
+    validation = bridge_mod.validate_answer({"fields": fields}, answer)
+    if not validation.get("ok"):
+        return reject(
+            f"validate_answer recusou: {validation.get('error')}")
+    normalized_answer = validation["answer"]
+    # Garante que toda resposta é exatamente uma opção oferecida.
+    offered_by_field = {
+        str(field.get("id")): {
+            str(option.get("value")) for option in field.get("options") or []
+            if isinstance(option, dict)
+        }
+        for field in fields
+    }
+    for field_id, values in normalized_answer.items():
+        if not isinstance(values, list) or len(values) != 1 or \
+                values[0] not in offered_by_field.get(field_id, set()):
+            return reject(f"resposta fora das opções oferecidas em {field_id}")
+    return {
+        "ok": True,
+        "rule_id": AUTO_ANSWER_RULE_ID,
+        "answer": normalized_answer,
+        "selected_options": selected_options,
+        "cycle_id": cycle_id.strip(),
+        "stage": stage,
+    }
+
+
+def _auto_answer_paused(state_path: str) -> bool:
+    path = Path(state_path).expanduser().resolve()
+    directory = path.parent
+    candidates = [directory / "PAUSED"]
+    if directory.name == "dispatcher":
+        candidates.append(directory.parent / "PAUSED")
+    return any(candidate.exists() for candidate in candidates)
+
+
+def _auto_answer_audit_path(state_path: str) -> Path:
+    path = Path(state_path).expanduser().resolve()
+    directory = path.parent
+    if directory.name == "dispatcher":
+        directory = directory.parent
+    return directory / "approvals.jsonl"
+
+
+def _append_auto_answer_audit(state_path: str,
+                              record: dict[str, Any]) -> Optional[str]:
+    path = _auto_answer_audit_path(state_path)
+    try:
+        path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False,
+                                    sort_keys=True) + "\n")
+        return None
+    except OSError as exc:
+        return str(exc)
+
+
+def _rollback_auto_answer_count(state_path: str, cycle_id: str) -> None:
+    try:
+        with disp._state_lock(state_path):
+            fresh = disp.load_state(state_path)
+            counts = fresh.get("auto_answer_counts")
+            if not isinstance(counts, dict):
+                return
+            used = counts.get(cycle_id, 0)
+            if isinstance(used, int) and not isinstance(used, bool) and \
+                    used > 0:
+                counts[cycle_id] = used - 1
+                fresh["auto_answer_counts"] = counts
+                disp._write_state_raw(state_path, fresh)
+    except Exception:
+        pass
+
+
+def _reserve_auto_answer(state_path: str, question: dict[str, Any],
+                         config: dict[str, Any]
+                         ) -> tuple[Optional[dict[str, Any]],
+                                    dict[str, Any]]:
+    """Revalida e reserva a vaga do ciclo sob o lock do estado."""
+    with disp._state_lock(state_path):
+        if _auto_answer_paused(state_path):
+            return None, {"ok": False, "reason": "PAUSED presente"}
+        fresh = disp.load_state(state_path)
+        record = (fresh.get("missions") or {}).get(
+            question.get("mission_id"))
+        evaluation = evaluate_auto_answer(question, record)
+        if not evaluation.get("ok"):
+            return None, evaluation
+        limit = config.get("max_auto_answers_per_cycle",
+                           DEFAULT_MAX_AUTO_ANSWERS_PER_CYCLE)
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            limit = 0
+        counts = fresh.get("auto_answer_counts")
+        if not isinstance(counts, dict):
+            counts = {}
+        cycle_id = evaluation["cycle_id"]
+        used = counts.get(cycle_id, 0)
+        if isinstance(used, bool) or not isinstance(used, int) or used < 0:
+            used = 0
+        if used >= limit:
+            return None, {
+                "ok": False,
+                "reason": (f"limite max_auto_answers_per_cycle atingido "
+                           f"({used}/{limit}) no ciclo {cycle_id}"),
+            }
+        counts[cycle_id] = used + 1
+        fresh["auto_answer_counts"] = counts
+        disp._write_state_raw(state_path, fresh)
+        return evaluation, {"ok": True}
+
+
+def auto_answer_questions(state_path: str, config: dict[str, Any], *,
+                          bridge: Any = None,
+                          now: Optional[datetime] = None
+                          ) -> list[dict[str, Any]]:
+    """Responde perguntas elegíveis do AUTO-12 antes do timeout.
+
+    Fail-closed: flag desligada, PAUSED, missão sem opt-in bounded,
+    etapa fora do coordenador, termos de risco, campo livre/custom ou
+    limite do ciclo esgotado nunca são respondidos e caem no fluxo
+    humano/timeout existente. A missão permanece RUNNING (sem interrupt).
+    """
+    if not config.get("coordinator_auto_answer", False):
+        return []
+    if _auto_answer_paused(state_path):
+        return []
+    if bridge is None:
+        import coord_question_bridge as bridge
+    try:
+        pending = bridge.collect_pending_questions(state_path, now=now)
+    except Exception:
+        return []
+    results: list[dict[str, Any]] = []
+    for question in pending:
+        if _auto_answer_paused(state_path):
+            break
+        evaluation, reservation = _reserve_auto_answer(
+            state_path, question, config)
+        if evaluation is None:
+            continue
+        cycle_id = evaluation["cycle_id"]
+        answer = evaluation["answer"]
+        if _auto_answer_paused(state_path):
+            _rollback_auto_answer_count(state_path, cycle_id)
+            break
+        try:
+            bridge.reply_form(state_path, question.get("session_id"),
+                              question.get("form_id"), answer)
+        except Exception as exc:
+            _rollback_auto_answer_count(state_path, cycle_id)
+            results.append({
+                "ok": False,
+                "mission_id": question.get("mission_id"),
+                "cycle_id": cycle_id,
+                "session_id": question.get("session_id"),
+                "form_id": question.get("form_id"),
+                "rule_id": evaluation["rule_id"],
+                "error": f"{type(exc).__name__}: {exc}",
+            })
+            continue
+        audit_record = {
+            "action": "auto_answer_question",
+            "authorized_by": "coordenador",
+            "rule_id": evaluation["rule_id"],
+            "mission_id": question.get("mission_id"),
+            "cycle_id": cycle_id,
+            "stage": evaluation["stage"],
+            "session_id": question.get("session_id"),
+            "form_id": question.get("form_id"),
+            "question": {
+                "title": question.get("title"),
+                "description": question.get("description"),
+                "fields": question.get("fields") or [],
+            },
+            "answer": answer,
+            "selected_options": evaluation["selected_options"],
+            "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        }
+        audit_error = _append_auto_answer_audit(state_path, audit_record)
+        try:
+            bridge.forget_question_wait(
+                state_path, question.get("session_id"),
+                question.get("form_id"))
+        except Exception:
+            pass
+        results.append({
+            "ok": True,
+            "mission_id": question.get("mission_id"),
+            "cycle_id": cycle_id,
+            "session_id": question.get("session_id"),
+            "form_id": question.get("form_id"),
+            "rule_id": evaluation["rule_id"],
+            "answer": answer,
+            "audit_error": audit_error,
+        })
+    return results
+
+
+def auto_answer_questions_safe(state_path: str,
+                               config: dict[str, Any]) -> list[dict[str, Any]]:
+    try:
+        return auto_answer_questions(state_path, config)
+    except Exception:
+        return []
+
+
+def _question_event_log(result: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "mode": "auto",
+        "question_auto_answered": bool(result.get("ok")),
+        "mission_id": result.get("mission_id"),
+        "cycle_id": result.get("cycle_id"),
+        "session_id": result.get("session_id"),
+        "form_id": result.get("form_id"),
+        "rule_id": result.get("rule_id"),
+        "answer": result.get("answer"),
+        "error": result.get("error") or result.get("audit_error"),
+    }
+
+
 def pool_eligible_missions(queue_dir: str, state: dict[str, Any],
                             state_path: str) -> list[dict[str, Any]]:
     """Com pool de assentos, só despacha missões em worktrees worker-N.
@@ -495,6 +874,8 @@ def _run_pool(*, workers: int, interval_seconds: float,
                     break
                 sleep(interval_seconds)
                 continue
+            for answered in auto_answer_questions_safe(state_path, config):
+                log(_question_event_log(answered))
             for expired in expire_questions_safe(state_path, config):
                 log({"mode": "auto", "question_expired": True,
                      "mission_id": expired.get("mission_id"),
@@ -668,6 +1049,9 @@ def run_loop(*, interval_seconds: float = DEFAULT_INTERVAL_SECONDS,
                 state_path, cycle_kwargs.get("config_file"))
             if config_now.get("enabled") and not os.path.exists(
                     shadow.paused_path(state_path)):
+                for answered in auto_answer_questions_safe(
+                        state_path, config_now):
+                    log(_question_event_log(answered))
                 for expired in expire_questions_safe(state_path,
                                                       config_now):
                     log({"mode": "auto", "question_expired": True,

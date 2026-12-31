@@ -154,6 +154,26 @@ class ControlsTest(unittest.TestCase):
                 self.assertIn(state, refused["error"])
 
 
+class QuestionAutoAnswerPanelTest(unittest.TestCase):
+    def test_snapshot_exposes_question_auto_answer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            (root / "dispatcher").mkdir()
+            (root / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {
+                    "M-OFF": {"state": "RUNNING", "agent": "A"},
+                    "M-BOUND": {"state": "RUNNING", "agent": "B",
+                                "question_auto_answer": "bounded"},
+                },
+                "evaluations": [],
+            }))
+            snap = coord_panel.snapshot(root)
+            by_id = {m["mission_id"]: m for m in snap["missions"]}
+            self.assertEqual(by_id["M-OFF"]["question_auto_answer"], "off")
+            self.assertEqual(by_id["M-BOUND"]["question_auto_answer"],
+                             "bounded")
+
+
 class VisualPanelTest(unittest.TestCase):
     def test_scene_shows_working_and_sleeping_agents(self):
         snap = {
@@ -1584,13 +1604,16 @@ class BackgroundAndActionsTest(unittest.TestCase):
             with mock.patch.object(coord_panel.subprocess, "run",
                                    return_value=ok) as mocked:
                 result = coord_panel.start_item(
-                    "BL-090", "a.py b.py", repo=root)
+                    "BL-090", "a.py b.py", repo=root,
+                    question_auto_answer="bounded")
                 self.assertTrue(result["ok"])
                 cmd = mocked.call_args.args[0]
                 self.assertIn(str(root / ".opencode/scripts/coord_coordinator.py"), cmd)
                 self.assertIn("--seat-worktrees", cmd)
                 self.assertIn("--paths", cmd)
                 self.assertIn("a.py", cmd)
+                self.assertIn("--question-auto-answer", cmd)
+                self.assertIn("bounded", cmd)
                 result = coord_panel.approve_proposal(
                     "p.json", state_dir=state, repo=root)
                 self.assertTrue(result["ok"])
@@ -1598,6 +1621,9 @@ class BackgroundAndActionsTest(unittest.TestCase):
                 self.assertIn("--approve-proposal", cmd)
                 self.assertIn(str(state / "proposals" / "p.json"), cmd)
             self.assertFalse(coord_panel.start_item("invalido", "", repo=root)["ok"])
+            self.assertFalse(coord_panel.start_item(
+                "BL-090", "", repo=root,
+                question_auto_answer="talvez")["ok"])
 
     def test_panel_discard_mission_and_resume_guard(self):
         import subprocess
