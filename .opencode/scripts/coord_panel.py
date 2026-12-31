@@ -2827,7 +2827,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   data-area="stations" data-hrm-rails data-lighting="{area_lighting['stations']}"
   aria-labelledby="hrm-rails-title">
   <div class="hrm-region-head"><h3 id="hrm-rails-title" title="Trilhos: assentos/operários e fluxo de missões">TRILHOS · OPERÁRIOS</h3>
-   <span class="pill">{len(seats)} assento(s)</span></div>
+   <span class="pill">{len(seats)} {"assento" if len(seats) == 1 else "assentos"}</span></div>
   <div class="hrm-mobile-actions" data-mobile-actions>
    <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
     data-mobile-room-toggle aria-expanded="false"
@@ -2906,18 +2906,15 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    <div class="zone-head-actions">{decision_pill}
     <button type="button" class="btn-icon zone-drawer-close"
      data-drawer-close aria-label="Fechar Mesa de Decisões">✕</button></div></div>
-  <div class="drawer-section-tabs" data-drawer-tabs role="group"
-   aria-label="Seções da Mesa de Decisões">
-   <button type="button" class="drawer-tab active"
-    aria-expanded="true" aria-controls="decisions-block"
-    data-drawer-section-switch="decisions">Decisões</button>
-   <button type="button" class="drawer-tab"
-    aria-expanded="false" aria-controls="mentor-title"
-    data-drawer-section-switch="mentor">Mentor / Supervisor</button>
-  </div>
   {coord_explain_html}
-  {mentor_html}
-  {decisions_html}
+  <details class="drawer-section" data-drawer-section="decisions" open>
+   <summary class="drawer-section-summary">O que precisa de você</summary>
+   <div class="drawer-section-body">{decisions_html}</div>
+  </details>
+  <details class="drawer-section" data-drawer-section="mentor">
+   <summary class="drawer-section-summary">Mentor / Supervisor</summary>
+   <div class="drawer-section-body">{mentor_html}</div>
+  </details>
  </section>
  <section class="room-zone zone-drawer area-infra lighting-{area_lighting['infra']}"
   id="zone-infra" data-area="infra" data-zone-drawer="infra"
@@ -2949,7 +2946,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   data-lighting="{area_lighting['archive']}" role="dialog"
   aria-modal="true" aria-labelledby="area-timeline-title" hidden>
   <div class="zone-head"><h3 id="area-timeline-title">Linha do tempo / Replay leve</h3>
-   <div class="zone-head-actions"><span class="pill" id="timeline-count-pill">{timeline_count} evento(s)</span>
+   <div class="zone-head-actions"><span class="pill" id="timeline-count-pill">{timeline_count} {"evento" if timeline_count == 1 else "eventos"}</span>
     <button type="button" class="btn-icon zone-drawer-close"
      data-drawer-close aria-label="Fechar Linha do tempo">✕</button></div></div>
   <div id="timeline-lazy-body" data-lazy-fragment="timeline" data-project-id="{_esc(project_id)}">
@@ -4457,7 +4454,7 @@ def _mentor_intent_form_html(project: dict | None, snap: dict,
     if intents_count:
         count_html = (
             f'<p class="meta" data-mentor-intents-count>'
-            f'{intents_count} intenção(ões) aguardando encaminhamento na '
+            f'{intents_count} {"intenção" if intents_count == 1 else "intenções"} aguardando encaminhamento na '
             'Mesa de Decisões.</p>')
     return (
         '<details class="mentor-bridge drawer-section" data-mentor-bridge="coordinator">'
@@ -6300,7 +6297,7 @@ def _timeline_drawer_html(timeline: dict | None) -> str:
     if rows:
         list_html = (
             '<ol class="timeline-replay-list" data-timeline-list '
-            f'aria-label="Linha do tempo ({len(rows)} evento(s))">'
+            f'aria-label="Linha do tempo ({len(rows)} {"evento" if len(rows) == 1 else "eventos"})">'
             f'{"".join(rows)}</ol>')
     else:
         list_html = ('<p class="empty" data-timeline-empty>Sem eventos '
@@ -7194,7 +7191,7 @@ def _building_html(registry: dict | None = None,
         else:
             status_bits.append(
                 f"{room.get('active_seats', 0)} ativo(s) / "
-                f"{room.get('seats', 0)} assento(s)")
+                f"{room.get('seats', 0)} {'assento' if int(room.get('seats', 0) or 0) == 1 else 'assentos'}")
             if room.get("pending"):
                 status_bits.append(f"{room['pending']} pendência(s)")
         rooms.append(
@@ -7451,7 +7448,7 @@ def _attention_strip_html(snap: dict, project: dict | None = None, *,
         f'{"has-attention" if count else "is-calm"}" data-attention-strip '
         f'data-mentor-intents="{mentor_count}" aria-label="Atenção agora">'
         '<div class="attention-strip-head">'
-        '<span class="attention-strip-label">Atenção agora</span>'
+        '<span class="attention-strip-label sr-only">Atenção agora</span>'
         f'{count_button}{mentor_pill}{paused_pill}{action_html}</div>'
         f'{items_html}</section>')
 
@@ -7845,7 +7842,8 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
 .ops-tools{display:flex;flex-wrap:wrap;gap:.45rem}
 .ops-tools .btn{min-height:2.75rem}
 .ops-meters{margin-top:.45rem}
-.hud-ops-btn{margin-left:auto;min-height:2.25rem;white-space:nowrap}
+.hud-ops-btn{margin-left:auto;min-height:2.75rem;white-space:nowrap}
+@media(max-width:720px){.hud-ops-btn{display:none}}
 .decisions-maintenance .drawer-section-body,.maintenance-actions{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:flex-end}
 .attention-card details{margin-top:.35rem}
 .attention-card details summary{font-size:.82rem;font-weight:600;
@@ -7990,13 +7988,11 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
  z-index:70;background:#0d1622;border-left:1px solid var(--line-strong);
  box-shadow:-14px 0 40px #0008;padding:1rem;overflow:auto;border-radius:0}
 .zone-drawer.open{display:block}
-.zone-drawer.lighting-on,.zone-drawer.lighting-dim,.zone-drawer.lighting-warn,
-.zone-drawer.lighting-locked,.zone-drawer.lighting-off{opacity:1;filter:none}
 #zone-drawer-backdrop{position:fixed;inset:0;background:rgba(4,8,14,.66);
  z-index:60}
 body.zone-drawer-open{overflow:hidden}
 .zone-drawer-close{flex:none}
-.zone-drawer .zone-head{position:sticky;top:-1rem;z-index:5;background:#0d1622;padding:1rem 0 .65rem;margin:-1rem 0 .65rem;border-bottom:1px solid var(--line)}
+.zone-drawer .zone-head{position:sticky;top:0;z-index:5;background:#0d1622;padding:.75rem 0 .65rem;margin:0 0 .65rem;border-bottom:1px solid var(--line)}
 .zone-drawer .zone-head h3{margin:0}
 .zone-drawer [id]{scroll-margin-top:5rem}
 #scene-region{margin-bottom:.85rem}
@@ -8021,6 +8017,8 @@ body.zone-drawer-open{overflow:hidden}
 .zone-head h3{font-size:.9rem;margin:0}
 .room-zone.lighting-on,.project-room.lighting-on{border-color:#3b82f666}
 .room-zone.lighting-dim,.project-room.lighting-dim{opacity:.84}
+.zone-drawer.room-zone.lighting-on,.zone-drawer.room-zone.lighting-dim,.zone-drawer.room-zone.lighting-warn,
+.zone-drawer.room-zone.lighting-locked,.zone-drawer.room-zone.lighting-off{opacity:1;filter:none}
 .room-zone.lighting-warn{border-color:#d97706;
  box-shadow:0 0 0 1px #d9770655,0 0 22px #f59e0b22}
 .room-zone.lighting-locked{border-color:#b91c1c;
@@ -8568,11 +8566,9 @@ html,body{max-width:100%;overflow-x:hidden}
  display:flex;align-items:center;gap:.45rem;overflow:hidden}
 .project-hud .attention-strip-head{display:flex;flex-wrap:nowrap;gap:.4rem;
  align-items:center;margin:0;min-width:0;flex:none}
-.project-hud .attention-strip-label{position:absolute;width:1px;height:1px;
- margin:-1px;padding:0;overflow:hidden;clip:rect(0,0,0,0);
- white-space:nowrap;border:0}
+/* .project-hud .attention-strip-label usa .sr-only global */
 .hud-attention-btn{display:inline-flex;align-items:center;gap:.35rem;
- min-height:2rem;padding:.2rem .65rem;border-radius:999px;
+ min-height:2.75rem;padding:.3rem .7rem;border-radius:999px;
  border:1px solid var(--line);background:var(--bg);color:var(--muted);
  font:inherit;font-size:clamp(.75rem,.35vw + .68rem,.82rem);font-weight:700;
  white-space:nowrap}
@@ -9536,6 +9532,8 @@ PAGE_JS = r"""
     const panel = document.querySelector('[data-zone-drawer="decisions"]');
     if (!panel) return;
     const section = name === 'mentor' ? 'mentor' : 'decisions';
+    const details = panel.querySelector('details[data-drawer-section="' + section + '"]');
+    if (details) details.open = true;
     const target = section === 'mentor'
       ? panel.querySelector('[data-mentor-panel]')
       : panel.querySelector('#decisions-block');
@@ -9545,12 +9543,6 @@ PAGE_JS = r"""
       try { target.scrollIntoView({block: 'start', behavior: reduce ? 'auto' : 'smooth'}); } catch (_) {}
       target.focus({preventScroll: true});
     }
-    $$('[data-drawer-section-switch]', panel).forEach(btn => {
-      const active = (btn.dataset.drawerSectionSwitch || 'decisions') === section;
-      btn.classList.toggle('active', active);
-      btn.setAttribute('aria-expanded', active ? 'true' : 'false');
-      btn.removeAttribute('aria-selected');
-    });
   }
   function focusSelector(el) {
     if (!el || !el.tagName) return null;

@@ -2765,8 +2765,9 @@ class MentorLlmPanelTest(unittest.TestCase):
             self.assertIn('data-mentor-mode="llm_read_only"', room)
             self.assertLess(room.find('data-area="decisions"'),
                             room.find("data-mentor-panel"))
-            self.assertLess(room.find("data-mentor-panel"),
-                            room.find('id="decisions-block"'))
+            # drawer limpo: Decisões antes de Mentor/Supervisor (recolhido)
+            self.assertLess(room.find('id="decisions-block"'),
+                            room.find("data-mentor-panel"))
 
     def test_mentor_html_disabled_info_badge_pending_and_last_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4144,13 +4145,9 @@ class OfficeCorteCTest(unittest.TestCase):
                     'aria-controls="zone-timeline"',
                     'id="zone-timeline"',
                     'data-zone-drawer="timeline"',
-                    'data-drawer-tabs',
-                    'data-drawer-section-switch="decisions"',
-                    'data-drawer-section-switch="mentor"',
-                    'aria-expanded="true"',
-                    'aria-expanded="false"',
-                    'aria-controls="decisions-block"',
-                    'aria-controls="mentor-title"',
+                    'data-drawer-section="decisions"',
+                    'data-drawer-section="mentor"',
+                    'Mentor / Supervisor',
                     'id="zone-decisions"',
                     'data-mentor-panel tabindex="-1"',
                     'id="decisions-block"',
@@ -4158,6 +4155,9 @@ class OfficeCorteCTest(unittest.TestCase):
                     'data-lazy-fragment="timeline"',
                     'Linha do tempo / Replay leve'):
                 self.assertIn(needle, room, needle)
+            # padrão aprovado: seções recolhíveis, sem tabs extras
+            self.assertNotIn('data-drawer-tabs', room)
+            self.assertNotIn('data-drawer-section-switch=', room)
             timeline_html = coord_panel._timeline_drawer_body_html(snap, project)
             for needle in (
                     'data-timeline-replay',
@@ -4178,8 +4178,7 @@ class OfficeCorteCTest(unittest.TestCase):
             self.assertIn("data-timeline-event-index", timeline_html)
             # drawers continuam sobre a sala, sem filtro que os apague
             css = coord_panel.PAGE_CSS
-            for marker in (".drawer-section-tabs", ".drawer-tab.active",
-                           ".timeline-replay-list",
+            for marker in (".timeline-replay-list",
                            ".timeline-replay-event.current",
                            ".zone-drawer.lighting-off",
                            ".project-room.lighting-off .room-zones"):
@@ -4910,7 +4909,7 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/?project=bt")
         for needle in ('data-drawer-open="mentor"',
                        'data-drawer-open="timeline"',
-                       'data-drawer-section-switch="mentor"',
+                       'data-drawer-section="mentor"',
                        'data-lazy-fragment="timeline"',
                        'id="zone-timeline"',
                        'data-seat-dossier'):
@@ -5646,7 +5645,7 @@ class OfficeCorteE1BTest(unittest.TestCase):
                 'background-image:',
                 '.hrm-worker-tile', '.hrm-program',
                 '.hrm-program-bar', 'grid-area:rails',
-                '.zone-drawer.lighting-on,.zone-drawer.lighting-dim,.zone-drawer.lighting-warn,',
+                '.zone-drawer.room-zone.lighting-on,.zone-drawer.room-zone.lighting-dim,.zone-drawer.room-zone.lighting-warn,',
                 '.zone-drawer .zone-head{position:sticky',
                 '@media(max-width:1199px) and (min-width:720px)',
                 '@media(max-width:720px)',
