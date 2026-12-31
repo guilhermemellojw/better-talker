@@ -2765,7 +2765,11 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         '<path d="M 0 0 L 10 5 L 0 10 z"/></marker></defs>'
         + "".join(defs) + '</svg>')
     coord_explain_html = _coordination_explain_html(coord_state)
-    attention_strip = _attention_strip_html(snap, project)
+    ops_header_btn = (
+        '<button type="button" class="btn btn-sm btn-secondary hud-ops-btn" '
+        'data-drawer-open="ops" aria-controls="zone-ops" '
+        'aria-expanded="false" aria-label="Abrir Operação">Operação</button>')
+    attention_strip = _attention_strip_html(snap, project, extra_action=ops_header_btn)
     usage_bar = _daily_usage_bar_html(snap)
     tasks_board = _tasks_board_html(today_data, project)
     budget = _budget_html(snap)
@@ -2818,29 +2822,19 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
  <div class="hrm-hud project-hud" data-hrm-hud data-project-hud
   aria-label="HUD da sala">
   <div id="attention-strip-region" data-region="attention-strip">{attention_strip}</div>
-  <div id="usage-region" data-region="usage" class="hud-usage">{usage_bar}</div>
  </div>
  <section class="room-zone hrm-rails lighting-{area_lighting['stations']}"
   data-area="stations" data-hrm-rails data-lighting="{area_lighting['stations']}"
   aria-labelledby="hrm-rails-title">
   <div class="hrm-region-head"><h3 id="hrm-rails-title" title="Trilhos: assentos/operários e fluxo de missões">TRILHOS · OPERÁRIOS</h3>
    <span class="pill">{len(seats)} assento(s)</span></div>
-  <div class="hrm-commands" data-hrm-commands aria-label="Tiles de comando">
-   {commands_html}
-  </div>
-  {io_html}
-  <div class="hrm-mobile-active" data-mobile-active-mission
-   data-active-count="{active_flow}">
-   <span class="status-dot {mobile_active_cls}" aria-hidden="true"></span>
-   <span class="hrm-mobile-active-text"><b>Missão ativa</b>
-    <span class="mono">{_esc(mobile_active_id)}</span>
-    <span class="hrm-mobile-active-meta">{_esc(mobile_active_meta)}</span></span>
+  <div class="hrm-mobile-actions" data-mobile-actions>
    <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
     data-mobile-room-toggle aria-expanded="false"
     aria-controls="hrm-grid-floor">Ver sala</button>
    <button type="button" class="btn btn-sm btn-secondary"
     data-drawer-open="ops" aria-controls="zone-ops"
-    aria-label="Abrir Operação com todos os assentos">Todos</button>
+    aria-label="Abrir Operação">Operação</button>
   </div>
   <ul class="seat-mobile-list" data-seat-mobile-list
    aria-label="Estações worker em cartões">{"".join(seat_mobile_cards)}</ul>
@@ -2886,56 +2880,13 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    </div>
   </div>
  </section>
- <div class="hrm-side">
-  <section class="hrm-program" data-hrm-program
-   aria-labelledby="hrm-program-title">
-   <div class="hrm-region-head"><h3 id="hrm-program-title" title="Programa: etapa atual do coordenador (01..07)">PROGRAMA</h3>
-    <span class="pill">{today_total} tarefa(s) hoje</span></div>
+ <section class="hrm-program hrm-program-bar" data-hrm-program
+  aria-labelledby="hrm-program-title">
+  <div class="hrm-program-bar-inner">
+   <span class="hrm-program-label" id="hrm-program-title" title="Programa: etapa atual do coordenador (01..07)">PROGRAMA</span>
    {program_html}
-   {tv_html}
-  </section>
-  <nav class="hrm-peripherals zone-drawer-nav" data-hrm-peripherals
-   data-zone-drawer-nav role="group" aria-label="Periféricos e zonas em drawers">
-   <div class="hrm-region-head"><h3 title="Periféricos: painéis e gavetas de apoio">PERIFÉRICOS</h3></div>
-   <div class="hrm-peripheral-buttons">
-    <button type="button" class="btn btn-sm btn-secondary"
-     data-drawer-open="decisions" aria-controls="zone-decisions"
-     aria-expanded="false"><span class="hrm-peripheral-label">Decisões</span> {decision_pill}</button>
-    <button type="button" class="btn btn-sm btn-secondary"
-     data-drawer-open="mentor" aria-controls="zone-decisions"
-     aria-expanded="false"><span class="hrm-peripheral-label">Mentor / Supervisor</span></button>
-    <button type="button" class="btn btn-sm btn-secondary"
-     data-drawer-open="infra" aria-controls="zone-infra"
-     aria-expanded="false"><span class="hrm-peripheral-label">Build/Infra</span>
-     <span class="pill">{_esc(area_lighting['infra'])}</span></button>
-    <button type="button" class="btn btn-sm btn-secondary"
-     data-drawer-open="archive" aria-controls="zone-archive"
-     aria-expanded="false"><span class="hrm-peripheral-label">Arquivo</span>
-     <span class="pill">{archive_count}</span></button>
-    <button type="button" class="btn btn-sm btn-secondary"
-     data-drawer-open="timeline" aria-controls="zone-timeline"
-     aria-expanded="false"><span class="hrm-peripheral-label">Linha do tempo</span>
-     <span class="pill" data-timeline-count-pill>{timeline_count}</span></button>
-    <button type="button" class="btn btn-sm btn-secondary"
-     data-drawer-open="ops" aria-controls="zone-ops"
-     aria-expanded="false"><span class="hrm-peripheral-label">Operação</span>
-     <span class="pill">{today_total}</span></button>
-   </div>
-   <button type="button" class="btn btn-sm btn-secondary hrm-periph-more"
-    data-periph-more data-drawer-open="ops" aria-controls="zone-ops"
-    aria-expanded="false" hidden>Mais</button>
-  </nav>
- </div>
- <footer class="hrm-footer" data-hrm-footer aria-label="Rodapé da sala">
-  <div class="room-tags" aria-label="Resumo da sala" aria-hidden="true" hidden>
-   <span class="tag board-tag"></span>
-   <span class="tag door-tag"></span>
-   <span class="tag jar-tag"></span>
   </div>
-  {meters_html}
-  <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span>
-  {_scene_legend_html()}
- </footer>
+ </section>
  <section class="room-zone zone-drawer seat-drawer"
   id="zone-seat" data-zone-drawer="seat" role="dialog"
   aria-modal="true" aria-labelledby="area-seat-title" hidden>
@@ -3009,23 +2960,76 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   data-zone-drawer="ops" role="dialog" aria-modal="true"
   aria-labelledby="area-ops-title" hidden>
   <div class="zone-head"><h3 id="area-ops-title">Operação</h3>
-   <div class="zone-head-actions"><span class="pill">tarefas · orçamento · backlog</span>
+   <div class="zone-head-actions"><span class="pill {'warn' if paused else 'ok'}">{zone_pill}</span>
     <button type="button" class="btn-icon zone-drawer-close"
      data-drawer-close aria-label="Fechar Operação">✕</button></div></div>
-  <div class="ops-seats" data-ops-seats>
-   <h4>Todos os assentos</h4>
-   <ul class="ops-seat-list">{"".join(ops_seat_items)}</ul>
-  </div>
-  <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
-  <div id="attention-region" data-region="attention">{attention}</div>
+
+  <details class="drawer-section" open>
+   <summary class="drawer-section-summary">Resumo</summary>
+   <div class="drawer-section-body">
+    <div id="usage-region" data-region="usage" class="hud-usage ops-usage">{usage_bar}</div>
+    <div class="ops-meters">{meters_html}</div>
+   </div>
+  </details>
+
+  <details class="drawer-section">
+   <summary class="drawer-section-summary">Comandos e fluxo</summary>
+   <div class="drawer-section-body">
+    <div class="hrm-commands" data-hrm-commands aria-label="Tiles de comando">
+     {commands_html}
+    </div>
+    {io_html}
+   </div>
+  </details>
+
+  <details class="drawer-section" open>
+   <summary class="drawer-section-summary">Tarefas de hoje</summary>
+   <div class="drawer-section-body">
+    <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
+   </div>
+  </details>
+
+  <details class="drawer-section">
+   <summary class="drawer-section-summary">Atenção, fila e backlog</summary>
+   <div class="drawer-section-body">
+    <div id="attention-region" data-region="attention">{attention}</div>
+    <div id="budget-region" data-region="budget">{budget}</div>
+    <div id="queue-region" data-region="queue">{queue_block}</div>
+    {backlog}
+    <div id="prs-region" data-region="prs">{prs}</div>
+   </div>
+  </details>
+
+  <details class="drawer-section">
+   <summary class="drawer-section-summary">Assentos</summary>
+   <div class="drawer-section-body">
+    <div class="ops-seats" data-ops-seats>
+     <ul class="ops-seat-list">{"".join(ops_seat_items)}</ul>
+    </div>
+   </div>
+  </details>
+
+  <details class="drawer-section">
+   <summary class="drawer-section-summary">Ferramentas</summary>
+   <div class="drawer-section-body ops-tools">
+    <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="mentor" aria-controls="zone-decisions" aria-expanded="false">Mentor / Supervisor</button>
+    <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="infra" aria-controls="zone-infra" aria-expanded="false">Build / Infra</button>
+    <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="archive" aria-controls="zone-archive" aria-expanded="false">Arquivo</button>
+    <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="timeline" aria-controls="zone-timeline" aria-expanded="false">Linha do tempo</button>
+    <a class="btn btn-sm btn-secondary" href="/atencao">Página Atenção</a>
+    <a class="btn btn-sm btn-secondary" href="/projetos">Projetos</a>
+   </div>
+  </details>
+
+  <details class="drawer-section">
+   <summary class="drawer-section-summary">Missões e resultados</summary>
+   <div class="drawer-section-body">
+    <div id="ops-lazy-body" data-lazy-fragment="ops" data-project-id="{_esc(project_id)}">
+     <p class="empty">Carregando missões e resultados…</p>
+    </div>
+   </div>
+  </details>
   <div id="panel-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
-  <div id="budget-region" data-region="budget">{budget}</div>
-  <div id="queue-region" data-region="queue">{queue_block}</div>
-  {backlog}
-  <div id="prs-region" data-region="prs">{prs}</div>
-  <div id="ops-lazy-body" data-lazy-fragment="ops" data-project-id="{_esc(project_id)}">
-   <p class="empty">Carregando missões e resultados…</p>
-  </div>
  </section>
 </section>"""
 
@@ -3683,13 +3687,14 @@ def _config_badges_html(snap: dict) -> str:
 
 def _decisions_block(snap: dict, decisions: list[dict],
                      allowed: bool = True) -> str:
-    cards = []
+    attention_cards = []
+    info_cards = []
     for index, decision in enumerate(decisions):
         kind = str(decision.get("kind") or "")
         severity = str(decision.get("severity") or "warn")
         badge_class = _severity_badge_class(severity)
         actions = decision.get("actions") or []
-        meta_bits = [str(decision.get("kind_label") or "")]
+        meta_bits = []
         age = decision.get("age_seconds")
         if age is not None:
             try:
@@ -3703,7 +3708,7 @@ def _decisions_block(snap: dict, decisions: list[dict],
         summary = str(decision.get("summary") or "")
         if kind == "question" and isinstance(
                 decision.get("question"), dict):
-            cards.append(_question_card(
+            attention_cards.append(_question_card(
                 decision["question"], index, allowed=allowed))
             continue
         actions_html = ""
@@ -3772,7 +3777,7 @@ def _decisions_block(snap: dict, decisions: list[dict],
                     '<div class="card-actions"><button type="submit" '
                     'class="btn btn-sm btn-success">Retomar fila</button>'
                     '</div></form>')
-        cards.append(
+        card_html = (
             f'<li class="attention-card decision-card decision-{_esc(kind)} '
             f'severity-{_esc(severity)}">'
             f'<div class="card-top"><span class="badge {_esc(badge_class)}">'
@@ -3781,52 +3786,64 @@ def _decisions_block(snap: dict, decisions: list[dict],
             f'<p class="card-title">{_esc(title)}</p>'
             f'<p class="meta">{_esc(summary)}</p>'
             f'{actions_html}</li>')
+        if _decision_is_attention(decision):
+            attention_cards.append(card_html)
+        else:
+            info_cards.append(card_html)
     archive = ""
     if allowed:
         archive = (
+            '<details class="drawer-section decisions-maintenance">'
+            '<summary class="drawer-section-summary">Manutenção</summary>'
+            '<div class="drawer-section-body maintenance-actions">'
             '<form method="post" action="/approve-batch" '
             'class="batch-form" data-confirm="Aprovar em lote até o limite '
             'de propostas de baixo risco elegíveis? Aprovação individual '
             'continua para risco, termos de escalação ou fora da política." '
             'data-confirm-kind="">'
-            '<label for="batch-max-items">Lote (máx. 5)</label>'
-            '<input id="batch-max-items" type="number" name="max_items" '
-            'min="1" max="5" value="3" inputmode="numeric">'
-            '<div class="card-actions"><button type="submit" '
-            'class="btn btn-sm">Aprovar em lote</button></div></form>'
-            '<form method="post" action="/archive-artifacts" '
+            '<label class="batch-label" for="batch-max-items">Aprovar em lote</label>'
+            '<span class="batch-meta">máx. 5</span>'
+            '<input id="batch-max-items" class="batch-input" type="number" name="max_items" '
+            'min="1" max="5" value="3" inputmode="numeric" aria-label="Quantidade máxima do lote">'
+            '<button type="submit" class="btn btn-sm">Aprovar lote</button></form>'
+            '<form method="post" action="/archive-artifacts" class="archive-form" '
             'data-confirm="Arquivar artefatos concluídos/órfãos antigos? '
             'Nada será apagado; os arquivos vão para *-arquivo/." '
             'data-confirm-kind="">'
-            '<div class="card-actions"><button type="submit" '
-            'class="btn btn-sm btn-secondary">Arquivar concluídos</button>'
-            '</div></form>')
+            '<button type="submit" class="btn btn-sm btn-secondary">Arquivar concluídos</button>'
+            '</form></div></details>')
     count = len(decisions)
     attention_count = _decision_attention_count(decisions)
     info_count = count - attention_count
     pill_parts = []
     if attention_count:
+        n = attention_count
         pill_parts.append(
-            f'<span class="pill warn">{attention_count} '
-            'decisão(ões)</span>')
+            f'<span class="pill warn">{n} {"decisão" if n == 1 else "decisões"}</span>')
     if info_count:
+        n = info_count
         pill_parts.append(
-            f'<span class="pill info">{info_count} aviso(s)</span>')
+            f'<span class="pill info">{n} {"aviso" if n == 1 else "avisos"}</span>')
     if not pill_parts:
         pill_parts.append('<span class="pill ok">0</span>')
     pills = "".join(pill_parts)
-    if cards:
-        body = f'<ul class="attention-list">{"".join(cards)}</ul>'
+    if attention_cards:
+        body = f'<ul class="attention-list">{"".join(attention_cards)}</ul>'
     else:
-        state = "Fila pausada." if snap.get("paused") else "Fila ativa."
-        body = (f'<p class="empty">Nada aguardando decisão agora. '
-                f'{state}</p>')
+        body = '<p class="empty">Nada precisa de você agora.</p>'
+    info_block = ""
+    if info_cards:
+        info_block = (
+            '<details class="drawer-section decisions-info">'
+            f'<summary class="drawer-section-summary">Avisos ({len(info_cards)})</summary>'
+            '<div class="drawer-section-body">'
+            f'<ul class="attention-list">{"".join(info_cards)}</ul></div></details>')
     return (
         '<div class="attention-block decisions-block" id="decisions-block" '
         'aria-labelledby="decisions-title">'
         '<h3 id="decisions-title"><span>O que precisa de mim agora</span>'
         f'<span class="decision-pills">{pills}</span></h3>'
-        f'{body}<div class="decisions-footer">{archive}</div></div>')
+        f'{body}{info_block}{archive}</div>')
 
 
 # ------------------------------------------------- AUTO-6 mentor determinístico
@@ -4443,13 +4460,11 @@ def _mentor_intent_form_html(project: dict | None, snap: dict,
             f'{intents_count} intenção(ões) aguardando encaminhamento na '
             'Mesa de Decisões.</p>')
     return (
-        '<div class="mentor-bridge" data-mentor-bridge="coordinator">'
-        '<h5>Intenção para o coordenador</h5>'
-        '<p class="hint">Da conversa pode nascer uma intenção. Ela vira '
-        'um cartão na Mesa de Decisões; nada é enfileirado nem enviado '
-        'ao coordenador sem outro clique humano com confirmação e as '
-        'validações de segurança (missão, risco, escalação, PAUSED, '
-        'orçamento, trava de paths/WIP e dedup).</p>'
+        '<details class="mentor-bridge drawer-section" data-mentor-bridge="coordinator">'
+        '<summary class="drawer-section-summary">Registrar intenção no coordenador</summary>'
+        '<div class="drawer-section-body">'
+        '<p class="hint">Cria um cartão na Mesa de Decisões. Nada é '
+        'enfileirado sem clique humano de encaminhamento + aprovação.</p>'
         f'{count_html}'
         '<form method="post" action="/mentor-intent" class="mentor-form" '
         'data-mentor-intent-form>'
@@ -4470,15 +4485,11 @@ def _mentor_intent_form_html(project: dict | None, snap: dict,
         '— arquivos ou diretórios</label>'
         '<input id="mentor-intent-paths" name="paths" type="text" '
         'placeholder="ex.: docs/operations/X.md" autocomplete="off"></div>'
-        '<p class="hint">Escolha uma proposta existente ou um item do '
-        'backlog (e escopo, se precisar) para o encaminhamento ser '
-        'validável; sem alvo a intenção fica registrada, mas o '
-        'encaminhamento é recusado. O coordenador só é acionado no '
-        'clique explícito do cartão e a proposta gerada ainda exige '
-        'aprovação humana separada.</p>'
+        '<p class="hint">Escolha proposta ou item do backlog (e escopo, se '
+        'precisar). Sem alvo válido, o encaminhamento é recusado.</p>'
         '<div class="card-actions"><button type="submit" '
         'class="btn btn-sm btn-secondary">Salvar intenção na Mesa de '
-        'Decisões</button></div></form></div>')
+        'Decisões</button></div></form></div></details>')
 
 
 def _mentor_html(snap: dict, project: dict | None = None, *,
@@ -7369,30 +7380,28 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
 
 
 def _attention_strip_html(snap: dict, project: dict | None = None, *,
-                          attention_items: list[dict] | None = None) -> str:
-    """HUD compacto de atenção do landing (inclui intenções do mentor).
-
-    Uma linha no topo: ``N precisa de você`` discreto quando 0 e destacado
-    quando há pendência; intenções do mentor e PAUSED só ocupam espaço
-    quando existem. Mantém ``aria-live`` para anunciar novos itens.
-    """
+                          attention_items: list[dict] | None = None,
+                          extra_action: str = "") -> str:
+    """HUD compacto de atenção real (sem info) + ação opcional (ex.: Operação)."""
     items = attention_items if isinstance(attention_items, list) else \
         _project_attention_items(project, snap or {}) if project else []
-    items = [item for item in items if isinstance(item, dict)]
+    items = [item for item in items if isinstance(item, dict)
+             and item.get("kind") != "config_alert"
+             and item.get("severity") != "info"]
     mentor_count = sum(1 for item in items
                        if item.get("kind") == "mentor_intent")
     paused = bool((snap or {}).get("paused"))
     count = len(items)
     count_cls = "warn" if count else "calm"
-    count_noun = "item precisa" if count == 1 else "itens precisam"
-    count_label = f"{count} {count_noun} de você"
+    count_noun = "decisão precisa" if count == 1 else "decisões precisam"
+    count_label = f"{count} {count_noun} de você" if count else "Nada precisa de você"
     count_button = (
         f'<button type="button" class="hud-attention-btn {count_cls}" '
         f'data-attention-count="{count}" data-drawer-open="decisions" '
-        f'aria-label="{_esc(count_label)}. Abrir Mesa de Decisões" '
-        f'title="{_esc(count_label)} — abrir Mesa de Decisões">'
-        f'<span class="hud-attention-number">{count}</span> '
-        f'<span class="hud-attention-text">{"item precisa de você" if count == 1 else "itens precisam de você"}</span></button>')
+        f'aria-label="{_esc(count_label)}. Abrir Decisões" '
+        f'title="{_esc(count_label)} — abrir Decisões">'
+        f'<span class="hud-attention-number">{"" if count == 0 else count}</span> '
+        f'<span class="hud-attention-text">{"Nada precisa de você" if count == 0 else ("decisão precisa de você" if count == 1 else "decisões precisam de você")}</span></button>')
     mentor_pill = ""
     if mentor_count:
         mentor_pill = (
@@ -7435,16 +7444,15 @@ def _attention_strip_html(snap: dict, project: dict | None = None, *,
             items_html += (f'<a class="attention-strip-more" href="/atencao">'
                            f'+{len(items) - len(rows)}</a>')
     else:
-        items_html = ('<span class="sr-only" data-attention-empty>'
-                      'Nada aguardando decisão agora.</span>')
+        items_html = ''
+    action_html = extra_action or ''
     return (
         f'<section class="attention-strip project-hud-attention '
         f'{"has-attention" if count else "is-calm"}" data-attention-strip '
-        f'data-mentor-intents="{mentor_count}" aria-label="Atenção agora" '
-        f'aria-live="polite">'
+        f'data-mentor-intents="{mentor_count}" aria-label="Atenção agora">'
         '<div class="attention-strip-head">'
         '<span class="attention-strip-label">Atenção agora</span>'
-        f'{count_button}{mentor_pill}{paused_pill}</div>'
+        f'{count_button}{mentor_pill}{paused_pill}{action_html}</div>'
         f'{items_html}</section>')
 
 
@@ -7818,6 +7826,27 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
  overflow-wrap:anywhere}
 .attention-card .card-actions{display:flex;flex-wrap:wrap;gap:.4rem;
  margin-top:.55rem;align-items:center}
+.decisions-maintenance{margin-top:.75rem}
+.batch-form,.archive-form{display:flex;flex-wrap:wrap;gap:.45rem;
+ align-items:flex-end}
+.batch-label{font-size:.8rem;font-weight:700;color:var(--muted)}
+.batch-meta{font-size:.75rem;color:var(--muted);padding-bottom:.55rem}
+.batch-input{width:4.5rem;min-width:4.5rem;min-height:2.75rem;
+ padding:.45rem .5rem;border-radius:8px;border:1px solid var(--line);
+ background:#0c1420;color:var(--text);font:inherit}
+.decisions-maintenance .btn{min-height:2.75rem}
+.decisions-footer{margin-top:0}
+.drawer-section{border:1px solid var(--line);border-radius:10px;background:var(--bg-elev);margin:.6rem 0}
+.drawer-section-summary{cursor:pointer;padding:.6rem .75rem;font-size:.82rem;font-weight:700;color:var(--text);list-style:none;display:flex;align-items:center;gap:.4rem;min-height:2.75rem}
+.drawer-section-summary::-webkit-details-marker{display:none}
+.drawer-section-summary::before{content:"▸";color:var(--muted);font-size:.75rem;flex:none}
+.drawer-section[open]>.drawer-section-summary::before{content:"▾"}
+.drawer-section-body{padding:0 .75rem .75rem}
+.ops-tools{display:flex;flex-wrap:wrap;gap:.45rem}
+.ops-tools .btn{min-height:2.75rem}
+.ops-meters{margin-top:.45rem}
+.hud-ops-btn{margin-left:auto;min-height:2.25rem;white-space:nowrap}
+.decisions-maintenance .drawer-section-body,.maintenance-actions{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:flex-end}
 .attention-card details{margin-top:.35rem}
 .attention-card details summary{font-size:.82rem;font-weight:600;
  color:var(--accent-soft);cursor:pointer}
@@ -7961,10 +7990,15 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
  z-index:70;background:#0d1622;border-left:1px solid var(--line-strong);
  box-shadow:-14px 0 40px #0008;padding:1rem;overflow:auto;border-radius:0}
 .zone-drawer.open{display:block}
+.zone-drawer.lighting-on,.zone-drawer.lighting-dim,.zone-drawer.lighting-warn,
+.zone-drawer.lighting-locked,.zone-drawer.lighting-off{opacity:1;filter:none}
 #zone-drawer-backdrop{position:fixed;inset:0;background:rgba(4,8,14,.66);
  z-index:60}
 body.zone-drawer-open{overflow:hidden}
 .zone-drawer-close{flex:none}
+.zone-drawer .zone-head{position:sticky;top:-1rem;z-index:5;background:#0d1622;padding:1rem 0 .65rem;margin:-1rem 0 .65rem;border-bottom:1px solid var(--line)}
+.zone-drawer .zone-head h3{margin:0}
+.zone-drawer [id]{scroll-margin-top:5rem}
 #scene-region{margin-bottom:.85rem}
 @media(max-width:720px){
  .zone-drawer{width:100vw}
@@ -9695,7 +9729,7 @@ PAGE_JS = r"""
   }
   function updateAttentionBadges(decisions) {
     if (!decisions || typeof decisions !== 'object') return;
-    const count = Number(decisions.attention_count || decisions.count || 0);
+    const count = Number(decisions.attention_count != null ? decisions.attention_count : (decisions.count || 0));
     const zero = count <= 0;
     $$('[data-nav-attention]').forEach(el => {
       el.textContent = String(count);
@@ -9704,12 +9738,11 @@ PAGE_JS = r"""
     const btn = $('[data-attention-count]');
     if (btn) {
       btn.dataset.attentionCount = String(count);
-      const noun = count === 1 ? 'item precisa' : 'itens precisam';
-      const label = count + ' ' + noun + ' de você';
+      const label = count === 0 ? 'Nada precisa de você' : (count + ' ' + (count === 1 ? 'decisão precisa' : 'decisões precisam') + ' de você');
       const num = btn.querySelector('.hud-attention-number');
-      if (num) num.textContent = String(count);
+      if (num) num.textContent = count === 0 ? '' : String(count);
       const txt = btn.querySelector('.hud-attention-text');
-      if (txt) txt.textContent = count === 1 ? 'item precisa de você' : 'itens precisam de você';
+      if (txt) txt.textContent = count === 0 ? 'Nada precisa de você' : (count === 1 ? 'decisão precisa de você' : 'decisões precisam de você');
       btn.classList.toggle('warn', count > 0);
       btn.classList.toggle('calm', count <= 0);
       btn.setAttribute('aria-label', label + '. Abrir Mesa de Decisões');
@@ -10480,9 +10513,9 @@ SHELL_CSS = r"""
 }
 .project-room[data-office-first="1"].hrm-floor{display:grid;height:100%;
  min-height:0;max-height:100%;overflow:hidden;flex:1 1 auto;gap:.5rem;
- padding:.5rem .6rem;grid-template-columns:minmax(0,1fr) minmax(14rem,19rem);
+ padding:.5rem .6rem;grid-template-columns:minmax(0,1fr);
  grid-template-rows:auto minmax(0,1fr) auto;
- grid-template-areas:"hud hud" "rails side" "footer footer"}
+ grid-template-areas:"hud" "rails" "program"}
 .hrm-hud{grid-area:hud;margin:0;min-height:0;padding:.25rem .5rem;
  gap:.45rem;flex-wrap:nowrap;overflow:hidden}
 .hrm-hud #attention-strip-region{flex:1 1 auto;min-width:0;display:flex;
@@ -10582,8 +10615,17 @@ SHELL_CSS = r"""
  text-overflow:ellipsis;min-width:0}
 .project-room.hrm-floor[data-office-first="1"] > .hrm-hud{grid-area:hud}
 .project-room.hrm-floor[data-office-first="1"] > .hrm-rails{grid-area:rails}
-.project-room.hrm-floor[data-office-first="1"] > .hrm-side{grid-area:side}
-.project-room.hrm-floor[data-office-first="1"] > .hrm-footer{grid-area:footer}
+.project-room.hrm-floor[data-office-first="1"] > .hrm-program-bar{grid-area:program}
+.hrm-program-bar{display:flex;align-items:center;min-height:0;overflow:hidden;
+ padding:.35rem .55rem;border:1px solid var(--line);border-radius:var(--radius-sm);
+ background:var(--bg-elev-2)}
+.hrm-program-bar-inner{display:flex;align-items:center;gap:.65rem;min-width:0;
+ width:100%;overflow:hidden}
+.hrm-program-bar .hrm-program-label{font-size:clamp(.72rem,.35vw + .66rem,.8rem);
+ font-weight:700;letter-spacing:.04em;color:var(--muted);white-space:nowrap;flex:none}
+.hrm-program-bar .hrm-program-machine{min-width:0;overflow:hidden}
+.hrm-mobile-actions{display:none;gap:.5rem;align-items:center;margin:0 0 .45rem}
+.hrm-mobile-actions .btn{min-height:2.75rem}
 @media(max-width:1199px) and (min-width:720px){
  body[data-page="project"] .app-main{padding:0 .65rem .35rem}
  body[data-page="project"] .app-main .topbar{margin:.3rem 0 .22rem}
@@ -10774,20 +10816,11 @@ SHELL_CSS = r"""
  .hrm-commands .cmd-code{font-size:.75rem}
  .hrm-commands .cmd-body{flex-direction:column;align-items:center;gap:0}
  .hrm-commands .cmd-count{font-size:.78rem}
- .hrm-mobile-active{display:flex;align-items:center;gap:.3rem;
-  min-height:2.25rem;padding:.2rem .35rem;border:1px solid var(--line);
-  border-radius:8px;background:var(--bg);font-size:.75rem;
-  margin-bottom:.22rem;min-width:0;overflow:hidden}
- .hrm-mobile-active-text{display:flex;flex-direction:column;min-width:0;
-  flex:1 1 auto;font-size:.75rem;line-height:1.12;overflow:hidden}
- .hrm-mobile-active-text .mono{white-space:nowrap;overflow:hidden;
-  text-overflow:ellipsis}
- .hrm-mobile-active-meta{color:var(--muted);white-space:nowrap;
-  overflow:hidden;text-overflow:ellipsis}
- .hrm-mobile-active .btn{min-height:2.75rem;padding:.15rem .45rem;
+ .hrm-mobile-actions{display:flex;align-items:center;gap:.35rem;
+  min-height:2.75rem;padding:.2rem 0;margin-bottom:.25rem;min-width:0}
+ .hrm-mobile-actions .btn{min-height:2.75rem;padding:.2rem .55rem;
   flex:none;font-size:.75rem}
- .hrm-mobile-active .mobile-room-toggle{display:inline-flex;width:auto;
-  margin:0;min-height:2.75rem}
+ .hrm-mobile-actions .mobile-room-toggle,.hrm-mobile-actions [data-drawer-open="ops"]{display:inline-flex;align-items:center}
  .seat-mobile-list{display:grid;gap:.28rem;margin:0 0 .2rem}
  .seat-mobile-list .seat-mobile-card:nth-child(n+3){display:none}
  .seat-mobile-card{padding:.3rem .38rem;gap:.35rem;align-items:center}
@@ -10801,8 +10834,8 @@ SHELL_CSS = r"""
  .seat-mobile-actions{gap:.22rem;margin-top:.12rem}
  .seat-mobile-actions .btn{min-height:2.75rem;padding:.18rem .35rem;
   font-size:.75rem;flex:1 1 auto}
- .mobile-room-toggle{min-height:2.75rem;margin:.12rem 0 0;padding:.15rem .45rem;
-  font-size:.75rem;width:100%}
+ .mobile-room-toggle{min-height:2.75rem;margin:0;padding:.15rem .45rem;
+  font-size:.75rem}
  .project-room[data-office-first="1"] .hrm-rails.room-open .hrm-floor-grid.station-floor{
   min-height:8rem;max-height:38vh;overflow:auto}
  .hrm-side{flex:none;gap:.22rem;overflow:visible}
@@ -11224,7 +11257,7 @@ SHELL_CSS = r"""
  .seat-mobile-actions .btn[data-live-mission]::before{content:"▶"}
  .seat-mobile-actions .btn:not([data-live-mission])::before{content:"▶";opacity:.45}
  .seat-mobile-actions .btn[data-seat-open]::before{content:"▤"}
- .hrm-rails.room-open .hrm-mobile-active .mobile-room-toggle{border-color:var(--accent-soft)}
+ .hrm-rails.room-open .mobile-room-toggle{border-color:var(--accent-soft)}
 }
 
 @media(min-width:720px) and (max-width:1199px) and (min-height:900px){

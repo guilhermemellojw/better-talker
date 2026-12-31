@@ -344,3 +344,13 @@ OpenChamber) e pensar em PWA.
 - **Legibilidade/UX (pontos tocados):** pluralização PT-BR no HUD de atenção
   ("1 item precisa..." / "N itens precisam..."), alinhada no JS de refresh.
 - **Sem regressão:** lazy-load/refresh incremental preservados (C.1/C.2).
+
+## UX panel-clean (fatia segura, 2026-03-31)
+
+- Sala (home) limpa: HUD só com atenção real (avisos info não contam como “precisa de você”) + ação única “Operação”; palco/sala isométrica e programa em barra única; removidos da home os tiles READ/COMPILE/REVIEW/PATCH/PUBLISH, IN/OUT, periféricos/rodapé e Tasks TV.
+- “Ver sala”/Operação móveis permanecem como ações explícitas (sem bloco “Missão ativa” na home).
+- Drawer Operação consolidado: Resumo (uso/meters), Comandos e fluxo, Tarefas de hoje, Atenção/fila/backlog, Assentos, Ferramentas, Missões e resultados (lazy `/api/panel-fragment?name=ops`).
+- Drawers: opacidade/overlay saneados (sem ghosting), cabeçalho sticky, seções em `<details>` recolhíveis.
+- Mesa de Decisões: decisões reais separadas de “Avisos informativos”; manutenção (lote/arquivar) recolhida; plural PT-BR corrigido.
+- Mentor: “Registrar intenção” recolhido por padrão; “Fatos consultados” permanece em `<details>`.
+- Sem merge/restart; sem mutação de state/config/units/locks.

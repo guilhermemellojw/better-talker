@@ -1919,9 +1919,10 @@ class OfficeRoomsTest(unittest.TestCase):
         self.assertIn("data-ops-status", room)
         self.assertIn("coord_ops.py", room)
         self.assertIn("/api/ops-status?project=bt", room)
-        self.assertIn('class="scene-legend"', room)
-        for level in ("on", "dim", "warn", "locked", "off"):
-            self.assertIn(f'<li data-lighting="{level}">', room)
+        # home limpa: legenda visual sai da sala principal; drawers/zonas permanecem
+        self.assertNotIn('class="scene-legend"', room)
+        for drawer in ("decisions", "infra", "archive", "ops"):
+            self.assertIn(f'data-zone-drawer="{drawer}"', room)
         self.assertIn('class="panel scene-panel project-room hrm-floor lighting-warn"',
                       room)
         self.assertIn('data-lighting="warn"', room)
@@ -2374,7 +2375,7 @@ class PolishObservabilityTest(unittest.TestCase):
             self._snap(), decisions, allowed=True)
         self.assertIn("severity-info", block)
         self.assertIn("badge info", block)
-        self.assertIn("aviso(s)", block)
+        self.assertTrue("aviso" in block.lower())
         self.assertNotIn("decision(ões)", block.replace("decisão(ões)", ""))
         # prédio não fica em warn por causa apenas desse aviso
         with tempfile.TemporaryDirectory() as tmp:
@@ -3391,14 +3392,16 @@ class OfficeFirstLandingTest(unittest.TestCase):
             # intenção do mentor nasceu no HUD/attention global
             self.assertIn("Intenção do mentor", page)
             self.assertIn("Mentor / Supervisor", page)
-            # palco HRM único; HUD compacto no topo e auxiliares em drawer
+            # palco HRM único; HUD compacto no topo e Operação como drawer
             self.assertIn('data-hrm-floor="1"', page)
             self.assertIn('data-hrm-hud', page)
             self.assertIn('data-hrm-rails', page)
             self.assertIn('data-hrm-program', page)
-            self.assertIn('data-hrm-peripherals', page)
-            self.assertIn('data-hrm-footer', page)
+            self.assertIn('data-drawer-open="ops"', page)
             self.assertLess(page.find('data-hrm-hud'), page.find('data-hrm-rails'))
+            # home limpa: sem periféricos/rodapé/usage no HUD
+            self.assertNotIn('data-hrm-peripherals', page)
+            self.assertNotIn('data-hrm-footer', page)
             # drawers começam fechados (atributo hidden)
             decision_part = page.split('id="zone-decisions"', 1)[1]                 .split(">", 1)[0]
             self.assertIn("hidden", decision_part)
@@ -3426,7 +3429,7 @@ class OfficeFirstLandingTest(unittest.TestCase):
             self.assertIn("Intenção do mentor", card)
             empty = coord_panel._attention_strip_html(
                 {"paused": False}, bt, attention_items=[])
-            self.assertIn("Nada aguardando decisão agora", empty)
+            self.assertIn("Nada precisa de você", empty)
             self.assertIn('data-mentor-intents="0"', empty)
             self.assertIn("data-attention-count", empty)
 
@@ -3898,7 +3901,7 @@ class OfficeCorteBTest(unittest.TestCase):
                     'data-task-mission-id="MISS-QUEUE-TV"',
                     'data-task-state="QUEUED"',
                     'data-task-state="MODEL_LIMITED"',
-                    "aprovado", "data-tasks-tv", "data-tasks-tv-row",
+                    "aprovado",
                     'data-task-mission-id="MISS-TV-001"'):
                 self.assertIn(needle, body, needle)
             self.assertIn('data-hrm-rails', body)
@@ -3944,8 +3947,8 @@ class OfficeCorteBTest(unittest.TestCase):
                 self.assertIn(marker, room, marker)
             self.assertIn(">⌨<", room)
             self.assertIn(">⚠<", room)
-            self.assertIn("data-tasks-tv", room)
-            self.assertIn("Tasks TV", room)
+            # home limpa: Tasks TV não fica na sala principal; dados seguem em API
+            self.assertNotIn('data-tasks-tv', room)
             css = coord_panel.PAGE_CSS
             for marker in (".avatar .hair", ".avatar .face",
                            ".avatar .arms", "@keyframes type",
@@ -4909,7 +4912,7 @@ class HandlerHttpTest(unittest.TestCase):
                        'data-drawer-open="timeline"',
                        'data-drawer-section-switch="mentor"',
                        'data-lazy-fragment="timeline"',
-                       'id="zone-timeline"', 'data-tasks-tv',
+                       'id="zone-timeline"',
                        'data-seat-dossier'):
             self.assertIn(needle, body, needle)
         status, frag = self.get("/api/panel-fragment?project=bt&name=timeline")
@@ -4937,12 +4940,14 @@ class HandlerHttpTest(unittest.TestCase):
         agents = json.loads(body)
         self.assertIn("tasks_tv", agents)
         status, body = self.get("/?project=bt")
-        for needle in ("data-region=\"tasks-board\"", "data-tasks-tv",
-                       "data-tasks-tv-row", 'data-doll="rich"',
+        for needle in ("data-region=\"tasks-board\"",
+                       'data-doll="rich"',
                        "data-doll-prop", 'class="hair"',
                        'class="face"', 'data-seat-open="worker-1"',
                        'data-seat-detail="worker-1"'):
             self.assertIn(needle, body, needle)
+        # home limpa: Tasks TV não fica na página; API continua expondo
+        self.assertNotIn("data-tasks-tv", body)
         # sem tarefas de hoje, o quadro vazio não ocupa espaço
         self.assertNotIn("data-task-column", body)
         self.assertEqual(
@@ -5343,9 +5348,8 @@ class OfficeCorteE1Test(unittest.TestCase):
         self.assertIn('data-attention-strip', empty)
         self.assertIn('hud-attention-btn calm', empty)
         self.assertIn('data-attention-count="0"', empty)
-        self.assertIn('0</span> <span class="hud-attention-text">itens precisam de você',
-                      empty)
-        self.assertIn('data-attention-empty', empty)
+        self.assertIn('Nada precisa de você', empty)
+        self.assertNotIn('data-attention-empty', empty)
         self.assertNotIn('Nada aguardando decisão agora</p>', empty)
         item = {"kind": "proposal", "kind_label": "Proposta",
                 "title": "BL-1", "summary": "pronta"}
@@ -5356,6 +5360,13 @@ class OfficeCorteE1Test(unittest.TestCase):
         self.assertIn('data-attention-kind="proposal"', busy)
         self.assertIn('<span class="pill warn hud-paused" '
                       'data-attention-paused>PAUSED</span>', busy)
+        # aviso informativo não entra no HUD de atenção real
+        info = {"kind": "config_alert", "severity": "info", "kind_label": "Info",
+                "title": "Aviso", "summary": "informativo"}
+        calm = coord_panel._attention_strip_html(
+            {"paused": False}, {"id": "bt"}, attention_items=[info])
+        self.assertIn('data-attention-count="0"', calm)
+        self.assertIn('Nada precisa de você', calm)
 
         with tempfile.TemporaryDirectory() as tmp:
             project = self._project(pathlib.Path(tmp))
@@ -5364,11 +5375,13 @@ class OfficeCorteE1Test(unittest.TestCase):
             hud = body.split('data-hrm-hud', 1)[1] \
                 .split('data-hrm-rails', 1)[0]
             self.assertIn('data-project-hud', hud)
-            self.assertIn('data-daily-usage-bar', hud)
-            self.assertIn('id="usage-region" data-region="usage"', hud)
-            self.assertLess(body.find('data-region="usage"'),
-                            body.find('data-hrm-rails'))
-            # badges saíram do fluxo principal e vivem no drawer Build/Infra
+            self.assertIn('data-attention-strip', hud)
+            # usage sai do HUD (home limpa); permanece na Operação
+            self.assertNotIn('id="usage-region"', hud)
+            self.assertGreater(body.find('id="usage-region"'), body.find('id="zone-ops"'))
+            # único ponto de Operação no HUD
+            self.assertIn('data-drawer-open="ops"', hud)
+            # badges/config ficam no drawer Build/Infra
             self.assertEqual(body.count('id="config-region"'), 1)
             self.assertGreater(body.find('id="config-region"'),
                                body.find('id="zone-infra"'))
@@ -5456,22 +5469,17 @@ class OfficeCorteE1Test(unittest.TestCase):
         project = {"id": "bt", "name": "BT", "color": "#3b82f6",
                    "capabilities": {"automation": True, "actions": True}}
         room = coord_panel._agent_scene(snap, project, seats=seats)
-        rails = room[room.index('data-hrm-rails'):room.index('class="hrm-side"')]
         self.assertIn('data-hrm-floor', room)
         self.assertIn('data-hrm-hud', room)
         self.assertIn('data-hrm-program', room)
-        self.assertIn('data-hrm-peripherals', room)
-        self.assertIn('data-hrm-footer', room)
-        self.assertIn('data-hrm-grid', rails)
-        self.assertIn('hrm-worker-tile', rails)
-        self.assertIn('data-hrm-worker="worker-1"', rails)
-        self.assertIn('data-tasks-tv', room)
-        self.assertLess(room.find('data-hrm-program'), room.find('data-tasks-tv'))
-        footer = room[room.index('data-hrm-footer'):room.index('id="zone-seat"')]
-        self.assertIn('class="room-tags"', footer)
-        self.assertIn('board-tag', footer)
-        self.assertIn('class="scene-legend"', footer)
-        # nada de histórico/dossiê/lista de assentos no palco principal
+        self.assertIn('data-hrm-grid', room)
+        self.assertIn('hrm-worker-tile', room)
+        self.assertIn('data-hrm-worker="worker-1"', room)
+        rails = room[room.index('data-hrm-rails'):room.index('id="zone-seat"')]
+        # home limpa: sem TV/periféricos/rodapé no palco principal
+        self.assertNotIn('data-tasks-tv', room)
+        self.assertNotIn('data-hrm-peripherals', room)
+        self.assertNotIn('data-hrm-footer', room)
         self.assertNotIn('id="seat-status"', rails)
         self.assertNotIn('data-seat-timeline', rails)
         self.assertNotIn('data-seat-dossier', rails)
@@ -5479,9 +5487,7 @@ class OfficeCorteE1Test(unittest.TestCase):
         self.assertIn('Ver sala', rails)
         self.assertIn('class="seat-mobile-list"', rails)
         self.assertIn('data-mobile-seat="worker-1"', rails)
-        for action in ('>Modelo</button>', '>Sessão</button>',
-                       '>Dossiê</button>'):
-            self.assertIn(action, rails, action)
+        self.assertIn('data-drawer-open="ops"', rails)
         drawer = room[room.index('id="zone-seat"'):]
         self.assertIn('data-zone-drawer="seat"', drawer)
         self.assertIn('id="seat-status"', drawer)
@@ -5592,8 +5598,7 @@ class OfficeCorteE1BTest(unittest.TestCase):
                 self._snap(), project, seats=seats)
         for marker in (
                 'data-hrm-floor="1"', 'data-hrm-hud', 'data-hrm-program',
-                'data-hrm-rails', 'data-hrm-peripherals', 'data-hrm-footer',
-                'TRILHOS · OPERÁRIOS', 'PROGRAMA', 'PERIFÉRICOS',
+                'data-hrm-rails', 'TRILHOS · OPERÁRIOS', 'PROGRAMA',
                 'data-hrm-grid', 'hrm-worker-tile',
                 'data-hrm-worker="worker-1"', 'data-hrm-coordination',
                 'data-drawer-open="ops"', 'aria-controls="zone-ops"',
@@ -5605,14 +5610,20 @@ class OfficeCorteE1BTest(unittest.TestCase):
         self.assertIn('data-hrm-palco', room)
         self.assertIn('data-palco-frame', room)
         self.assertIn('polygon points="380,30', room)
-        rails = room[room.index('data-hrm-rails'):room.index('class="hrm-side"')]
+        rails = room[room.index('data-hrm-rails'):room.index('id="zone-seat"')]
         self.assertIn('data-mobile-room-toggle', rails)
         self.assertIn('class="seat-mobile-list"', rails)
         self.assertIn('data-mobile-seat="worker-1"', rails)
+        # home limpa: sem footer/periféricos/usage no HUD; Operação é o único ponto
+        self.assertNotIn('data-hrm-peripherals', room)
+        self.assertNotIn('data-hrm-footer', room)
+        hud = room[room.index('data-hrm-hud'):room.index('data-hrm-rails')]
+        self.assertNotIn('id="usage-region"', hud)
+        self.assertIn('data-attention-strip', hud)
         # auxiliares saíram do fluxo principal e vivem no drawer Operação
         body = coord_panel._project_body_content(self._snap(), project, seats=seats)
         self.assertTrue(body.startswith('<div id="scene-region"'))
-        for region in ('tasks-board', 'attention', 'budget', 'queue', 'prs'):
+        for region in ('tasks-board', 'attention', 'budget', 'queue', 'prs', 'usage'):
             self.assertGreater(body.find(f'data-region="{region}"'),
                                body.find('id="zone-ops"'), region)
         self.assertIn('data-lazy-fragment="ops"', body)
@@ -5621,12 +5632,6 @@ class OfficeCorteE1BTest(unittest.TestCase):
             self.assertIn(f'data-region="{region}"', ops_body, region)
         self.assertNotIn('project-lower', body)
         self.assertIn('id="model-dialog"', body)
-        hud = body[body.index('data-hrm-hud'):body.index('data-hrm-rails')]
-        self.assertIn('data-daily-usage-bar', hud)
-        self.assertIn('data-region="attention-strip"', hud)
-        footer = body[body.index('data-hrm-footer'):body.index('id="zone-seat"')]
-        self.assertIn('class="room-tags"', footer)
-        self.assertIn('class="scene-legend"', footer)
 
     def test_e1b_css_100dvh_overflow_hidden_and_drawers(self):
         css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
@@ -5636,11 +5641,13 @@ class OfficeCorteE1BTest(unittest.TestCase):
                 'body[data-page="project"] #scene-region{flex:1 1 auto;min-height:0',
                 '.project-room[data-office-first="1"].hrm-floor{display:grid;height:100%',
                 'overflow:hidden',
-                '"hud hud" "rails side" "footer footer"',
+                '"hud" "rails" "program"',
                 '.hrm-floor-grid{flex:1 1 auto;min-height:0;min-width:0;display:grid',
                 'background-image:',
-                '.hrm-worker-tile', '.hrm-side', '.hrm-program',
-                '.hrm-peripherals', '.hrm-footer', 'grid-area:rails',
+                '.hrm-worker-tile', '.hrm-program',
+                '.hrm-program-bar', 'grid-area:rails',
+                '.zone-drawer.lighting-on,.zone-drawer.lighting-dim,.zone-drawer.lighting-warn,',
+                '.zone-drawer .zone-head{position:sticky',
                 '@media(max-width:1199px) and (min-width:720px)',
                 '@media(max-width:720px)',
                 'height:auto;max-height:none;overflow:visible',
@@ -5852,16 +5859,11 @@ class OfficeCorteE2Test(unittest.TestCase):
                 self._seat("worker-3", "correcao", "Correção"),
             ]
             room = coord_panel._agent_scene(self._snap(), project, seats=seats)
-            self.assertIn('data-mobile-active-mission', room)
-            self.assertIn('data-active-count="1"', room)
-            self.assertIn("Missão ativa", room)
-            self.assertIn("MISS-RUN", room)
-            active_part = room.split('data-mobile-active-mission', 1)[1] \
-                .split('</div>', 1)[0]
-            self.assertIn('data-mobile-room-toggle', active_part)
-            self.assertIn('Ver sala', active_part)
-            self.assertIn('data-drawer-open="ops"', active_part)
-            self.assertIn("Todos", active_part)
+            # home limpa: ações móveis explícitas (sem bloco Missão ativa)
+            self.assertIn('data-mobile-actions', room)
+            self.assertIn('data-mobile-room-toggle', room)
+            self.assertIn('Ver sala', room)
+            self.assertIn('data-drawer-open="ops"', room)
             ops = room.split('id="zone-ops"', 1)[1]
             self.assertIn('data-ops-seats', ops)
             for seat in ("worker-1", "worker-2", "worker-3"):
@@ -5869,13 +5871,11 @@ class OfficeCorteE2Test(unittest.TestCase):
         css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
         for marker in (
                 'body[data-page="project"]{height:100dvh;max-height:100dvh;overflow:hidden',
-                '.hrm-mobile-active{display:flex',
+                '.hrm-mobile-actions{display:flex',
                 '.seat-mobile-list .seat-mobile-card:nth-child(n+3){display:none}',
                 '.seat-mobile-actions .btn{min-height:2.75rem',
-                '.hrm-mobile-active .btn{min-height:2.75rem',
-                '.hrm-peripheral-buttons .btn{min-height:2.75rem',
                 '.hrm-floor-grid{display:none}',
-                '.hrm-mobile-active .mobile-room-toggle{display:inline-flex'):
+                '.hrm-mobile-actions .mobile-room-toggle,.hrm-mobile-actions [data-drawer-open="ops"]{display:inline-flex'):
             self.assertIn(marker, css, marker)
 
 
@@ -6021,7 +6021,8 @@ class OfficeCorteE3Test(unittest.TestCase):
             self.assertNotIn("READ00", room)
             self.assertNotIn("COMPILE1/1slot", room)
             self.assertIn('class="cmd-detail"', room)
-            self.assertIn('data-periph-more', room)
+            # home limpa: sem periféricos/rodapé; comandos/meters no drawer Operação
+            self.assertNotIn('data-periph-more', room)
             self.assertIn('data-coordination-label>ociosa</span>', room)
             self.assertIn('class="coord-sep"', room)
             self.assertNotIn('class="hrm-tile-caption"', room)
@@ -6172,9 +6173,8 @@ class OfficeCorteE4Test(unittest.TestCase):
         self.assertIn('data-mobile-room-toggle', room)
         self.assertIn('Ver sala', room)
         self.assertIn('data-mobile-seat="worker-1"', room)
-        # tasks tv permanece na moldura PROGRAMA, fora do palco/sobreposição
-        self.assertLess(room.find('data-hrm-program'), room.find('data-tasks-tv'))
-        self.assertNotIn('tasks-tv', room[room.index('data-hrm-palco'):room.index('class="hrm-side"')])
+        # home limpa: sem Tasks TV no palco/programa principal
+        self.assertNotIn('data-tasks-tv', room)
 
     def test_palco_css_matriz_estreita_toggle_e_acoes_compactas(self):
         css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
