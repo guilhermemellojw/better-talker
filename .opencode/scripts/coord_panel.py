@@ -294,35 +294,106 @@ def _audit_append(state_dir: Path, record: dict) -> str | None:
 
 DEFAULT_GITHUB_REPO = "guilhermemellojw/better-talker"
 _PR_STATE_CACHE = {}
+_PR_STATE_TTL_SECONDS = 60.0
+
+
+def _normalize_pr_state(value) -> str:
+    """Tri-estado: open / closed / unknown (nunca None ambíguo)."""
+    text = str(value or "").strip().lower()
+    if text in ("open", "opened"):
+        return "open"
+    if text in ("closed", "merged", "closing"):
+        return "closed"
+    return "unknown"
+
+
+def _pr_number(pr_url) -> str:
+    m = re.search(r"/pull/(\d+)", str(pr_url or ""))
+    return m.group(1) if m else ""
+
+
+def _load_pr_state(pr_url, repo_slug=DEFAULT_GITHUB_REPO) -> str:
+    """Consulta gh pr view e devolve open/closed/unknown (sem exceção)."""
+    if not repo_slug:
+        return "unknown"
+    number = _pr_number(pr_url)
+    if not number:
+        return "unknown"
+    try:
+        out = subprocess.run(
+            ["gh", "pr", "view", number, "--repo", repo_slug,
+             "--json", "state"],
+            capture_output=True, text=True, timeout=15)
+    except Exception:
+        return "unknown"
+    if getattr(out, "returncode", 0) not in (0, None):
+        return "unknown"
+    try:
+        data = json.loads(getattr(out, "stdout", "") or "")
+    except Exception:
+        return "unknown"
+    if not isinstance(data, dict):
+        return "unknown"
+    return _normalize_pr_state(data.get("state"))
+
+
+def _refresh_pr_state(key, pr_url, repo_slug) -> None:
+    try:
+        state = _load_pr_state(pr_url, repo_slug)
+    except Exception:
+        state = "unknown"
+    _PR_STATE_CACHE[key] = (time.time(), _normalize_pr_state(state), False)
 
 
 def _pr_state(pr_url, repo_slug=DEFAULT_GITHUB_REPO):
-    import re
+    """Cache tri-estado com validade; falha/timeout/JSON inválido -> unknown.
+
+    A atualização é em segundo plano para não bloquear o painel; cache
+    expirado devolve unknown (fail-closed) até a nova consulta terminar.
+    """
+    import threading
     if not repo_slug:
-        return None
-    m = re.search(r"/pull/(\d+)", pr_url or "")
-    if not m:
-        return None
-    number = m.group(1)
+        return "unknown"
+    number = _pr_number(pr_url)
+    if not number:
+        return "unknown"
     key = (repo_slug, number)
-    def load():
-        try:
-            out = subprocess.run(
-                ["gh", "pr", "view", number, "--repo", repo_slug,
-                 "--json", "state"],
-                capture_output=True, text=True, timeout=15)
-            return json.loads(out.stdout or "{}").get("state")
-        except Exception:
-            return None
-    return _bg_cached(_PR_STATE_CACHE, key, 60.0, load)
+    now = time.time()
+    entry = _PR_STATE_CACHE.get(key)
+    if isinstance(entry, tuple) and len(entry) >= 3:
+        ts, raw_state, refreshing = entry[0], entry[1], bool(entry[2])
+        cached = _normalize_pr_state(raw_state)
+        if now - float(ts or 0.0) < _PR_STATE_TTL_SECONDS:
+            return cached
+        if not refreshing:
+            _PR_STATE_CACHE[key] = (ts, cached, True)
+            try:
+                threading.Thread(
+                    target=_refresh_pr_state,
+                    args=(key, pr_url, repo_slug), daemon=True).start()
+            except Exception:
+                _PR_STATE_CACHE[key] = (ts, "unknown", False)
+        return "unknown"
+    _PR_STATE_CACHE[key] = (now, "unknown", True)
+    try:
+        threading.Thread(
+            target=_refresh_pr_state,
+            args=(key, pr_url, repo_slug), daemon=True).start()
+    except Exception:
+        _PR_STATE_CACHE[key] = (now, "unknown", False)
+    return "unknown"
 
 
 def _pending_escalations(escalations, repo_slug=DEFAULT_GITHUB_REPO):
-    """Só o que precisa de você: última escalação por PR, PR aberto."""
+    """Só o que precisa de você: última escalação por PR, PR open.
+
+    closed descarta; unknown (gh falhou/timeout/JSON inválido/cache expirado)
+    não vira decisão pendente (fail-closed).
+    """
     seen_pr = set()
     pending = []
     for e in escalations:  # já vem da mais nova pra mais antiga
-        data = e["data"] or {}
+        data = e.get("data") or {}
         pr_url = data.get("pr_url")
         if pr_url:
             if pr_url in seen_pr:
@@ -330,7 +401,7 @@ def _pending_escalations(escalations, repo_slug=DEFAULT_GITHUB_REPO):
             seen_pr.add(pr_url)
             if "CI vermelho" in str(data.get("reason") or ""):
                 continue
-            if _pr_state(pr_url, repo_slug) not in (None, "OPEN"):
+            if _normalize_pr_state(_pr_state(pr_url, repo_slug)) != "open":
                 continue
         pending.append(e)
     return pending
@@ -1827,27 +1898,6 @@ def _agent_primary(missions, agent):
                  and m.get("state") in _ACTIVE_STATES), None)
 
 
-def _agent_status(missions, agent) -> dict:
-    own = [m for m in missions if m.get("agent") == agent]
-    primary = _agent_primary(missions, agent)
-    if primary:
-        mission_id = str(primary.get("mission_id") or "")
-        state = str(primary.get("state") or "RUNNING")
-        verb = "Iniciando" if state == "DISPATCHING" else "Executando"
-        if state in ("UNKNOWN", "RESULT_NOT_OBSERVED"):
-            verb = "Em andamento"
-        return {"state": "working",
-                "text": f"{verb} {mission_id}",
-                "mission_id": mission_id}
-    latest = own[0] if own else None
-    if latest and latest.get("state") in _LIMITED_STATES:
-        mission_id = str(latest.get("mission_id") or "")
-        return {"state": "limited",
-                "text": f"Limite do modelo · {mission_id}",
-                "mission_id": mission_id}
-    return {"state": "idle", "text": "Ocioso", "mission_id": ""}
-
-
 _LIGHTING_LEVELS = ("on", "dim", "warn", "locked", "off")
 _AREA_LABELS = {
     "stations": "Estações worker",
@@ -2101,16 +2151,6 @@ def _scene_state(state_dir: Path = STATE_DIR) -> dict:
                "capabilities": {"automation": True, "actions": False}}
     payload = _project_scene_state(project)
     return payload
-
-
-def _legacy_position(index: int, total: int, working: bool) -> tuple[str, str]:
-    lo, hi = (24.0, 76.0) if working else (16.0, 84.0)
-    if total <= 1:
-        x = (lo + hi) / 2
-    else:
-        x = lo + (hi - lo) * index / (total - 1)
-    y = 58.0 if working else 84.0
-    return f"{x:.2f}%", f"{y:.2f}%"
 
 
 def _scene_legend_html() -> str:
@@ -3469,19 +3509,6 @@ def _question_card(question: dict, index: int, *,
         f'<p class="card-title">{_esc(title)}</p>'
         f'{desc_html}'
         f'{actions}</li>')
-
-
-def _question_block(snap: dict) -> str:
-    questions = [q for q in (snap.get("pending_questions") or [])
-                 if isinstance(q, dict)]
-    if not questions:
-        return ""
-    cards = "".join(_question_card(q, i) for i, q in enumerate(questions))
-    return (
-        f'<div class="attention-block question-block">'
-        f'<h3><span>Perguntas dos agentes</span>'
-        f'<span class="pill warn">{len(questions)}</span></h3>'
-        f'<ul class="attention-list">{cards}</ul></div>')
 
 
 def _resume_confirm(mission_id: str) -> str:
@@ -7112,10 +7139,6 @@ def mentor_forward(state_dir: Path = STATE_DIR, project_id: str = "",
         return {"ok": False,
                 "error": f"falha ao encaminhar intenção: {exc}"}
 
-
-def building_api(registry: dict | None = None,
-                 overview: dict | None = None) -> dict:
-    return _building_data(registry, overview)
 
 def building_api(registry: dict | None = None,
                  overview: dict | None = None) -> dict:

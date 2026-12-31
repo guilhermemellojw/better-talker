@@ -45,6 +45,11 @@ class SnapshotTest(unittest.TestCase):
                         "pr_url": "https://example.invalid/pr/1"}))
         (self.root / "results" / "MISS-X-001.md").write_text(
             "# Resultado\n\nRESULTADO MISS-X-001 — Veredito: APROVADO\n")
+        from unittest import mock
+        self._pr_patch = mock.patch.object(
+            coord_panel, "_pr_state", return_value="open")
+        self._pr_patch.start()
+        self.addCleanup(self._pr_patch.stop)
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -330,27 +335,11 @@ class PanelUxTest(unittest.TestCase):
         self.assertIn("Escalações pendentes", page)
         self.assertIn("Fazer merge", page)
 
-    def test_agent_animation_state_matches_latest_activity(self):
+    def test_agent_animation_idle_render_after_completed(self):
         old_limited = {"mission_id": "MISS-OLD-LIM", "state": "MODEL_LIMITED",
                        "agent": "A", "attempt": 3, "model": "m"}
         completed = {"mission_id": "MISS-NEW-OK", "state": "COMPLETED",
                      "agent": "A", "attempt": 1, "model": "m"}
-        # Ordenação do snapshot: mais recente primeiro. Um limit antigo não
-        # pode deixar o agente "dormindo" depois de uma missão concluída.
-        self.assertEqual(
-            coord_panel._agent_status([completed, old_limited], "A")["state"],
-            "idle")
-        # Se o limit é o registro mais recente do agente, ele aparece limitado.
-        self.assertEqual(
-            coord_panel._agent_status([old_limited, completed], "A")["state"],
-            "limited")
-        # Uma missão ativa sempre vence registro histórico.
-        running = {"mission_id": "MISS-RUN", "state": "RUNNING",
-                   "agent": "A", "attempt": 1, "model": "m"}
-        status = coord_panel._agent_status(
-            [old_limited, completed, running], "A")
-        self.assertEqual(status["state"], "working")
-        self.assertIn("Executando MISS-RUN", status["text"])
         page = coord_panel.render({
             "paused": False, "usage": {}, "pending_queue": [],
             "pending_proposals": [], "auto_config": {"workers": 2},
@@ -1033,14 +1022,6 @@ class QuestionPanelTest(unittest.TestCase):
         self.assertEqual(qitems[0]["target"]["session_id"], "ses_q1")
         self.assertEqual(qitems[0]["target"]["form_id"], "f1")
         self.assertEqual(qitems[0]["target"]["fields"][0]["id"], "q0")
-        block = coord_panel._question_block(snap)
-        self.assertIn("Perguntas dos agentes", block)
-        self.assertIn('action="/reply-question"', block)
-        self.assertIn('action="/interrupt-question"', block)
-        self.assertIn('value="opt_a"', block)
-        self.assertIn('name="q0__custom"', block)
-        self.assertIn("Responder", block)
-        self.assertIn("Interromper e escalar", block)
         attention = coord_panel._attention_html(snap)
         self.assertIn("O que precisa de mim agora", attention)
         self.assertIn('action="/reply-question"', attention)
@@ -4636,6 +4617,34 @@ class HandlerHttpTest(unittest.TestCase):
             self.get("/api/ops-status?project=ha")[1])["ok"])
         self.assertEqual(self.get("/api/ops-status?project=nope")[0], 404)
 
+
+    def test_api_decisions_merge_pr_only_when_pr_is_open(self):
+        from unittest import mock
+        (self.state / "escalations").mkdir(exist_ok=True)
+        (self.state / "escalations" / "e1.json").write_text(json.dumps({
+            "pr_url": "https://example.invalid/pull/9",
+            "reason": "CI verde; pronto para merge",
+        }))
+        for state_value in ("unknown", "closed", None):
+            with mock.patch.object(coord_panel, "_pr_state",
+                                   return_value=state_value):
+                status, body = self.get("/api/decisions?project=bt")
+                data = json.loads(body)
+                self.assertEqual(status, 200)
+                self.assertFalse([item for item in data["items"]
+                                  if item.get("kind") == "merge_pr"])
+                self.assertEqual(data["attention_count"], 0)
+        with mock.patch.object(coord_panel, "_pr_state", return_value="open"):
+            status, body = self.get("/api/decisions?project=bt")
+            data = json.loads(body)
+            self.assertEqual(status, 200)
+            merges = [item for item in data["items"]
+                      if item.get("kind") == "merge_pr"]
+            self.assertEqual(len(merges), 1)
+            self.assertEqual(merges[0]["id"],
+                             "merge_pr:https://example.invalid/pull/9")
+            self.assertEqual(merges[0]["actions"], ["merge"])
+
     def test_post_approve_batch_and_archive_routes(self):
         from unittest import mock
         with mock.patch.object(
@@ -6174,6 +6183,159 @@ class OfficeCorteE4Test(unittest.TestCase):
                        'Recolher sala'):
             self.assertIn(marker, js, marker)
         self.assertIn('overflow-x:hidden', css)
+
+
+
+
+class PanelReliabilityTest(unittest.TestCase):
+    """PR A: _pr_state tri-estado fail-closed, cache TTL, building_api único."""
+
+    def setUp(self):
+        coord_panel._PR_STATE_CACHE.clear()
+        self.addCleanup(coord_panel._PR_STATE_CACHE.clear)
+
+    def _wait_refresh(self, key, timeout=2.0):
+        import time
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            entry = coord_panel._PR_STATE_CACHE.get(key)
+            if isinstance(entry, tuple) and len(entry) >= 3 and not entry[2]:
+                return entry
+            time.sleep(0.01)
+        self.fail(f"cache de PR não atualizou: {coord_panel._PR_STATE_CACHE.get(key)}")
+
+    def test_load_pr_state_tri_state_handles_gh_fail_timeout_invalid_json(self):
+        from unittest import mock
+        def run(stdout="", returncode=0, side_effect=None):
+            if side_effect is not None:
+                return mock.patch.object(coord_panel.subprocess, "run",
+                                         side_effect=side_effect)
+            completed = coord_panel.subprocess.CompletedProcess(
+                ["gh"], returncode, stdout=stdout, stderr="")
+            return mock.patch.object(coord_panel.subprocess, "run",
+                                     return_value=completed)
+        url = "https://example.invalid/pull/7"
+        for raw, expected in (("OPEN", "open"), ("open", "open"),
+                              ("CLOSED", "closed"), ("MERGED", "closed"),
+                              ("closing", "closed"),
+                              ("WEIRD", "unknown"), ("", "unknown")):
+            with run(stdout=json.dumps({"state": raw})):
+                self.assertEqual(
+                    coord_panel._load_pr_state(url, "o/r"), expected, raw)
+        with run(stdout="não-json"):
+            self.assertEqual(coord_panel._load_pr_state(url, "o/r"), "unknown")
+        with run(stdout="[]"):
+            self.assertEqual(coord_panel._load_pr_state(url, "o/r"), "unknown")
+        with run(stdout=json.dumps({"state": "OPEN"}), returncode=1):
+            self.assertEqual(coord_panel._load_pr_state(url, "o/r"), "unknown")
+        with run(side_effect=coord_panel.subprocess.TimeoutExpired("gh", 15)):
+            self.assertEqual(coord_panel._load_pr_state(url, "o/r"), "unknown")
+        with run(side_effect=FileNotFoundError("gh")):
+            self.assertEqual(coord_panel._load_pr_state(url, "o/r"), "unknown")
+        self.assertEqual(coord_panel._load_pr_state("sem-url", "o/r"), "unknown")
+        self.assertEqual(coord_panel._load_pr_state(url, ""), "unknown")
+        self.assertEqual(coord_panel._normalize_pr_state(None), "unknown")
+
+    def test_pr_state_cache_validity_and_expired_fail_closed(self):
+        import time
+        from unittest import mock
+        url = "https://example.invalid/pull/42"
+        key = ("o/r", "42")
+        with mock.patch.object(coord_panel, "_load_pr_state",
+                               return_value="open") as loader:
+            self.assertEqual(coord_panel._pr_state(url, "o/r"), "unknown")
+            entry = self._wait_refresh(key)
+            self.assertEqual(entry[1], "open")
+            self.assertEqual(coord_panel._pr_state(url, "o/r"), "open")
+            self.assertEqual(loader.call_count, 1)
+            # cache expirado: devolve unknown (não reusa open stale) e atualiza
+            coord_panel._PR_STATE_CACHE[key] = (
+                time.time() - 1000, "open", False)
+            loader.return_value = "closed"
+            self.assertEqual(coord_panel._pr_state(url, "o/r"), "unknown")
+            entry = self._wait_refresh(key)
+            self.assertEqual(entry[1], "closed")
+            self.assertEqual(coord_panel._pr_state(url, "o/r"), "closed")
+            # gh falhando/unknown no refresh expirado: fica unknown (fail-closed)
+            coord_panel._PR_STATE_CACHE[key] = (
+                time.time() - 1000, "open", False)
+            loader.return_value = "unknown"
+            self.assertEqual(coord_panel._pr_state(url, "o/r"), "unknown")
+            entry = self._wait_refresh(key)
+            self.assertEqual(entry[1], "unknown")
+            self.assertEqual(coord_panel._pr_state(url, "o/r"), "unknown")
+        self.assertEqual(coord_panel._pr_state(url, ""), "unknown")
+        self.assertEqual(coord_panel._pr_state("sem-url", "o/r"), "unknown")
+
+    def test_pending_escalations_open_only_and_no_merge_ghost(self):
+        from unittest import mock
+        escalations = [
+            {"file": "open.json", "data": {
+                "pr_url": "https://example.invalid/pull/1",
+                "reason": "CI verde; pronto para merge"}},
+            {"file": "closed.json", "data": {
+                "pr_url": "https://example.invalid/pull/2",
+                "reason": "pronto para merge"}},
+            {"file": "unknown.json", "data": {
+                "pr_url": "https://example.invalid/pull/3",
+                "reason": "pronto para merge"}},
+            {"file": "ci-red.json", "data": {
+                "pr_url": "https://example.invalid/pull/4",
+                "reason": "CI vermelho"}},
+            {"file": "open-legacy.json", "data": {
+                "pr_url": "https://example.invalid/pull/5",
+                "reason": "pronto para merge"}},
+            {"file": "no-pr.json", "data": {
+                "reason": "pronto_para_pr sem PR"}},
+        ]
+        by_url = {
+            "https://example.invalid/pull/1": "open",
+            "https://example.invalid/pull/2": "closed",
+            "https://example.invalid/pull/3": "unknown",
+            "https://example.invalid/pull/4": "open",
+            "https://example.invalid/pull/5": "OPEN",
+        }
+        with mock.patch.object(coord_panel, "_pr_state",
+                               side_effect=lambda url, slug="": by_url.get(url, "unknown")):
+            pending = coord_panel._pending_escalations(escalations, "o/r")
+        self.assertEqual([e["file"] for e in pending],
+                         ["open.json", "open-legacy.json", "no-pr.json"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for name in ("dispatcher", "queue", "proposals", "escalations",
+                         "results"):
+                (root / name).mkdir(parents=True)
+            (root / "dispatcher" / "state.json").write_text(json.dumps(
+                {"missions": {}, "evaluations": []}))
+            (root / "escalations" / "ghost.json").write_text(json.dumps({
+                "pr_url": "https://example.invalid/pull/9",
+                "reason": "CI verde; pronto para merge",
+            }))
+            for state_value in ("unknown", "closed", None):
+                with mock.patch.object(coord_panel, "_pr_state",
+                                       return_value=state_value):
+                    snap = coord_panel.snapshot(root, repo_slug="o/r")
+                    decisions = coord_panel.pending_decisions(
+                        root, repo_slug="o/r")
+                self.assertEqual(snap["escalations"], [])
+                self.assertFalse([d for d in decisions
+                                  if d.get("kind") == "merge_pr"])
+            with mock.patch.object(coord_panel, "_pr_state", return_value="open"):
+                snap = coord_panel.snapshot(root, repo_slug="o/r")
+                decisions = coord_panel.pending_decisions(
+                    root, repo_slug="o/r")
+            self.assertEqual(len(snap["escalations"]), 1)
+            merges = [d for d in decisions if d.get("kind") == "merge_pr"]
+            self.assertEqual(len(merges), 1)
+            self.assertEqual(merges[0]["target"]["pr_url"],
+                             "https://example.invalid/pull/9")
+
+    def test_building_api_single_definition_and_dead_helpers_removed(self):
+        source = pathlib.Path(coord_panel.__file__).read_text(encoding="utf-8")
+        self.assertEqual(source.count("def building_api("), 1)
+        self.assertTrue(coord_panel.building_api({"projects": []})["ok"])
+        for name in ("_legacy_position", "_agent_status", "_question_block"):
+            self.assertFalse(hasattr(coord_panel, name), name)
 
 
 if __name__ == "__main__":

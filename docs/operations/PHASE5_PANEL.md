@@ -272,3 +272,20 @@ OpenChamber) e pensar em PWA.
   `scrollWidth<=clientWidth` e `scrollHeight<=clientHeight` em todas as
   regiões HRM e cards de assento, além de ponteiro = `coordinator.stage` e
   IN/OUT contra `proposals/`, `queue/` e `results/`.
+
+## Confiabilidade do painel — PR A (`fix/panel-reliability`)
+
+- **`_pr_state` tri-estado fail-closed:** `open` / `closed` / `unknown`
+  (`_normalize_pr_state`/`_load_pr_state`), cache com validade de 60s
+  (`_PR_STATE_TTL_SECONDS`) e atualização em segundo plano; `gh` ausente,
+  falha, timeout, código de saída ≠ 0 ou JSON inválido resultam em `unknown`.
+  Cache expirado devolve `unknown` até a nova consulta concluir (não reusa
+  `open` vencido).
+- **`_pending_escalations`:** só mantém como decisão pendente escalação de PR
+  **open**; `closed` descarta; `unknown` (inclusive `None` legado) não entra
+  em `/api/decisions`, decisões, HUD ou contagem de atenção — sem
+  `merge_pr` fantasma após restart com `gh` indisponível.
+- **Limpeza:** removida a definição duplicada/sombreada de `building_api`
+  (mantida a efetiva) e removidos os helpers mortos `_legacy_position`,
+  `_agent_status` e `_question_block` (zero uso em produção; testes ajustados
+  para comportamento real de renderização/atenção).
