@@ -667,35 +667,45 @@ def _hrm_command_tiles_html(snap: dict, project: dict | None,
     pub_a, pub_q = role_counts(("publicacao",))
     open_prs = len(snap.get("open_prs") or [])
     proposals = len(snap.get("pending_proposals") or [])
+    slot_detail = f"slot {slot['capacity']} · {slot['state']}"
     definitions = [
-        ("READ", read_a, read_q, f"{read_a} ativo(s) · {read_q} na fila",
+        ("READ", read_a, read_q, "ativo(s)",
+         f"ativo(s) · {read_q} na fila",
+         f"READ · {read_a:02d} ativo(s) · {read_q} na fila",
          read_a > 0, read_q > 0, {"role": "diagnostico"}),
         ("COMPILE", slot["used"] if slot["used"] else 0,
-         slot["used"], f"slot {slot['capacity']} · {slot['state']}",
+         slot["used"], "slot", "slot · " + str(slot["state"]),
+         f"COMPILE · {slot['capacity']} slot · {slot['state']}",
          slot["used"] > 0, False,
-         {"slot_used": slot["used"], "slot_max": slot["max"]}),
+         {"slot_used": slot["used"], "slot_max": slot["max"],
+          "slot_detail": slot_detail}),
         ("REVIEW", review_a, review_q,
-         f"{review_a} ativo(s) · {review_q} na fila",
+         "ativo(s)", f"ativo(s) · {review_q} na fila",
+         f"REVIEW · {review_a:02d} ativo(s) · {review_q} na fila",
          review_a > 0, review_q > 0, {"role": "revisao"}),
         ("PATCH", patch_a, patch_q,
-         f"{patch_a} ativo(s) · {patch_q} na fila",
+         "ativo(s)", f"ativo(s) · {patch_q} na fila",
+         f"PATCH · {patch_a:02d} ativo(s) · {patch_q} na fila",
          patch_a > 0, patch_q > 0,
          {"roles": "implementacao,correcao"}),
         ("PUBLISH", pub_a, pub_q,
-         f"{open_prs} PR(s) · {proposals} proposta(s)",
+         "ativo(s)", f"{open_prs} PR(s) · {proposals} proposta(s)",
+         f"PUBLISH · {pub_a:02d} ativo(s) · {open_prs} PR(s) · {proposals} proposta(s)",
          (pub_a > 0 or open_prs > 0), (pub_q > 0 or proposals > 0),
          {"open_prs": open_prs, "proposals": proposals}),
     ]
     tiles = []
-    for name, count, queued, detail, active, waiting, extra in definitions:
+    for name, count, queued, unit, detail, aria, active, waiting, extra in definitions:
         if name == "COMPILE":
             state = ("busy" if slot["used"] > 0 else "idle")
             display_count = slot["capacity"]
+            visual_detail = f"slot · {slot['state']}"
+            title = slot_detail
         else:
             state = ("active" if active else ("queued" if waiting else "idle"))
-            display_count = str(count if name != "READ" else count)
-            if name in ("READ", "REVIEW", "PATCH", "PUBLISH"):
-                display_count = str(count)
+            display_count = f"{int(count):02d}"
+            visual_detail = detail
+            title = aria
         attrs = "".join(
             f' data-command-{key.replace("_", "-")}="{_esc(val)}"'
             for key, val in extra.items())
@@ -703,12 +713,14 @@ def _hrm_command_tiles_html(snap: dict, project: dict | None,
             f'<article class="hrm-command-tile cmd-{name.lower()} '
             f'state-{_esc(state)}" data-command="{name}" '
             f'data-command-state="{_esc(state)}" '
-            f'data-command-count="{_esc(display_count)}"{attrs}>'
+            f'data-command-count="{_esc(count if name != "COMPILE" else display_count)}"'
+            f' data-command-total="{_esc(count)}"'
+            f'{attrs} title="{_esc(title)}" aria-label="{_esc(aria)}">'
             f'<span class="cmd-code">{name}</span>'
-            f'<span class="cmd-body"><b class="cmd-count">'
-            f'{_esc(display_count)}</b>'
-            f'<span class="cmd-detail" title="{_esc(detail)}">'
-            f'{_esc(detail)}</span></span></article>')
+            f'<span class="cmd-body"><span class="cmd-sep" aria-hidden="true">·</span>'
+            f'<b class="cmd-count">{_esc(display_count)}</b>'
+            f'<span class="cmd-detail" title="{_esc(title)}">'
+            f'{_esc(visual_detail)}</span></span></article>')
     return "".join(tiles)
 
 
@@ -723,25 +735,245 @@ def _hrm_meters_html(energy: dict, cooldown: dict) -> str:
         f'data-energy-level="{_esc(energy.get("level"))}" '
         f'title="{_esc(energy.get("title"))}">'
         '<span class="hrm-meter-label">Energia do dia</span>'
+        '<span class="hrm-meter-sep" aria-hidden="true"> · </span>'
+        f'<span class="hrm-meter-value">{_esc(energy.get("label"))}</span>'
         f'<span class="hrm-meter-track" role="progressbar" '
         'aria-label="Energia do dia" aria-valuemin="0" aria-valuemax="100" '
         f'aria-valuenow="{int(round(energy_percent))}">'
         f'<span class="hrm-meter-fill" style="width:{energy_percent:.1f}%">'
         '</span></span>'
-        f'<span class="hrm-meter-value">{_esc(energy.get("label"))}</span>'
         '</div>'
+        '<span class="hrm-meter-divider" aria-hidden="true">, </span>'
         f'<div class="hrm-meter hrm-cooldown" data-cooldown-meter '
         f'data-cooldown-count="{int(cooldown.get("count") or 0)}" '
         f'data-cooldown-percent="{cooldown_percent:.1f}" '
         f'title="{_esc(cooldown.get("title"))}">'
         '<span class="hrm-meter-label">Recarga</span>'
+        '<span class="hrm-meter-sep" aria-hidden="true"> · </span>'
+        f'<span class="hrm-meter-value">{_esc(cooldown.get("label"))}</span>'
         f'<span class="hrm-meter-track" role="progressbar" '
         'aria-label="Recarga / cooldown de modelos" aria-valuemin="0" '
         f'aria-valuemax="100" aria-valuenow="{int(round(cooldown_percent))}">'
         f'<span class="hrm-meter-fill" style="width:{cooldown_percent:.1f}%">'
         '</span></span>'
-        f'<span class="hrm-meter-value">{_esc(cooldown.get("label"))}</span>'
         '</div></div>')
+
+
+# Corte E3: motor numerado 01..07, IN/OUT e ponteiro derivado do coordenador
+_E3_PROGRAM_STEPS = (
+    ("01", "DIAG", "diagnostico", "Diagnóstico"),
+    ("02", "IMPL", "implementacao", "Implementação"),
+    ("03", "REV", "revisao", "Revisão"),
+    ("04", "CORR", "correcao", "Correção"),
+    ("05", "PR", "publicacao", "Publicação/PR"),
+    ("06", "CI", "ci", "CI"),
+    ("07", "MERGE", "merge", "Merge"),
+)
+
+
+def _program_step_key(stage) -> str | None:
+    norm = _role_norm(stage)
+    if not norm:
+        return None
+    if "diagnost" in norm or norm in ("diag", "diagnostico"):
+        return "diagnostico"
+    if "implement" in norm or norm in ("impl", "implementacao"):
+        return "implementacao"
+    if "revis" in norm or norm in ("rev", "revisao"):
+        return "revisao"
+    if "correc" in norm or norm in ("corr", "correcao"):
+        return "correcao"
+    if ("public" in norm or "pronto" in norm
+            or norm in ("pr", "publicacao", "pronto_para_pr")):
+        return "publicacao"
+    if norm == "ci" or norm.endswith("_ci") or norm.startswith("ci_"):
+        return "ci"
+    if "merge" in norm or norm == "merge":
+        return "merge"
+    return None
+
+
+def _hrm_program_summary(snap: dict, project: dict | None,
+                         coord_state: dict | None = None) -> dict:
+    """Ponteiro 01..07 derivado de coordinator.explain_state/state.json."""
+    snap = snap if isinstance(snap, dict) else {}
+    coord_state = coord_state if isinstance(coord_state, dict) else {}
+    stages: list[str] = []
+    for raw in coord_state.get("active_stages") or []:
+        text = str(raw or "").strip()
+        if text:
+            stages.append(text)
+    if not stages:
+        for mission in snap.get("missions") or []:
+            if not isinstance(mission, dict):
+                continue
+            if mission.get("state") not in ("DISPATCHING", "RUNNING",
+                                            "UNKNOWN", "RESULT_NOT_OBSERVED"):
+                continue
+            coord = mission.get("coordinator")
+            coord = coord if isinstance(coord, dict) else {}
+            raw = coord.get("stage") or mission.get("task_type") or ""
+            text = str(raw or "").strip()
+            if text:
+                stages.append(text)
+    current_key = None
+    current_stage = ""
+    for raw in stages:
+        key = _program_step_key(raw)
+        if key:
+            current_key = key
+            current_stage = _role_norm(raw)
+            break
+    if not current_key:
+        return {
+            "steps": [
+                {"num": num, "label": label, "key": key,
+                 "full": full, "current": False}
+                for num, label, key, full in _E3_PROGRAM_STEPS
+            ],
+            "current_key": "",
+            "current_step": "",
+            "stage": "",
+            "waiting": True,
+            "label": "aguardando",
+        }
+    current_step = ""
+    for num, label, key, full in _E3_PROGRAM_STEPS:
+        if key == current_key:
+            current_step = num
+            break
+    return {
+        "steps": [
+            {"num": num, "label": label, "key": key, "full": full,
+             "current": key == current_key}
+            for num, label, key, full in _E3_PROGRAM_STEPS
+        ],
+        "current_key": current_key,
+        "current_step": current_step,
+        "stage": current_stage,
+        "waiting": False,
+        "label": current_step,
+    }
+
+
+def _hrm_io_summary(project: dict | None, snap: dict) -> dict:
+    """Bandejas IN (proposals/ + queue/) e OUT (results/ hoje + PRs)."""
+    snap = snap if isinstance(snap, dict) else {}
+    state_dir = (project or {}).get("state_dir")
+    today = datetime.datetime.now().astimezone().date()
+    in_proposals = in_queue = out_results = None
+    if state_dir and Path(str(state_dir)).is_dir():
+        root = Path(str(state_dir))
+        in_proposals = _file_count(root / "proposals")
+        in_queue = _file_count(root / "queue")
+        results_dir = root / "results"
+        out_results = 0
+        if results_dir.is_dir():
+            try:
+                for entry in results_dir.iterdir():
+                    if not entry.is_file() or not entry.name.endswith(".md"):
+                        continue
+                    try:
+                        when = datetime.datetime.fromtimestamp(
+                            entry.stat().st_mtime).astimezone().date()
+                    except OSError:
+                        continue
+                    if when == today:
+                        out_results += 1
+            except OSError:
+                out_results = 0
+    if in_proposals is None:
+        in_proposals = len([p for p in (snap.get("proposals") or [])
+                            if isinstance(p, dict)])
+    if in_queue is None:
+        in_queue = len([q for q in (snap.get("queue") or
+                                    snap.get("pending_queue") or [])
+                        if isinstance(q, dict)])
+    if out_results is None:
+        out_results = len([r for r in (snap.get("results") or [])
+                           if isinstance(r, dict)])
+    open_prs = len([p for p in (snap.get("open_prs") or [])
+                    if isinstance(p, dict)])
+    return {
+        "in": {"proposals": in_proposals, "queue": in_queue},
+        "out": {"results_today": out_results, "prs": open_prs},
+        "today": today.isoformat(),
+    }
+
+
+def _hrm_program_html(program: dict) -> str:
+    program = program if isinstance(program, dict) else {}
+    waiting = bool(program.get("waiting"))
+    steps = []
+    program_steps = list(program.get("steps") or [])
+    for index, step in enumerate(program_steps):
+        current = bool(step.get("current"))
+        cls = "hrm-program-step" + (" is-current" if current else "")
+        pointer = ('<span class="hrm-program-pointer" '
+                   'data-program-pointer-measure aria-hidden="true">▶</span>'
+                   if current else "")
+        aria_current = ' aria-current="step"' if current else ""
+        arrow = ('<span class="step-arrow" aria-hidden="true"> → </span>'
+                 if index > 0 else "")
+        steps.append(
+            f'<li class="{cls}" data-program-step="{_esc(step.get("num"))}" '
+            f'data-program-key="{_esc(step.get("key"))}" '
+            f'data-program-label="{_esc(step.get("label"))}"{aria_current} '
+            f'title="{_esc(step.get("num"))} {_esc(step.get("label"))} — '
+            f'{_esc(step.get("full"))}">'
+            f'{arrow}{pointer}<span class="step-num">{_esc(step.get("num"))}</span> '
+            f'<span class="step-label">{_esc(step.get("label"))}</span></li>')
+    waiting_html = (
+        '<span class="hrm-program-waiting" data-program-waiting'
+        + ('' if waiting else ' hidden') + '>aguardando</span>')
+    pointer_attr = program.get("current_step") or "waiting"
+    return (
+        '<div class="hrm-program-machine" data-hrm-program-machine '
+        f'data-program-stage="{_esc(program.get("stage") or "")}" '
+        f'data-program-current="{_esc(program.get("current_key") or "")}" '
+        f'data-program-current-step="{_esc(program.get("current_step") or "")}" '
+        f'data-program-pointer="{_esc(pointer_attr)}" '
+        f'data-program-waiting="{"true" if waiting else "false"}">'
+        f'{waiting_html}'
+        f'<ol class="hrm-program-steps" data-program-steps '
+        f'aria-label="Programa do coordenador">{"".join(steps)}</ol>'
+        '</div>')
+
+
+def _hrm_io_html(io: dict) -> str:
+    io = io if isinstance(io, dict) else {}
+    incoming = io.get("in") if isinstance(io.get("in"), dict) else {}
+    outgoing = io.get("out") if isinstance(io.get("out"), dict) else {}
+    proposals = int(incoming.get("proposals") or 0)
+    queue = int(incoming.get("queue") or 0)
+    results = int(outgoing.get("results_today") or 0)
+    prs = int(outgoing.get("prs") or 0)
+    in_title = (f"IN — {proposals} proposta(s) em proposals/, "
+                f"{queue} na fila em queue/ · abrir Decisões")
+    out_title = (f"OUT — {results} resultado(s) de hoje em results/, "
+                 f"{prs} PR(s) abertos · abrir Arquivo")
+    return (
+        '<div class="hrm-io" data-hrm-io>'
+        f'<button type="button" class="hrm-io-block hrm-in" data-hrm-in '
+        f'data-in-proposals="{proposals}" data-in-queue="{queue}" '
+        'data-drawer-open="decisions" aria-controls="zone-decisions" '
+        f'aria-expanded="false" aria-label="{_esc(in_title)}" '
+        f'title="{_esc(in_title)}">'
+        '<span class="io-label">IN</span> '
+        '<span class="io-meta"><span data-in-proposals-text>'
+        f'{proposals} prop</span><span class="io-dot" aria-hidden="true"> · '
+        f'</span><span data-in-queue-text>{queue} fila</span></span></button> '
+        f'<button type="button" class="hrm-io-block hrm-out" data-hrm-out '
+        f'data-out-results="{results}" data-out-prs="{prs}" '
+        'data-drawer-open="archive" aria-controls="zone-archive" '
+        f'aria-expanded="false" aria-label="{_esc(out_title)}" '
+        f'title="{_esc(out_title)}">'
+        '<span class="io-label">OUT</span> '
+        '<span class="io-meta"><span data-out-results-text>'
+        f'{results} res</span><span class="io-dot" aria-hidden="true"> · '
+        f'</span><span data-out-prs-text>{prs} PR</span></span></button>'
+        '</div>')
+
 
 def _collect_missions(state: dict) -> list[dict]:
     missions = []
@@ -2187,14 +2419,17 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'data-hrm-state="{_esc(state)}" '
             f'data-role="{_esc(role_key)}">'
             '<div class="hrm-tile-top">'
-            f'<span class="hrm-tile-name">'
+            f'<span class="hrm-tile-name" title="{_esc(seat.get("label") or seat_id)}">'
             f'{_esc(seat.get("label") or seat_id)}</span>'
-            f'<span class="badge">{_esc(_SEAT_STATE_LABELS.get(state, state))}'
+            f'<span class="badge" title="{_esc(_SEAT_STATE_LABELS.get(state, state))}">'
+            f'{_esc(_SEAT_STATE_LABELS.get(state, state))}'
             '</span></div>'
             f'<div class="hrm-tile-stage">{avatar_html}</div>'
             '<div class="hrm-tile-bottom">'
-            f'<span class="seat-role">{_esc(role_label)}</span>'
-            f'<span class="mono hrm-tile-model">{_esc(model_label)}</span>'
+            f'<span class="seat-role" title="{_esc(role_label)}">'
+            f'{_esc(role_label)}</span>'
+            f'<span class="mono hrm-tile-model" title="{_esc(model_label)}">'
+            f'{_esc(model_label)}</span>'
             '</div></article>')
     status_items = []
     timeline_blocks = []
@@ -2363,6 +2598,12 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
                      + int(ops.get("proposals") or 0)
                      + int(ops.get("escalations") or 0)
                      + int(ops.get("dirty") or 0))
+    coord_short = str(coord_state.get("state_short")
+                      or coord_state.get("state_label")
+                      or "ociosa").replace("Coordenação ", "")
+    coord_phrase = str(coord_state["state_label"])
+    if not coord_phrase.startswith("Coordenação"):
+        coord_phrase = "Coordenação — " + coord_phrase
     coord_button = (
         '<button type="button" class="coordination-doll" '
         'data-coordination-character="center" '
@@ -2370,9 +2611,9 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         'aria-expanded="false" '
         f'data-coord-state="{_esc(coord_state["state"])}" '
         f'data-coordination-state="{_esc(coord_state["state"])}" '
-        f'aria-label="Coordenação — {_esc(coord_state["state_label"])}. '
+        f'aria-label="{_esc(coord_phrase)}. '
         'Abrir Mesa de Decisões e explain_state" '
-        f'title="Coordenação — {_esc(coord_state["state_label"])} · '
+        f'title="{_esc(coord_phrase)} · '
         'clique abre a Mesa de Decisões e explain_state" '
         'aria-haspopup="dialog">'
         '<span class="coord-crown" aria-hidden="true">◆</span>'
@@ -2380,8 +2621,9 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         '<span class="coord-body" aria-hidden="true">C</span>'
         '<span class="coord-plate" data-coordination-plate>'
         '<span class="coord-label">Coordenação</span>'
+        '<span class="coord-sep" aria-hidden="true">·</span>'
         f'<span class="coord-state-label" data-coordination-label>'
-        f'{_esc(coord_state["state_label"])}</span>'
+        f'{_esc(coord_short)}</span>'
         '</span></button>')
     if active_delegations:
         defs = []
@@ -2445,6 +2687,9 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     commands_html = _hrm_command_tiles_html(
         snap, project, seats, slot_runtime)
     meters_html = _hrm_meters_html(energy, cooldown)
+    program = _hrm_program_summary(snap, project, coord_state)
+    program_html = _hrm_program_html(program)
+    io_html = _hrm_io_html(_hrm_io_summary(project, snap))
     working_seats = [
         seat for seat in seats
         if str(seat.get("state") or "") in ("working", "dispatching")
@@ -2484,6 +2729,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   <div class="hrm-commands" data-hrm-commands aria-label="Tiles de comando">
    {commands_html}
   </div>
+  {io_html}
   <div class="hrm-mobile-active" data-mobile-active-mission
    data-active-count="{active_flow}">
    <span class="status-dot {mobile_active_cls}" aria-hidden="true"></span>
@@ -2507,7 +2753,6 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     data-rail-active="{rail_active}" aria-hidden="true">{pulses_html}</div>
    {delegation_svg}
    <div class="hrm-coordination-tile" data-hrm-coordination>
-    <span class="hrm-tile-caption">COORDENAÇÃO</span>
     {coord_button}
    </div>
    {''.join(worker_tiles)}
@@ -2518,6 +2763,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    aria-labelledby="hrm-program-title">
    <div class="hrm-region-head"><h3 id="hrm-program-title">PROGRAMA</h3>
     <span class="pill">{today_total} tarefa(s) hoje</span></div>
+   {program_html}
    {tv_html}
   </section>
   <nav class="hrm-peripherals zone-drawer-nav" data-hrm-peripherals
@@ -2547,13 +2793,16 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
      aria-expanded="false"><span class="hrm-peripheral-label">Operação</span>
      <span class="pill">{today_total}</span></button>
    </div>
+   <button type="button" class="btn btn-sm btn-secondary hrm-periph-more"
+    data-periph-more data-drawer-open="ops" aria-controls="zone-ops"
+    aria-expanded="false" hidden>Mais</button>
   </nav>
  </div>
  <footer class="hrm-footer" data-hrm-footer aria-label="Rodapé da sala">
-  <div class="room-tags" aria-label="Resumo da sala">
-   <span class="tag board-tag" title="Propostas aguardando">📌 {len(snap.get('pending_proposals') or [])} proposta(s)</span>
-   <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
-   <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
+  <div class="room-tags" aria-label="Resumo da sala" aria-hidden="true" hidden>
+   <span class="tag board-tag"></span>
+   <span class="tag door-tag"></span>
+   <span class="tag jar-tag"></span>
   </div>
   {meters_html}
   <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span>
@@ -3237,7 +3486,9 @@ def _daily_usage_bar_html(snap: dict) -> str:
         f'data-daily-usage-bar data-usage-percent="{percent:.1f}" '
         f'data-usage-level="{_esc(level)}">'
         '<div class="daily-usage-head"><b>Uso do dia</b>'
-        f'<span>{percent:.0f}% do maior limite · {_esc(missions_text)} · '
+        f'<span title="{percent:.0f}% do maior limite · {_esc(missions_text)} · '
+        f'{_esc(tokens_text)} · {_esc(paid_text)}">'
+        f'{percent:.0f}% do maior limite · {_esc(missions_text)} · '
         f'{_esc(tokens_text)} · {_esc(paid_text)}</span></div>'
         f'<div class="usage-track" role="progressbar" '
         'aria-label="Uso do dia" aria-valuemin="0" aria-valuemax="100" '
@@ -5223,18 +5474,23 @@ def _coordination_state(project: dict | None = None,
     if paused:
         state_key = "paused"
         state_label = "Coordenação pausada"
+        state_short = "pausada"
     elif config_error:
         state_key = "blocked"
         state_label = "Coordenação bloqueada"
+        state_short = "bloqueada"
     elif pending_props or ready or attention_count:
         state_key = "waiting"
         state_label = "Aguardando decisão humana"
+        state_short = "aguardando decisão"
     elif active or queued:
         state_key = "monitoring"
         state_label = "Acompanhando missões"
+        state_short = "acompanhando"
     else:
         state_key = "idle"
         state_label = "Coordenação ociosa"
+        state_short = "ociosa"
     explanation = explain.get("explanation") if isinstance(
         explain.get("explanation"), list) else []
     clean_explain = _dossier_sanitize([
@@ -5247,6 +5503,12 @@ def _coordination_state(project: dict | None = None,
         "role_label": "Coordenação",
         "state": state_key,
         "state_label": state_label,
+        "state_short": state_short,
+        "active_stages": [
+            str(item.get("stage") or "")
+            for item in active_missions[:8]
+            if isinstance(item, dict) and item.get("stage")
+        ],
         "paused": paused,
         "pending_decisions": attention_count,
         "pending_proposals": pending_props,
@@ -6079,11 +6341,14 @@ def _project_scene_state(project: dict) -> dict:
             seats=[], decisions_count=0, config={}, ops_counts={},
             paused=False)
         empty_today = _today_tasks([])
+        empty_coord = _coordination_state(
+            None, snap={"paused": False, "config_status": {}},
+            config={}, attention_count=0)
         return {"paused": False, "seats": [],
-                "coordination": _coordination_state(
-                    None, snap={"paused": False, "config_status": {}},
-                    config={}, attention_count=0),
-                "tasks_tv": _tasks_tv_data([], empty_today, {}),
+                "coordination": empty_coord,
+                "program": _hrm_program_summary(
+                    {}, None, empty_coord),
+                "tasks_tv": _tasks_tv_data([], empty_today, empty_coord),
                 "tasks_today": empty_today,
                 "areas": _scene_areas(levels),
                 "lighting": levels["overall"]}
@@ -6113,8 +6378,10 @@ def _project_scene_state(project: dict) -> dict:
         config=cfg, attention_count=decision_count)
     tasks_today = _tasks_today_from_state(state, root, project)
     tasks_tv = _tasks_tv_data(seats, tasks_today, coordination)
+    program = _hrm_program_summary(
+        {"missions": missions}, project, coordination)
     return {"paused": paused, "seats": seats,
-            "coordination": coordination,
+            "coordination": coordination, "program": program,
             "tasks_tv": tasks_tv, "tasks_today": tasks_today,
             "areas": _scene_areas(levels),
             "lighting": levels["overall"]}
@@ -8808,6 +9075,8 @@ PAGE_JS = r"""
       }
     }
     updateCoordination(scene.coordination || {});
+    updateProgram(scene.program || {});
+    if (typeof updatePeripheralOverflow === 'function') updatePeripheralOverflow();
     updateDelegation(seats);
     updateTasksTv(scene.tasks_tv || {});
   }
@@ -8853,13 +9122,47 @@ PAGE_JS = r"""
     if (!doll) return;
     const state = String(coord && coord.state || 'idle');
     const label = String(coord && coord.state_label || 'Coordenação ociosa');
+    const shortLabel = String(coord && coord.state_short ||
+      label.replace(/^Coordenação\s+/, ''));
     doll.dataset.coordState = state;
     doll.dataset.coordinationState = state;
     const labelEl = doll.querySelector('[data-coordination-label]');
-    if (labelEl) labelEl.textContent = label;
-    const aria = 'Coordenação — ' + label + '. Abrir Mesa de Decisões e explain_state';
+    if (labelEl) labelEl.textContent = shortLabel;
+    const phrase = label.indexOf('Coordenação') === 0 ? label : 'Coordenação — ' + label;
+    const aria = phrase + '. Abrir Mesa de Decisões e explain_state';
     doll.setAttribute('aria-label', aria);
-    doll.title = 'Coordenação — ' + label + ' · clique abre a Mesa de Decisões e explain_state';
+    doll.title = phrase + ' · clique abre a Mesa de Decisões e explain_state';
+  }
+  function updateProgram(program) {
+    const box = document.querySelector('[data-hrm-program-machine]');
+    if (!box || !program) return;
+    const waiting = !!program.waiting;
+    const currentKey = String(program.current_key || '');
+    const currentStep = String(program.current_step || '');
+    box.dataset.programStage = String(program.stage || '');
+    box.dataset.programCurrent = currentKey;
+    box.dataset.programCurrentStep = currentStep;
+    box.dataset.programPointer = currentStep || 'waiting';
+    box.dataset.programWaiting = waiting ? 'true' : 'false';
+    const waitEl = box.querySelector('[data-program-waiting]');
+    if (waitEl) waitEl.hidden = !waiting;
+    box.querySelectorAll('[data-program-step]').forEach(step => {
+      const current = !!currentKey && step.dataset.programKey === currentKey;
+      step.classList.toggle('is-current', current);
+      if (current) step.setAttribute('aria-current', 'step');
+      else step.removeAttribute('aria-current');
+      let pointer = step.querySelector('.hrm-program-pointer');
+      if (current && !pointer) {
+        pointer = document.createElement('span');
+        pointer.className = 'hrm-program-pointer';
+        pointer.dataset.programPointerMeasure = '';
+        pointer.setAttribute('aria-hidden', 'true');
+        pointer.textContent = '▶';
+        step.prepend(pointer);
+      } else if (!current && pointer) {
+        pointer.remove();
+      }
+    });
   }
   function updateDelegation(seats) {
     const svg = document.querySelector('[data-delegation-arrows]');
@@ -9674,10 +9977,21 @@ PAGE_JS = r"""
   if (projectSwitcher) projectSwitcher.addEventListener('change', () => {
     if (projectSwitcher.value) location.href = '/projetos/' + encodeURIComponent(projectSwitcher.value);
   });
+  function updatePeripheralOverflow() {
+    const box = document.querySelector('[data-hrm-peripherals]');
+    if (!box) return;
+    const more = box.querySelector('[data-periph-more]');
+    if (!more) return;
+    const overflow = box.scrollHeight > box.clientHeight + 2;
+    box.classList.toggle('is-overflow', overflow);
+    more.hidden = !overflow;
+  }
+  window.addEventListener('resize', updatePeripheralOverflow);
   restoreDetails(document);
   restoreMissionFilters();
   updateBacklogSummary();
   applyMissionFilters();
+  updatePeripheralOverflow();
   refreshAll();
   loadModelCatalog();
   setInterval(() => { if (!document.hidden) refreshAll(); }, REFRESH_MS);
@@ -10267,6 +10581,234 @@ SHELL_CSS = r"""
  .hrm-meters .hrm-meter-value{max-width:none;flex:1 1 auto;min-width:0;
   font-size:.75rem}
 }
+/* Corte E3: motor numerado 01..07, IN/OUT e acabamento visual */
+:root{--gap-xs:.2rem;--gap-sm:.35rem;--gap-md:.55rem;--gap-lg:.85rem;
+ --radius:14px;--radius-sm:10px;--font-mono:var(--mono)}
+.page-header.project-header{display:flex;flex-wrap:nowrap;align-items:center;
+ justify-content:space-between;gap:var(--gap-sm);min-height:0;
+ margin:0 0 .25rem;padding:0;min-width:0}
+.project-breadcrumb{display:flex;align-items:center;gap:var(--gap-xs);
+ min-width:0;font-size:clamp(.72rem,.3vw + .66rem,.8rem);color:var(--muted);
+ white-space:nowrap;overflow:hidden}
+.project-breadcrumb .project-accent{width:.55rem;height:.55rem;flex:none}
+.project-breadcrumb .crumb-root,.project-breadcrumb .crumb-name,
+.project-breadcrumb .crumb-head{overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap;min-width:0}
+.project-breadcrumb .crumb-name{color:var(--text);font-weight:700}
+.project-breadcrumb .crumb-head{color:var(--accent-soft);font-weight:700}
+.project-breadcrumb .crumb-sep{color:var(--muted);opacity:.6;flex:none}
+.project-header .header-building{flex:none;flex-wrap:nowrap;gap:var(--gap-xs);
+ min-width:0;overflow:hidden}
+.project-header .building-minimap{flex-wrap:nowrap;gap:var(--gap-xs);
+ min-width:0;overflow:hidden}
+.project-header .building-minimap-rooms{flex-wrap:nowrap;gap:var(--gap-xs);
+ min-width:0;overflow:hidden}
+.project-header .building-minimap-room{flex:none}
+.project-header .building-minimap-label{display:none}
+.project-header .header-building .btn{min-height:2rem;padding:.25rem .55rem;
+ font-size:.75rem;white-space:nowrap}
+.hrm-hud{flex-wrap:nowrap!important;gap:var(--gap-md);align-items:center;
+ padding:.26rem .5rem;min-width:0;overflow:hidden}
+.hrm-hud #attention-strip-region{flex:1 1 auto;min-width:0;overflow:hidden}
+.hrm-hud .hud-usage{flex:1 1 auto;max-width:36rem;min-width:0;overflow:hidden;margin-left:auto}
+.hrm-hud .daily-usage-head{display:flex;align-items:baseline;
+ gap:var(--gap-xs);min-width:0;overflow:hidden}
+.hrm-hud .daily-usage-head span{overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap;min-width:0}
+.hrm-hud .usage-track{min-width:0}
+.project-room[data-office-first="1"].hrm-floor{
+ grid-template-columns:minmax(0,1fr) minmax(15rem,22rem);gap:var(--gap-md);
+ padding:.45rem .55rem;min-width:0;min-height:0;overflow:hidden}
+.hrm-rails{padding:.42rem .5rem;gap:var(--gap-sm);min-width:0;min-height:0;
+ overflow:hidden}
+.hrm-side{min-width:0;min-height:0;overflow:hidden;gap:var(--gap-sm)}
+.hrm-region-head{gap:var(--gap-sm);min-width:0;margin:0 0 var(--gap-xs)}
+.hrm-region-head .pill{flex:none}
+.hrm-commands{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+ gap:var(--gap-sm);margin:0 0 var(--gap-xs);min-width:0;flex:none}
+.hrm-command-tile{display:flex;flex-direction:row;align-items:center;
+ gap:var(--gap-md);min-width:0;padding:.28rem .4rem;min-height:2.1rem;
+ overflow:hidden;border-radius:8px}
+.cmd-code{font-family:var(--font-mono);flex:none;line-height:1.1}
+.cmd-body{display:flex;align-items:baseline;gap:.2rem;min-width:0;
+ flex:1 1 auto;overflow:hidden;line-height:1.1}
+.cmd-sep{flex:none;color:var(--muted);opacity:.65}
+.cmd-count{flex:none;line-height:1.05;font-variant-numeric:tabular-nums}
+.cmd-detail{min-width:0;overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap;line-height:1.1}
+.hrm-io{display:flex;align-items:center;gap:var(--gap-sm);
+ margin:0 0 var(--gap-xs);flex:none;min-width:0;overflow:hidden}
+.hrm-io-block{display:flex;align-items:center;gap:var(--gap-xs);min-width:0;
+ flex:1 1 0;min-height:1.9rem;padding:.18rem .45rem;border:1px solid var(--line);
+ border-radius:8px;background:#0d1926;color:var(--text);font:inherit;
+ font-size:clamp(.68rem,.3vw + .62rem,.75rem);line-height:1.1;
+ white-space:nowrap;overflow:hidden;cursor:pointer}
+.hrm-io-block:hover{background:var(--bg-hover)}
+.hrm-io-block .io-label{font-family:var(--font-mono);font-weight:800;
+ color:var(--accent-soft);flex:none}
+.hrm-io-block.hrm-in .io-label{color:var(--accent-soft)}
+.hrm-io-block.hrm-out .io-label{color:#86efac}
+.hrm-io-block .io-meta{display:flex;align-items:center;gap:.2rem;min-width:0;
+ overflow:hidden;text-overflow:ellipsis;color:var(--muted)}
+.hrm-io-block .io-dot{opacity:.65;flex:none}
+.hrm-program{flex:none;padding:.35rem .45rem;min-width:0;min-height:0;
+ overflow:hidden}
+.hrm-program-machine{display:flex;align-items:center;gap:var(--gap-xs);
+ flex-wrap:wrap;min-width:0;margin:0 0 var(--gap-xs)}
+.hrm-program-steps{list-style:none;margin:0;padding:0;display:flex;
+ flex-wrap:wrap;align-items:center;gap:.14rem;min-width:0;flex:1 1 auto}
+.hrm-program-step{display:inline-flex;align-items:center;gap:.1rem;
+ padding:.08rem .2rem;border:1px solid var(--line);border-radius:6px;
+ background:#0d1723;color:var(--muted);font-family:var(--font-mono);
+ font-size:clamp(.55rem,.3vw + .5rem,.64rem);line-height:1.1;
+ white-space:nowrap;min-width:0}
+.hrm-program-step .step-arrow{margin-left:.12rem;color:var(--muted);
+ opacity:.55;font-size:.85em}
+.hrm-program-step .step-num{opacity:.7;font-variant-numeric:tabular-nums}
+.hrm-program-step .step-label{font-weight:800;letter-spacing:.02em}
+.hrm-program-step.is-current{border-color:#fbbf24;background:#3b2a12;
+ color:#fef3c7;box-shadow:0 0 0 1px #fbbf2455,0 0 10px #fbbf2440}
+.hrm-program-pointer{font-size:.52rem;line-height:1;color:#fbbf24;flex:none;
+ animation:hrm-program-pulse 1.8s ease-in-out infinite}
+@keyframes hrm-program-pulse{0%,100%{opacity:.55}50%{opacity:1}}
+.hrm-program-waiting{font-size:clamp(.62rem,.25vw + .58rem,.68rem);
+ color:var(--muted);border:1px dashed var(--line);border-radius:999px;
+ padding:.06rem .35rem;white-space:nowrap;flex:none}
+.hrm-program .tasks-tv{margin-top:0}
+.hrm-program .tasks-tv .tv-feed{max-height:2.2rem;
+ font-size:clamp(.72rem,.25vw + .66rem,.76rem)}
+.hrm-program .tasks-tv .tv-foot{display:none}
+.hrm-worker-tile .hrm-tile-top{gap:var(--gap-xs);min-width:0}
+.hrm-worker-tile .hrm-tile-bottom{flex-direction:column;align-items:flex-start;
+ justify-content:flex-start;gap:.08rem;min-width:0;line-height:1.15}
+.hrm-worker-tile .hrm-tile-bottom .seat-role,
+.hrm-worker-tile .hrm-tile-bottom .hrm-tile-model{display:block;width:100%;
+ min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ line-height:1.15}
+.hrm-coordination-tile{min-width:0;overflow:hidden}
+.hrm-coordination-tile .coordination-doll .coord-plate{display:flex!important;
+ flex-direction:row!important;align-items:center;gap:var(--gap-xs);
+ white-space:nowrap;max-width:100%;min-width:0}
+.hrm-coordination-tile .coord-label,
+.hrm-coordination-tile .coord-state-label{font-size:clamp(.62rem,.25vw + .58rem,.7rem);
+ line-height:1.15;min-width:0;overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap}
+.hrm-coordination-tile .coord-sep{color:var(--muted);opacity:.7;flex:none}
+.hrm-coordination-tile .coord-state-label{color:#fde68a}
+.hrm-rail-flow{top:calc(.45rem + 5.75rem);height:2px;z-index:0}
+.hrm-worker-tile,.hrm-coordination-tile{z-index:1}
+.hrm-floor-grid{align-content:start;grid-auto-rows:minmax(7.75rem,10.5rem)}
+.hrm-peripherals{flex:1 1 auto;min-height:0;min-width:0;overflow:hidden!important;
+ padding:.35rem .45rem;display:flex;flex-direction:column;align-items:stretch;
+ gap:var(--gap-xs)}
+.hrm-peripheral-buttons{display:grid;grid-template-columns:1fr;
+ gap:.22rem;min-width:0;overflow:hidden}
+.hrm-peripheral-buttons .btn{min-height:1.95rem;padding:.18rem .45rem;
+ font-size:clamp(.7rem,.3vw + .64rem,.77rem);line-height:1.1;
+ gap:var(--gap-xs);overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.hrm-peripheral-label{min-width:0;overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap}
+.hrm-peripheral-buttons .btn .pill,.hrm-peripheral-buttons .btn .badge{flex:none}
+.hrm-periph-more{min-height:2rem;padding:.2rem .45rem;font-size:.72rem}
+.hrm-footer{grid-area:footer;display:flex;align-items:center;flex-wrap:nowrap;
+ gap:var(--gap-sm);min-width:0;min-height:0;overflow:hidden;white-space:nowrap}
+.hrm-footer .room-tags{display:none!important}
+.hrm-footer .hrm-meters{display:flex;align-items:center;gap:.25rem;
+ flex:0 1 auto;min-width:0;white-space:nowrap;overflow:hidden}
+.hrm-meter{display:flex;align-items:center;gap:.25rem;min-width:0;
+ white-space:nowrap;line-height:1.15}
+.hrm-meter-sep,.hrm-meter-divider{color:var(--muted);opacity:.65;flex:none}
+.hrm-meter-track{width:3.2rem;height:.34rem}
+.hrm-meter-value{max-width:none;overflow:visible;text-overflow:clip;
+ white-space:nowrap;min-width:0}
+.hrm-footer .scene-legend{flex:1 1 auto;justify-content:flex-end;margin:0;
+ min-width:0;max-width:none;overflow:hidden;flex-wrap:nowrap;gap:.45rem;
+ font-size:clamp(.64rem,.25vw + .58rem,.7rem)}
+.hrm-footer .scene-legend li{white-space:nowrap;overflow:visible;
+ text-overflow:clip;min-width:0}
+.hrm-footer .pill{flex:none;border-radius:999px;line-height:1.1;
+ padding:.12rem .5rem;font-size:clamp(.66rem,.25vw + .6rem,.72rem)}
+@media(prefers-reduced-motion:reduce){
+ .hrm-program-pointer{animation:none!important;opacity:.8!important}
+}
+@media(max-width:1199px) and (min-width:720px){
+ body[data-page="project"] .app-main{padding:0 .55rem .3rem}
+ .project-header .building-minimap{display:none}
+ .hrm-hud{flex-wrap:nowrap;row-gap:0;padding:.22rem .4rem}
+ .hrm-hud #attention-strip-region{flex:1 1 auto;min-width:0}
+ .hrm-hud .hud-usage{flex:0 1 16rem;min-width:0;margin-left:auto}
+ .hrm-hud .daily-usage-head span{display:none}
+ .project-room[data-office-first="1"].hrm-floor{
+  grid-template-columns:minmax(0,1fr) minmax(15rem,16rem);
+  gap:var(--gap-sm);padding:.35rem .4rem}
+ .hrm-peripheral-buttons{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .hrm-peripheral-buttons .btn{min-height:2rem;padding:.18rem .35rem;
+  font-size:.72rem}
+ .hrm-program .tasks-tv .tv-feed{max-height:1.6rem;flex-wrap:nowrap;
+  overflow:hidden;white-space:nowrap}
+ .hrm-footer .scene-legend{display:none}
+}
+@media(max-width:719px){
+ .page-header.project-header{display:none}
+ body[data-page="project"] .app-main{padding:0 .45rem calc(.35rem + 4.1rem)}
+ .project-room[data-office-first="1"].hrm-floor{display:flex;
+  flex-direction:column;padding:.24rem .32rem;gap:.2rem;height:auto;
+  min-height:0;max-height:none;overflow:hidden}
+ .hrm-hud{flex-wrap:nowrap;row-gap:0;padding:.16rem .3rem;gap:.25rem}
+ .hrm-hud .hud-usage{flex:0 1 8.5rem;min-width:0;margin-left:auto}
+ .hrm-hud .daily-usage-head span{display:none}
+ .hrm-rails{padding:.24rem .32rem;gap:.2rem}
+ .hrm-commands{gap:.08rem;margin-bottom:.14rem}
+ .hrm-command-tile{flex-direction:row;align-items:center;gap:.3rem;
+  padding:.08rem .06rem;min-height:2.2rem}
+ .hrm-commands .cmd-detail{display:none}
+ .hrm-commands .cmd-code{font-size:.6rem;letter-spacing:0}
+ .hrm-commands .cmd-body{flex-direction:row;align-items:baseline;gap:.1rem;
+  flex:1 1 auto;min-width:0}
+ .hrm-commands .cmd-sep{display:none}
+ .hrm-commands .cmd-count{font-size:.68rem}
+ .hrm-io{gap:.2rem;margin-bottom:.16rem}
+ .hrm-io-block{min-height:2.75rem;padding:.16rem .3rem;font-size:.7rem;
+  gap:.18rem}
+ .hrm-program{padding:.18rem .34rem}
+ .hrm-program-machine{margin-bottom:.14rem;gap:.16rem}
+ .hrm-program-steps{gap:.12rem}
+ .hrm-program-step{padding:.06rem .14rem;font-size:.62rem;gap:.08rem}
+ .hrm-program-step .step-arrow{margin-left:.08rem;font-size:.8em}
+ .hrm-program-waiting{font-size:.62rem;padding:.04rem .28rem}
+ .hrm-program .tasks-tv{display:none}
+ .hrm-program .tasks-tv .tv-frame{padding:.08rem .25rem}
+ .hrm-program .tasks-tv .tv-head{display:none}
+ .hrm-program .tasks-tv .tv-feed{max-height:1.25rem;font-size:.68rem}
+ .seat-mobile-card{padding:.2rem .34rem;gap:.3rem;align-items:center}
+ .seat-mobile-main{gap:.12rem}
+ .seat-mobile-title{font-size:.78rem;line-height:1.1}
+ .seat-mobile-meta{font-size:.72rem;line-height:1.08;gap:.15rem}
+ .seat-mobile-actions{gap:.18rem;margin-top:.05rem}
+ .seat-mobile-actions .btn{min-height:2.75rem;padding:.12rem .3rem;
+  font-size:.72rem}
+ .hrm-side{flex:none;gap:.18rem;overflow:visible}
+ .hrm-peripherals{padding:.18rem .34rem;overflow:visible!important;flex:none}
+ .hrm-peripherals .hrm-region-head{display:none}
+ .hrm-peripheral-buttons{grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:.18rem}
+ .hrm-peripheral-buttons .btn{min-height:2.75rem;padding:.14rem .32rem;
+  font-size:.74rem}
+ .hrm-footer{flex-wrap:nowrap;gap:.18rem;overflow:hidden;
+  padding-top:.05rem;white-space:nowrap;justify-content:space-between}
+ .hrm-footer .room-tags,.hrm-footer .scene-legend{display:none}
+ .hrm-footer .hrm-meters{flex:1 1 auto;gap:.12rem;min-width:0;
+  overflow:hidden}
+ .hrm-footer .hrm-meter{font-size:.64rem;gap:.1rem;flex:0 1 auto;
+  min-width:0}
+ .hrm-meters .hrm-meter-label{display:none}
+ .hrm-meters .hrm-meter-track{width:1.8rem}
+ .hrm-meters .hrm-meter-value{max-width:none;overflow:hidden;
+  text-overflow:ellipsis;min-width:0;font-size:.64rem}
+ .hrm-footer #scene-queue-pill{margin-left:0;font-size:.6rem;
+  padding:.08rem .3rem;flex:none}
+}
+
 """
 
 
@@ -10574,28 +11116,39 @@ def _project_header_html(project: dict, summary: dict | None = None, *,
                          building: dict | None = None,
                          registry: dict | None = None) -> str:
     color = project.get("color") or "#3b82f6"
+    name = str(project.get("name") or project.get("id") or "Projeto")
+    commit_sha = ""
     bits = []
     if summary:
         repo = summary.get("repo") or {}
         if repo.get("branch"):
-            bits.append(f'<span class="mono">{_esc(repo["branch"])}</span>')
+            bits.append(str(repo["branch"]))
         if repo.get("dirty") is not None:
             dirty = repo.get("dirty")
-            bits.append(_esc("árvore limpa" if dirty == 0
-                             else f"{dirty} alteração(ões)"))
+            bits.append("árvore limpa" if dirty == 0
+                        else f"{dirty} alteração(ões)")
         if repo.get("last_commit"):
             commit = repo["last_commit"]
-            bits.append(f'<span class="mono">{_esc(commit.get("sha") or "")}</span>')
-    subtitle_html = (" · ".join(bits) if bits else
-                     _esc(project.get("github") or project.get("repo_path") or ""))
+            commit_sha = str(commit.get("sha") or "")
+            if commit_sha:
+                bits.append(commit_sha)
+    head_title = " · ".join(bits) if bits else (
+        str(project.get("github") or project.get("repo_path") or ""))
     minimap = _building_minimap_html(building, str(project.get("id") or ""),
                                      registry=registry)
     return (
-        f'<div class="page-header"><div>'
-        f'<p class="eyebrow"><span class="project-accent" '
-        f'style="--project-color:{_esc(color)}"></span> Projeto</p>'
-        f'<h1>{_esc(project["name"])} — painel de aprovação</h1>'
-        f'<p class="sub">{subtitle_html}</p></div>'
+        '<div class="page-header project-header">'
+        '<nav class="project-breadcrumb" data-project-breadcrumb '
+        'aria-label="Trilha de navegação">'
+        '<span class="crumb-root">Central de operações</span>'
+        '<span class="crumb-sep" aria-hidden="true"> / </span>'
+        f'<span class="project-accent" style="--project-color:{_esc(color)}"></span>'
+        f'<span class="crumb-name" title="{_esc(name)}">{_esc(name)}</span>'
+        '<span class="crumb-sep" aria-hidden="true"> / </span>'
+        f'<span class="mono crumb-head" data-head-sha="{_esc(commit_sha)}" '
+        f'title="{_esc(head_title)}">HEAD</span>'
+        f' <span class="sr-only">{_esc(name)} — painel de aprovação</span>'
+        '</nav>'
         f'<div class="header-actions header-building">{minimap}'
         '<a class="btn btn-ghost btn-sm" href="/hoje">🏢 Prédio</a>'
         '</div></div>')

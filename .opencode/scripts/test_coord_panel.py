@@ -5847,5 +5847,205 @@ class OfficeCorteE2Test(unittest.TestCase):
             self.assertIn(marker, css, marker)
 
 
+
+
+class OfficeCorteE3Test(unittest.TestCase):
+    """E3: motor numerado 01..07, IN/OUT reais e acabamento visual."""
+
+    def _project(self, root):
+        repo = root / "repo"
+        repo.mkdir(exist_ok=True)
+        state = root / "state"
+        for name in ("dispatcher", "build-locks", "proposals", "queue",
+                     "results"):
+            (state / name).mkdir(parents=True, exist_ok=True)
+        return {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(repo),
+            "state_dir": str(state),
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+
+    def _snap(self, **extra):
+        snap = {
+            "paused": False, "usage": {}, "model_limits": {},
+            "pending_queue": [], "pending_proposals": [],
+            "escalations": [], "results": [], "pending_decisions": [],
+            "proposals": [], "queue": [], "missions": [],
+            "open_prs": [],
+            "auto_config": {"workers": 2, "max_missions_per_day": 10,
+                            "max_tokens_per_day": 5000,
+                            "max_paid_cost_per_day": 0.5},
+            "coordinator_config": {},
+        }
+        snap.update(extra)
+        return snap
+
+    def test_program_pointer_steps_and_io_from_real_state(self):
+        import datetime
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            project = self._project(root)
+            state = pathlib.Path(project["state_dir"])
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {
+                    "MISS-REV-001": {
+                        "state": "RUNNING", "agent": "A",
+                        "task_type": "revisao-produto",
+                        "coordinator": {"stage": "revisao",
+                                        "item_id": "BL-1"},
+                    },
+                },
+                "evaluations": [], "model_limits": {},
+            }), encoding="utf-8")
+            (state / "dispatcher" / "coordinator.json").write_text(
+                json.dumps({"auto_enqueue": False}), encoding="utf-8")
+            for name in ("p1.json", "p2.json"):
+                (state / "proposals" / name).write_text("{}", encoding="utf-8")
+            for name in ("q1.json", "q2.json", "q3.json"):
+                (state / "queue" / name).write_text("{}", encoding="utf-8")
+            now = datetime.datetime.now().timestamp()
+            old = now - 86400 * 3
+            for name, mtime in (("today-1.md", now), ("today-2.md", now),
+                                ("old.md", old)):
+                path = state / "results" / name
+                path.write_text("RESULTADO\n", encoding="utf-8")
+                os.utime(path, (mtime, mtime))
+            snap = self._snap(
+                open_prs=[{"number": 1}, {"number": 2}])
+            room = coord_panel._agent_scene(snap, project, seats=[])
+            self.assertIn('data-hrm-program-machine', room)
+            self.assertIn('data-program-stage="revisao"', room)
+            self.assertIn('data-program-current="revisao"', room)
+            self.assertIn('data-program-current-step="03"', room)
+            self.assertIn('data-program-pointer="03"', room)
+            self.assertIn('data-program-waiting="false"', room)
+            self.assertIn('data-program-key="revisao"', room)
+            self.assertIn('class="hrm-program-step is-current"', room)
+            self.assertIn('aria-current="step"', room)
+            self.assertIn('data-program-pointer-measure', room)
+            self.assertIn('title="03 REV — Revisão"', room)
+            for token in ("01", "DIAG", "02", "IMPL", "03", "REV",
+                          "04", "CORR", "05", "PR", "06", "CI",
+                          "07", "MERGE"):
+                self.assertIn(f'data-program-label="{token}"', room) \
+                    if token in ("DIAG", "IMPL", "REV", "CORR", "PR",
+                                 "CI", "MERGE") else None
+            for step in ("01", "02", "03", "04", "05", "06", "07"):
+                self.assertIn(f'data-program-step="{step}"', room)
+            self.assertIn('data-hrm-in', room)
+            self.assertIn('data-in-proposals="2"', room)
+            self.assertIn('data-in-queue="3"', room)
+            self.assertIn('data-drawer-open="decisions"', room)
+            self.assertIn('data-hrm-out', room)
+            self.assertIn('data-out-results="2"', room)
+            self.assertIn('data-out-prs="2"', room)
+            self.assertIn('data-drawer-open="archive"', room)
+
+            # sem missão ativa: aguardando discreto, nunca inventa etapa
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {}, "evaluations": [], "model_limits": {},
+            }), encoding="utf-8")
+            waiting = coord_panel._agent_scene(snap, project, seats=[])
+            self.assertIn('data-program-waiting="true"', waiting)
+            self.assertIn('data-program-stage=""', waiting)
+            self.assertIn('data-program-current=""', waiting)
+            self.assertIn('data-program-current-step=""', waiting)
+            self.assertIn('data-program-pointer="waiting"', waiting)
+            self.assertNotIn('class="hrm-program-step is-current"', waiting)
+            self.assertNotIn('data-program-pointer-measure', waiting)
+            self.assertIn('data-program-waiting>aguardando</span>', waiting)
+            self.assertIn('data-program-step="07"', waiting)
+
+    def test_command_tiles_meters_footer_breadcrumb_and_css_polish(self):
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc)
+        future = (now + datetime.timedelta(seconds=1800)).isoformat()
+        snap = self._snap(
+            usage={"missions": 8, "tokens": 1000, "paid_cost": 0.0},
+            model_limits={"opencode/x": {
+                "cooldown_seconds": 3600.0,
+                "cooldown_until": future}})
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            project = self._project(root)
+            seats = [{
+                "id": "worker-1", "label": "Assento 1",
+                "state": "idle", "mission_id": "",
+                "role": "diagnostico", "role_label": "Diagnóstico",
+                "text": "Ocioso", "model": "opencode/x", "timeline": [],
+                "dossier": {"items": [], "counts": {}},
+            }]
+            room = coord_panel._agent_scene(snap, project, seats=seats)
+            for command in ("READ", "COMPILE", "REVIEW", "PATCH", "PUBLISH"):
+                self.assertIn(f'data-command="{command}"', room)
+            self.assertIn('class="cmd-code"', room)
+            self.assertIn('class="cmd-body"', room)
+            self.assertIn('class="cmd-sep"', room)
+            self.assertIn('aria-label="READ · 00 ativo(s) · 0 na fila"', room)
+            self.assertIn('aria-label="COMPILE · 1/1 slot · livre"', room)
+            self.assertIn('title="slot 1/1 · livre"', room)
+            self.assertNotIn("READ00", room)
+            self.assertNotIn("COMPILE1/1slot", room)
+            self.assertIn('class="cmd-detail"', room)
+            self.assertIn('data-periph-more', room)
+            self.assertIn('data-coordination-label>ociosa</span>', room)
+            self.assertIn('class="coord-sep"', room)
+            self.assertNotIn('class="hrm-tile-caption"', room)
+            self.assertIn('title="opencode/x"', room)
+
+            meters = coord_panel._hrm_meters_html(
+                coord_panel._hrm_energy_summary(snap, {}),
+                coord_panel._hrm_cooldown_summary(snap))
+            self.assertIn("Energia do dia", meters)
+            self.assertIn("Recarga", meters)
+            self.assertIn(" · ", meters)
+            self.assertIn(", ", meters)
+            self.assertLess(meters.index("hrm-meter-value"),
+                            meters.index("hrm-meter-track"))
+            self.assertIn('role="progressbar"', meters)
+
+            header = coord_panel._project_header_html(
+                project,
+                {"repo": {"branch": "HEAD", "dirty": 0,
+                          "last_commit": {"sha": "1c195f08"}}})
+            self.assertIn('data-project-breadcrumb', header)
+            self.assertIn("Central de operações", header)
+            self.assertIn(" / ", header)
+            self.assertIn("Better Talker", header)
+            self.assertIn(">HEAD</span>", header)
+            self.assertIn('data-head-sha="1c195f08"', header)
+            self.assertIn("Better Talker — painel de aprovação", header)
+
+            css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
+            for marker in (
+                    '--gap-xs:', '--gap-sm:', '--gap-md:', '--gap-lg:',
+                    '--radius:', '--font-mono:',
+                    '.page-header.project-header{', '.project-breadcrumb{',
+                    '.hrm-io{', '.hrm-io-block{', '.hrm-in', '.hrm-out',
+                    '.hrm-program-machine{', '.hrm-program-step.is-current{',
+                    '.hrm-program-pointer{', '.hrm-program-waiting{',
+                    '.hrm-program-step .step-arrow{',
+                    '.hrm-command-tile{display:flex;flex-direction:row;',
+                    'gap:var(--gap-md)', '.cmd-sep{',
+                    '.hrm-peripherals{flex:1 1 auto;min-height:0;min-width:0;overflow:hidden!important;',
+                    '.hrm-footer .room-tags{display:none!important}',
+                    '.hrm-meter-sep,.hrm-meter-divider{',
+                    '.hrm-footer{grid-area:footer;display:flex;align-items:center;flex-wrap:nowrap;',
+                    '.hrm-rail-flow{top:calc(.45rem + 5.75rem)',
+                    '@keyframes hrm-program-pulse',
+                    '.hrm-program-pointer{animation:none!important',
+                    '.hrm-command-tile{flex-direction:row;align-items:center;gap:.3rem;',
+                    'gap:.3rem;'):
+                self.assertIn(marker, css, marker)
+            js = coord_panel.PAGE_JS
+            for marker in ('function updateProgram', 'data-hrm-program-machine',
+                           'data-program-step', 'data-program-waiting',
+                           'function updatePeripheralOverflow',
+                           'data-periph-more', 'state_short'):
+                self.assertIn(marker, js, marker)
+
+
 if __name__ == "__main__":
     unittest.main()

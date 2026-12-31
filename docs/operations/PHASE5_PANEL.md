@@ -199,3 +199,45 @@ OpenChamber) e pensar em PWA.
   **Ver sala**/**Todos**; os demais assentos ficam no drawer **Operação**
   (`data-ops-seats`). Alvos de toque ≥44px; o harness CDP passa a validar
   `documentElement.scrollHeight <= innerHeight` também em 390×844.
+
+## Corte E3 — motor numerado 01..07, IN/OUT e acabamento visual
+
+- **Tokens e legibilidade:** `:root` ganha `--gap-xs…lg`, `--radius`/
+  `--radius-sm` e `--font-mono`; gaps explícitos em flex/grid, `min-width:0`
+  e `ellipsis`/`title` nos textos longos (breadcrumb, comandos, papéis,
+  modelos, periféricos e rodapé).
+- **Cabeçalho e HUD:** breadcrumb compacto em 1 linha
+  `Central de operações / Better Talker / HEAD` (SHA real em
+  `data-head-sha`/`title`; texto legado preservado para acessibilidade) e HUD
+  em linha única balanceada (detalhe de uso truncado com `title` em telas
+  estreitas; `Uso do dia` continua vindo de `usage` × tetos).
+- **Tiles de comando separados:** `READ · 00 ativo(s) · 0 na fila`,
+  `COMPILE · 1/1 slot · livre` etc. com `.cmd-code` e `.cmd-body`
+  separados por `gap ≥ .5rem` no desktop/tablet e `.3rem` no mobile; nunca
+  colam nome e meta (`READ00`/`COMPILE1/1slot`). Dados seguem derivados de
+  missões/fila/PRs/propostas e do `flock` somente leitura do build gate.
+- **TRILHOS/PERIFÉRICOS/RODAPÉ:** grade com `align-content:start`, tiles de
+  altura equalizada, papel/estado/modelo em linhas fixas com ellipsis,
+  `Coordenação · ociosa` sem duplicação e trilho passando pelos centros dos
+  tiles; periféricos sem scrollbar interna (itens compactos e botão **Mais**
+  acionado só se houver overflow, abrindo Operação) na mesma altura da coluna
+  de trilhos; rodapé `nowrap` em 1 linha
+  `Energia do dia · % restante, Recarga · N em recarga · tempo`, legenda sem
+  corte no desktop, um único pill e contagens antigas (`room-tags`) removidas
+  visualmente.
+- **PROGRAMA 01..07:** `01 DIAG → 02 IMPL → 03 REV → 04 CORR → 05 PR →
+  06 CI → 07 MERGE` derivado de `coordinator.explain_state`/`state.json`.
+  O passo atual (`data-program-current-step`, `.is-current`, `aria-current`)
+  e o ponteiro `▶` (`.hrm-program-pointer`) só aparecem quando existe missão
+  ativa com etapa reconhecida; sem missão ativa o estado é
+  `data-program-waiting="true"` com **aguardando** discreto, sem inventar
+  etapa. `program` também é exposto em `/api/scene` e atualizado pelo JS.
+- **IN/OUT reais:** `IN` conta `proposals/` + `queue/` e abre o drawer
+  **Decisões**; `OUT` conta `results/*.md` de hoje + PRs abertos e abre o
+  drawer **Arquivo** (`data-hrm-in`/`data-hrm-out`, `data-in-*`/`data-out-*`),
+  em dois blocos compactos na moldura, sem scroll e sem step-through (a
+  timeline permanece no drawer).
+- **Testes/CDP:** novos testes E3 no `test_coord_panel.py` (total 118) e
+  harness CDP 4 faixas validando zero overflow/scroll, gap mínimo dos
+  comandos, ponteiro = etapa real (ou `aguardando`), IN/OUT contra os
+  diretórios reais, periféricos/rodapé sem scroll e breadcrumb/HUD compactos.
