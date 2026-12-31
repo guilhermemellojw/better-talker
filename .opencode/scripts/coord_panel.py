@@ -2946,7 +2946,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    <div class="zone-head-actions">
     <button type="button" class="btn-icon zone-drawer-close"
      data-drawer-close aria-label="Fechar assento">✕</button></div></div>
-  <ul class="seat-status seat-switcher" id="seat-status" aria-live="polite"
+  <ul class="seat-status seat-switcher" id="seat-status"
    aria-label="Estado dos assentos">{"".join(status_items)}</ul>
   <div class="seat-detail-list">{"".join(seat_detail_blocks)}</div>
  </section>
@@ -2960,11 +2960,11 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
      data-drawer-close aria-label="Fechar Mesa de Decisões">✕</button></div></div>
   <div class="drawer-section-tabs" data-drawer-tabs role="group"
    aria-label="Seções da Mesa de Decisões">
-   <button type="button" class="drawer-tab active" role="tab"
-    aria-selected="true" aria-controls="decisions-block"
+   <button type="button" class="drawer-tab active"
+    aria-expanded="true" aria-controls="decisions-block"
     data-drawer-section-switch="decisions">Decisões</button>
-   <button type="button" class="drawer-tab" role="tab"
-    aria-selected="false" aria-controls="mentor-title"
+   <button type="button" class="drawer-tab"
+    aria-expanded="false" aria-controls="mentor-title"
     data-drawer-section-switch="mentor">Mentor / Supervisor</button>
   </div>
   {coord_explain_html}
@@ -3018,7 +3018,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    <ul class="ops-seat-list">{"".join(ops_seat_items)}</ul>
   </div>
   <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
-  <div id="attention-region" data-region="attention" aria-live="polite">{attention}</div>
+  <div id="attention-region" data-region="attention">{attention}</div>
+  <div id="panel-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
   <div id="budget-region" data-region="budget">{budget}</div>
   <div id="queue-region" data-region="queue">{queue_block}</div>
   {backlog}
@@ -5844,7 +5845,7 @@ def _tasks_tv_html(tv: dict | None) -> str:
         '<aside class="tasks-tv" data-tasks-tv role="region" '
         f'aria-label="{_esc(aria)}" data-task-count="{len(active)}">'
         '<div class="tv-frame"><div class="tv-head">'
-        '<span title="Tasks TV: missões ativas agora (tempo real)">📺 Tasks TV</span><span class="tv-live" title="Atualização ao vivo">● AO VIVO</span>'
+        '<span title="Tasks TV (apelido): monitor das missões ativas agora">📺 Missões ao vivo</span><span class="tv-live" title="Atualização ao vivo">● AO VIVO</span>'
         '</div>'
         f'<div class="tv-feed" data-tasks-tv-feed>{feed}</div>'
         f'<div class="tv-foot" data-tasks-tv-summary>{_esc(summary)}</div>'
@@ -7386,9 +7387,15 @@ def _attention_strip_html(snap: dict, project: dict | None = None, *,
         kind = str(item.get("kind") or "")
         title = str(item.get("title") or "")
         summary = str(item.get("summary") or "")
-        target_area = "archive" if kind == "dirty_worktree" else "decisions"
+        if kind == "dirty_worktree":
+            target_area = "archive"
+        elif kind == "model_limited":
+            target_area = "ops"
+        else:
+            target_area = "decisions"
         label = str(item.get("kind_label") or kind or "Atenção")
-        aria = f"Abrir {label}: {title}"
+        target_label = {"archive": "Arquivo", "ops": "Operação"}.get(target_area, "Mesa de Decisões")
+        aria = f"Abrir {label}: {title} (em {target_label})"
         focus_target = '#attention-region' if kind == 'model_limited' else ''
         focus_attr = (f' data-focus-target="{focus_target}"' if focus_target else '')
         rows.append(
@@ -9487,7 +9494,8 @@ PAGE_JS = r"""
     $$('[data-drawer-section-switch]', panel).forEach(btn => {
       const active = (btn.dataset.drawerSectionSwitch || 'decisions') === section;
       btn.classList.toggle('active', active);
-      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+      btn.setAttribute('aria-expanded', active ? 'true' : 'false');
+      btn.removeAttribute('aria-selected');
     });
   }
   function syncZoneDrawer() {
