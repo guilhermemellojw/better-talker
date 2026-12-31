@@ -460,6 +460,289 @@ def _doll_prop(state) -> str:
             }.get(value, "☕")
 
 
+# Corte E2: arte gamificada sobre a grade (papéis, comandos, trilhos, recarga)
+_ROLE_GEARS = {
+    "diagnostico": "🔎",
+    "implementacao": "🛠",
+    "revisao": "👓",
+    "correcao": "🩹",
+    "publicacao": "📤",
+    "coordenacao": "◆",
+    "execucao": "▶",
+    "sem_missao": "☕",
+}
+_ROLE_ACCENTS = {
+    "diagnostico": "#38bdf8",
+    "implementacao": "#a78bfa",
+    "revisao": "#fbbf24",
+    "correcao": "#fb7185",
+    "publicacao": "#34d399",
+    "coordenacao": "#fde68a",
+    "execucao": "#60a5fa",
+    "sem_missao": "#94a3b8",
+}
+
+
+def _fmt_remaining(seconds: float) -> str:
+    total = max(0, int(round(seconds or 0)))
+    days, rem = divmod(total, 86400)
+    hours, rem = divmod(rem, 3600)
+    minutes = rem // 60
+    if days:
+        return f"{days}d {hours}h"
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{total}s"
+
+
+def _build_slot_runtime(project: dict | None, snap: dict) -> dict:
+    """Lê o semáforo real do build gate (flock não-bloqueante, sem escrita)."""
+    auto = snap.get("auto_config")
+    auto = auto if isinstance(auto, dict) else {}
+    max_parallel = auto.get("max_parallel_builds", 1)
+    if isinstance(max_parallel, bool) or not isinstance(max_parallel, int) \
+            or not 1 <= max_parallel <= 2:
+        max_parallel = 1
+    used = 0
+    free = 0
+    known = False
+    state_dir = (project or {}).get("state_dir")
+    if state_dir:
+        known = True
+        lock_dir = Path(str(state_dir)) / "build-locks"
+        for index in range(1, max_parallel + 1):
+            path = lock_dir / f"build-slot-{index}.lock"
+            if path.is_symlink():
+                used += 1
+                continue
+            if not path.exists():
+                free += 1
+                continue
+            try:
+                fd = os.open(str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            except OSError:
+                used += 1
+                continue
+            try:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+                    free += 1
+                except BlockingIOError:
+                    used += 1
+            finally:
+                os.close(fd)
+    if not known:
+        free = max_parallel
+        status = "sem estado local"
+    elif used == 0:
+        status = "livre"
+    elif free == 0:
+        status = "ocupado"
+    else:
+        status = "parcial"
+    return {
+        "max": max_parallel,
+        "used": used,
+        "free": free,
+        "known": known,
+        "state": status,
+        "capacity": f"{max_parallel}/{max_parallel}",
+    }
+
+
+def _hrm_cooldown_summary(snap: dict) -> dict:
+    limits = snap.get("model_limits")
+    limits = limits if isinstance(limits, dict) else {}
+    now = datetime.datetime.now(datetime.timezone.utc)
+    active = []
+    for ref, info in limits.items():
+        if not isinstance(info, dict):
+            continue
+        raw = str(info.get("cooldown_until") or "").replace("Z", "+00:00")
+        try:
+            until = datetime.datetime.fromisoformat(raw)
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            continue
+        if until <= now:
+            continue
+        remaining = (until - now).total_seconds()
+        total = info.get("cooldown_seconds")
+        if isinstance(total, bool) or not isinstance(total, (int, float)) \
+                or total <= 0:
+            total = remaining
+        percent = max(0.0, min(100.0, remaining / float(total) * 100.0))
+        active.append({
+            "ref": str(ref),
+            "remaining": remaining,
+            "percent": percent,
+            "until": until,
+        })
+    active.sort(key=lambda item: item["remaining"])
+    if not active:
+        return {"count": 0, "percent": 0.0,
+                "label": "sem cooldown",
+                "title": "Nenhum modelo em cooldown/recarga agora"}
+    percent = round(max(item["percent"] for item in active), 1)
+    soonest = active[0]
+    label = (f"{len(active)} em recarga · "
+             f"{_fmt_remaining(soonest['remaining'])}")
+    refs = ", ".join(item["ref"] for item in active[:4])
+    return {
+        "count": len(active),
+        "percent": percent,
+        "label": label,
+        "title": f"Cooldown real: {refs}",
+        "next_ref": soonest["ref"],
+    }
+
+
+def _hrm_energy_summary(snap: dict, cfg: dict | None) -> dict:
+    usage = snap.get("usage")
+    usage = usage if isinstance(usage, dict) else {}
+    auto = snap.get("auto_config")
+    auto = auto if isinstance(auto, dict) else {}
+    limits = {
+        "missions": auto.get("max_missions_per_day"),
+        "tokens": auto.get("max_tokens_per_day"),
+        "paid_cost": auto.get("max_paid_cost_per_day"),
+    }
+    has_limits = any(limits.get(key) is not None
+                     for key in ("missions", "tokens", "paid_cost"))
+    summary = _daily_usage_summary(usage, limits)
+    used = float(summary.get("percent") or 0.0) if has_limits else 0.0
+    remaining = round(max(0.0, 100.0 - used), 1) if has_limits else 0.0
+    level = summary.get("level") or "normal"
+    if not has_limits:
+        level = "unknown"
+    else:
+        # energia baixa espelha o nível de consumo real
+        if used >= 100.0:
+            level = "over"
+        elif used >= 80.0:
+            level = "warn"
+        else:
+            level = "normal"
+    return {
+        "percent": remaining,
+        "used_percent": round(used, 1),
+        "level": level,
+        "has_limits": has_limits,
+        "label": (f"{remaining:.0f}% restante" if has_limits
+                  else "sem limite"),
+        "title": (
+            f"Energia do dia: {remaining:.0f}% restante "
+            f"({used:.0f}% consumido do maior teto real)"
+            if has_limits else "Energia do dia: sem tetos configurados"),
+    }
+
+
+def _hrm_command_tiles_html(snap: dict, project: dict | None,
+                            seats: list[dict], slot: dict) -> str:
+    missions = [m for m in (snap.get("missions") or [])
+                if isinstance(m, dict)]
+    pending_queue = [q for q in (snap.get("pending_queue") or [])
+                     if isinstance(q, dict)]
+
+    def role_counts(roles: tuple[str, ...]) -> tuple[int, int]:
+        active = sum(1 for m in missions
+                     if m.get("state") in ("DISPATCHING", "RUNNING")
+                     and m.get("role") in roles)
+        queued = 0
+        for entry in pending_queue:
+            data = entry.get("data") if isinstance(entry, dict) else None
+            data = data if isinstance(data, dict) else entry
+            role = _mission_role(data).get("role")
+            if role in roles:
+                queued += 1
+        return active, queued
+
+    read_a, read_q = role_counts(("diagnostico",))
+    review_a, review_q = role_counts(("revisao",))
+    patch_a, patch_q = role_counts(("implementacao", "correcao"))
+    pub_a, pub_q = role_counts(("publicacao",))
+    open_prs = len(snap.get("open_prs") or [])
+    proposals = len(snap.get("pending_proposals") or [])
+    definitions = [
+        ("READ", read_a, read_q, f"{read_a} ativo(s) · {read_q} na fila",
+         read_a > 0, read_q > 0, {"role": "diagnostico"}),
+        ("COMPILE", slot["used"] if slot["used"] else 0,
+         slot["used"], f"slot {slot['capacity']} · {slot['state']}",
+         slot["used"] > 0, False,
+         {"slot_used": slot["used"], "slot_max": slot["max"]}),
+        ("REVIEW", review_a, review_q,
+         f"{review_a} ativo(s) · {review_q} na fila",
+         review_a > 0, review_q > 0, {"role": "revisao"}),
+        ("PATCH", patch_a, patch_q,
+         f"{patch_a} ativo(s) · {patch_q} na fila",
+         patch_a > 0, patch_q > 0,
+         {"roles": "implementacao,correcao"}),
+        ("PUBLISH", pub_a, pub_q,
+         f"{open_prs} PR(s) · {proposals} proposta(s)",
+         (pub_a > 0 or open_prs > 0), (pub_q > 0 or proposals > 0),
+         {"open_prs": open_prs, "proposals": proposals}),
+    ]
+    tiles = []
+    for name, count, queued, detail, active, waiting, extra in definitions:
+        if name == "COMPILE":
+            state = ("busy" if slot["used"] > 0 else "idle")
+            display_count = slot["capacity"]
+        else:
+            state = ("active" if active else ("queued" if waiting else "idle"))
+            display_count = str(count if name != "READ" else count)
+            if name in ("READ", "REVIEW", "PATCH", "PUBLISH"):
+                display_count = str(count)
+        attrs = "".join(
+            f' data-command-{key.replace("_", "-")}="{_esc(val)}"'
+            for key, val in extra.items())
+        tiles.append(
+            f'<article class="hrm-command-tile cmd-{name.lower()} '
+            f'state-{_esc(state)}" data-command="{name}" '
+            f'data-command-state="{_esc(state)}" '
+            f'data-command-count="{_esc(display_count)}"{attrs}>'
+            f'<span class="cmd-code">{name}</span>'
+            f'<span class="cmd-body"><b class="cmd-count">'
+            f'{_esc(display_count)}</b>'
+            f'<span class="cmd-detail" title="{_esc(detail)}">'
+            f'{_esc(detail)}</span></span></article>')
+    return "".join(tiles)
+
+
+def _hrm_meters_html(energy: dict, cooldown: dict) -> str:
+    energy_percent = float(energy.get("percent") or 0.0)
+    cooldown_percent = float(cooldown.get("percent") or 0.0)
+    return (
+        '<div class="hrm-meters" data-hrm-meters>'
+        f'<div class="hrm-meter hrm-energy level-{_esc(energy.get("level"))}" '
+        f'data-day-energy data-energy-percent="{energy_percent:.1f}" '
+        f'data-energy-used-percent="{energy.get("used_percent")}" '
+        f'data-energy-level="{_esc(energy.get("level"))}" '
+        f'title="{_esc(energy.get("title"))}">'
+        '<span class="hrm-meter-label">Energia do dia</span>'
+        f'<span class="hrm-meter-track" role="progressbar" '
+        'aria-label="Energia do dia" aria-valuemin="0" aria-valuemax="100" '
+        f'aria-valuenow="{int(round(energy_percent))}">'
+        f'<span class="hrm-meter-fill" style="width:{energy_percent:.1f}%">'
+        '</span></span>'
+        f'<span class="hrm-meter-value">{_esc(energy.get("label"))}</span>'
+        '</div>'
+        f'<div class="hrm-meter hrm-cooldown" data-cooldown-meter '
+        f'data-cooldown-count="{int(cooldown.get("count") or 0)}" '
+        f'data-cooldown-percent="{cooldown_percent:.1f}" '
+        f'title="{_esc(cooldown.get("title"))}">'
+        '<span class="hrm-meter-label">Recarga</span>'
+        f'<span class="hrm-meter-track" role="progressbar" '
+        'aria-label="Recarga / cooldown de modelos" aria-valuemin="0" '
+        f'aria-valuemax="100" aria-valuenow="{int(round(cooldown_percent))}">'
+        f'<span class="hrm-meter-fill" style="width:{cooldown_percent:.1f}%">'
+        '</span></span>'
+        f'<span class="hrm-meter-value">{_esc(cooldown.get("label"))}</span>'
+        '</div></div>')
+
 def _collect_missions(state: dict) -> list[dict]:
     missions = []
     for mission_id, mission in (state.get("missions") or {}).items():
@@ -1171,6 +1454,7 @@ def snapshot(state_dir: Path = STATE_DIR,
         "paused": (state_dir / "PAUSED").exists()
         or (dispatcher / "PAUSED").exists(),
         "usage": usage,
+        "model_limits": state.get("model_limits") or {},
         "pending_queue": pending_queue,
         "pending_proposals": pending_proposals,
         "auto_config": _read_json(dispatcher / "auto.json"),
@@ -1599,10 +1883,10 @@ def _legacy_position(index: int, total: int, working: bool) -> tuple[str, str]:
 
 def _scene_legend_html() -> str:
     labels = {
-        "on": "on · operação normal",
+        "on": "on · normal",
         "dim": "dim · ocioso",
-        "warn": "warn · precisa de atenção",
-        "locked": "locked · bloqueado/sujo",
+        "warn": "warn · atenção",
+        "locked": "locked · bloqueio",
         "off": "off · pausado",
     }
     items = "".join(
@@ -1890,6 +2174,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             '<span class="arm left"></span><span class="arm right"></span>'
             '</span>'
             '<span class="legs" aria-hidden="true"></span>'
+            f'<span class="doll-gear" data-doll-role-gear aria-hidden="true">'
+            f'{_esc(_ROLE_GEARS.get(role_key, "☕"))}</span>'
             f'<span class="doll-prop" data-doll-prop aria-hidden="true">'
             f'{_esc(_doll_prop(state))}</span>'
             f'<span class="doll-role" id="seat-role-{_esc(seat_id)}" '
@@ -1898,7 +2184,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         worker_tiles.append(
             f'<article class="hrm-worker-tile state-{_esc(state)}" '
             f'data-hrm-worker="{_esc(seat_id)}" '
-            f'data-hrm-state="{_esc(state)}">'
+            f'data-hrm-state="{_esc(state)}" '
+            f'data-role="{_esc(role_key)}">'
             '<div class="hrm-tile-top">'
             f'<span class="hrm-tile-name">'
             f'{_esc(seat.get("label") or seat_id)}</span>'
@@ -1914,6 +2201,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     dossier_blocks = []
     seat_detail_blocks = []
     seat_mobile_cards = []
+    ops_seat_items = []
     project_id = str((project or {}).get("id") or "")
     today_data = _tasks_today_from_snap(snap, project)
     tv_data = _tasks_tv_data(seats, today_data, coord_state)
@@ -1927,6 +2215,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
         seat_state = str(seat.get("state") or "idle")
         seat_mission = str(seat.get("mission_id") or "")
         seat_model = _seat_model_label(seat)
+        seat_role_key = str(seat.get("role") or "sem_missao")
+        seat_role_label = str(seat.get("role_label") or "Sem missão")
         seat_text = str(seat.get("text") or _SEAT_STATE_LABELS.get(
             seat_state, "Ocioso"))
         seat_live = (
@@ -1938,11 +2228,13 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             'Sessão</button>')
         seat_mobile_cards.append(
             f'<li class="seat-mobile-card" data-mobile-seat="{_esc(seat_id)}" '
-            f'data-mobile-state="{_esc(seat_state)}">'
+            f'data-mobile-state="{_esc(seat_state)}" '
+            f'data-mobile-role-key="{_esc(seat_role_key)}">'
             f'<span class="seat-mobile-doll" data-mobile-doll="{_esc(seat_state)}" '
             'aria-hidden="true">'
             '<span class="sm-head"><span class="sm-face"></span></span>'
             f'<span class="sm-body"><span class="sm-label">{seat_index + 1}</span></span>'
+            f'<span class="sm-gear">{_esc(_ROLE_GEARS.get(seat_role_key, "☕"))}</span>'
             f'<span class="sm-prop">{_esc(_doll_prop(seat_state))}</span></span>'
             '<div class="seat-mobile-main">'
             f'<h4 class="seat-mobile-title">{_esc(seat.get("label") or seat_id)} '
@@ -1961,6 +2253,15 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'<button type="button" class="btn btn-sm btn-secondary" '
             f'data-seat-open="{_esc(seat_id)}">Dossiê</button>'
             '</div></div></li>')
+        ops_seat_items.append(
+            f'<li><button type="button" class="seat-row-btn" '
+            f'data-seat-open="{_esc(seat_id)}">'
+            f'<span class="status-dot {_esc(seat_state)}" aria-hidden="true">'
+            '</span>'
+            f'<b>{_esc(seat.get("label") or seat_id)}</b>'
+            f'<span class="mono">{_esc(seat_id)}</span>'
+            f'<span class="seat-role">{_esc(seat_role_label)}</span>'
+            f'<span>{_esc(seat_text)}</span></button></li>')
         status_items.append(
             f'<li data-seat-row="{_esc(seat_id)}">'
             f'<button type="button" class="seat-row-btn" '
@@ -2138,6 +2439,32 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     today_counts = today_data.get("counts") if isinstance(
         today_data.get("counts"), dict) else {}
     today_total = int(today_counts.get("total") or 0)
+    slot_runtime = _build_slot_runtime(project, snap)
+    cooldown = _hrm_cooldown_summary(snap)
+    energy = _hrm_energy_summary(snap, cfg)
+    commands_html = _hrm_command_tiles_html(
+        snap, project, seats, slot_runtime)
+    meters_html = _hrm_meters_html(energy, cooldown)
+    working_seats = [
+        seat for seat in seats
+        if str(seat.get("state") or "") in ("working", "dispatching")
+        and str(seat.get("mission_id") or "")]
+    active_flow = len(working_seats)
+    rail_active = "true" if active_flow else "false"
+    if working_seats:
+        active_seat = working_seats[0]
+        mobile_active_id = str(active_seat.get("mission_id") or "")
+        mobile_active_meta = (
+            f'{active_seat.get("role_label") or "Execução"} · '
+            f'{_SEAT_STATE_LABELS.get(str(active_seat.get("state")), "Executando")}'
+            f' · {active_seat.get("id") or ""}')
+        mobile_active_cls = "working"
+    else:
+        mobile_active_id = "—"
+        mobile_active_meta = "Nenhuma missão ativa"
+        mobile_active_cls = "idle"
+    pulses_html = ("<span class=\"hrm-rail-pulse\"></span>"
+                   * max(1, min(active_flow, 4)))
     return f"""
 <section class="panel scene-panel project-room hrm-floor lighting-{overall}" id="house"
  data-lighting="{_esc(overall)}" data-region-inner="room"
@@ -2154,13 +2481,30 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   aria-labelledby="hrm-rails-title">
   <div class="hrm-region-head"><h3 id="hrm-rails-title">TRILHOS · OPERÁRIOS</h3>
    <span class="pill">{len(seats)} assento(s)</span></div>
+  <div class="hrm-commands" data-hrm-commands aria-label="Tiles de comando">
+   {commands_html}
+  </div>
+  <div class="hrm-mobile-active" data-mobile-active-mission
+   data-active-count="{active_flow}">
+   <span class="status-dot {mobile_active_cls}" aria-hidden="true"></span>
+   <span class="hrm-mobile-active-text"><b>Missão ativa</b>
+    <span class="mono">{_esc(mobile_active_id)}</span>
+    <span class="hrm-mobile-active-meta">{_esc(mobile_active_meta)}</span></span>
+   <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
+    data-mobile-room-toggle aria-expanded="false"
+    aria-controls="hrm-grid-floor">Ver sala</button>
+   <button type="button" class="btn btn-sm btn-secondary"
+    data-drawer-open="ops" aria-controls="zone-ops"
+    aria-label="Abrir Operação com todos os assentos">Todos</button>
+  </div>
   <ul class="seat-mobile-list" data-seat-mobile-list
    aria-label="Estações worker em cartões">{"".join(seat_mobile_cards)}</ul>
-  <button type="button" class="btn btn-sm btn-secondary mobile-room-toggle"
-   data-mobile-room-toggle aria-expanded="false"
-   aria-controls="hrm-grid-floor">Ver sala</button>
   <div class="hrm-floor-grid station-floor" id="hrm-grid-floor"
-   data-hrm-grid aria-label="Piso em grade com trilhos e operários">
+   data-hrm-grid data-rail-active="{rail_active}"
+   data-rail-pulses="{active_flow}"
+   aria-label="Piso em grade com trilhos e operários">
+   <div class="hrm-rail-flow" data-hrm-rail-flow
+    data-rail-active="{rail_active}" aria-hidden="true">{pulses_html}</div>
    {delegation_svg}
    <div class="hrm-coordination-tile" data-hrm-coordination>
     <span class="hrm-tile-caption">COORDENAÇÃO</span>
@@ -2211,6 +2555,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    <span class="tag door-tag" title="Escalações pendentes">🚪 {len(snap.get('escalations') or [])} escalação(ões)</span>
    <span class="tag jar-tag" title="Uso de hoje: {_fmt_int_br(tokens)} tokens">🫙 {_fmt_int_br(usage.get('missions') or 0)} missões · {_compact_tokens(tokens)} tokens</span>
   </div>
+  {meters_html}
   <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span>
   {_scene_legend_html()}
  </footer>
@@ -2288,6 +2633,10 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    <div class="zone-head-actions"><span class="pill">tarefas · orçamento · backlog</span>
     <button type="button" class="btn-icon zone-drawer-close"
      data-drawer-close aria-label="Fechar Operação">✕</button></div></div>
+  <div class="ops-seats" data-ops-seats>
+   <h4>Todos os assentos</h4>
+   <ul class="ops-seat-list">{"".join(ops_seat_items)}</ul>
+  </div>
   <div id="tasks-board-region" data-region="tasks-board">{tasks_board}</div>
   <div id="attention-region" data-region="attention" aria-live="polite">{attention}</div>
   <div id="budget-region" data-region="budget">{budget}</div>
@@ -8399,11 +8748,20 @@ PAGE_JS = r"""
       avatar.style.top = spot.y;
       const missionId = info.mission_id || '';
       const roleLabel = info.role_label || 'Sem missão';
+      const roleKey = info.role || 'sem_missao';
       avatar.dataset.seat = seatId;
       avatar.dataset.model = seatModelLabel(info.model);
       avatar.dataset.state = state;
-      avatar.dataset.role = info.role || 'sem_missao';
+      avatar.dataset.role = roleKey;
       avatar.dataset.roleLabel = roleLabel;
+      const gearEl = avatar.querySelector('[data-doll-role-gear]');
+      if (gearEl) gearEl.textContent = DOLL_ROLE_GEARS[roleKey] || '☕';
+      const tileEl = avatar.closest('[data-hrm-worker]');
+      if (tileEl) {
+        tileEl.dataset.role = roleKey;
+        tileEl.dataset.hrmState = state;
+        tileEl.className = 'hrm-worker-tile state-' + state;
+      }
       avatar.dataset.doll = 'rich';
       avatar.dataset.dollState = state;
       avatar.dataset.mission = missionId;
@@ -8434,6 +8792,21 @@ PAGE_JS = r"""
       const roleStatus = document.querySelector('[data-seat-role="' + seatId + '"]');
       if (roleStatus) roleStatus.textContent = roleLabel;
     });
+    const railFlow = document.querySelector('[data-hrm-rail-flow]');
+    if (railFlow) {
+      const activeSeats = seats.filter(seat => {
+        const st = String(seat && seat.state || '');
+        return (st === 'working' || st === 'dispatching') &&
+          String(seat && seat.mission_id || '');
+      }).length;
+      const active = activeSeats > 0 && !paused;
+      railFlow.dataset.railActive = active ? 'true' : 'false';
+      const grid = railFlow.closest('[data-hrm-grid]');
+      if (grid) {
+        grid.dataset.railActive = active ? 'true' : 'false';
+        grid.dataset.railPulses = String(activeSeats);
+      }
+    }
     updateCoordination(scene.coordination || {});
     updateDelegation(seats);
     updateTasksTv(scene.tasks_tv || {});
@@ -8441,6 +8814,9 @@ PAGE_JS = r"""
   const DOLL_PROPS = {working: '⌨', dispatching: '⌨', limited: '⚠',
     dirty: '🧹', idle: '☕', asking: '?', blocked: '⛔', error: '⛔',
     paused: '⏸'};
+  const DOLL_ROLE_GEARS = {diagnostico: '🔎', implementacao: '🛠',
+    revisao: '👓', correcao: '🩹', publicacao: '📤', coordenacao: '◆',
+    execucao: '▶', sem_missao: '☕'};
   function updateTasksTv(tv) {
     const box = document.querySelector('[data-tasks-tv]');
     if (!box) return;
@@ -9634,11 +10010,12 @@ SHELL_CSS = r"""
 .hrm-peripheral-label{min-width:0;overflow-wrap:anywhere}
 .hrm-footer{grid-area:footer;display:flex;align-items:center;flex-wrap:nowrap;
  gap:.5rem;min-width:0;min-height:0;overflow:hidden}
-.hrm-footer .room-tags{flex:0 1 auto;min-width:0;overflow:hidden;flex-wrap:nowrap}
+.hrm-footer .room-tags{flex:0 0 auto;min-width:0;overflow:hidden;flex-wrap:nowrap}
+.hrm-footer .hrm-meters{flex:0 1 auto}
 .hrm-footer .scene-legend{flex:1 1 auto;justify-content:flex-end;margin:0;
- min-width:0;overflow:hidden;flex-wrap:nowrap}
+ min-width:0;max-width:32rem;overflow:hidden;flex-wrap:nowrap}
 .hrm-footer .scene-legend li{white-space:nowrap;overflow:hidden;
- text-overflow:ellipsis}
+ text-overflow:ellipsis;min-width:0}
 .project-room.hrm-floor[data-office-first="1"] > .hrm-hud{grid-area:hud}
 .project-room.hrm-floor[data-office-first="1"] > .hrm-rails{grid-area:rails}
 .project-room.hrm-floor[data-office-first="1"] > .hrm-side{grid-area:side}
@@ -9682,6 +10059,213 @@ SHELL_CSS = r"""
  .hrm-footer{flex-wrap:wrap;overflow:visible;flex-wrap:wrap}
  .hrm-footer .scene-legend{display:none}
  .hrm-coordination-tile,.hrm-worker-tile{min-height:7rem}
+}
+
+/* Corte E2: arte gamificada sobre a grade, comandos, trilhos, recarga e mobile zero-scroll */
+.hrm-worker-tile[data-role="diagnostico"]{--hrm-role-col:#38bdf8;--hrm-role-soft:#38bdf81f}
+.hrm-worker-tile[data-role="implementacao"]{--hrm-role-col:#a78bfa;--hrm-role-soft:#a78bfa1f}
+.hrm-worker-tile[data-role="revisao"]{--hrm-role-col:#fbbf24;--hrm-role-soft:#fbbf241f}
+.hrm-worker-tile[data-role="correcao"]{--hrm-role-col:#fb7185;--hrm-role-soft:#fb71851f}
+.hrm-worker-tile[data-role="publicacao"]{--hrm-role-col:#34d399;--hrm-role-soft:#34d3991f}
+.hrm-worker-tile[data-role="coordenacao"]{--hrm-role-col:#fde68a;--hrm-role-soft:#fde68a1f}
+.hrm-worker-tile[data-role="execucao"]{--hrm-role-col:#60a5fa;--hrm-role-soft:#60a5fa1f}
+.hrm-worker-tile[data-role="sem_missao"]{--hrm-role-col:#94a3b8;--hrm-role-soft:#94a3b81f}
+.hrm-worker-tile{border-top:3px solid var(--hrm-role-col,var(--line))}
+.hrm-worker-tile .hrm-tile-bottom .seat-role{background:var(--hrm-role-soft,#1e3a5f);
+ color:#f8fafc}
+.hrm-worker-tile .hrm-doll.avatar{position:relative!important}
+.hrm-worker-tile .hrm-doll .body{background:linear-gradient(135deg,
+ var(--hrm-role-col,#5b7fa6),#1e293b)!important}
+.hrm-worker-tile .hrm-doll .hair{background:var(--hrm-role-col,#4a3220)}
+.hrm-worker-tile .hrm-doll .doll-gear{position:absolute;left:-.2rem;top:.05rem;
+ font-size:.72rem;line-height:1;background:#0b1420;
+ border:1px solid var(--hrm-role-col,#475569);border-radius:999px;
+ padding:.08rem .22rem;z-index:3;pointer-events:none}
+.seat-mobile-card[data-mobile-role-key="diagnostico"]{--hrm-role-col:#38bdf8}
+.seat-mobile-card[data-mobile-role-key="implementacao"]{--hrm-role-col:#a78bfa}
+.seat-mobile-card[data-mobile-role-key="revisao"]{--hrm-role-col:#fbbf24}
+.seat-mobile-card[data-mobile-role-key="correcao"]{--hrm-role-col:#fb7185}
+.seat-mobile-card[data-mobile-role-key="publicacao"]{--hrm-role-col:#34d399}
+.seat-mobile-card[data-mobile-role-key="coordenacao"]{--hrm-role-col:#fde68a}
+.seat-mobile-card[data-mobile-role-key="execucao"]{--hrm-role-col:#60a5fa}
+.seat-mobile-card[data-mobile-role-key="sem_missao"]{--hrm-role-col:#94a3b8}
+.seat-mobile-card{border-left:3px solid var(--hrm-role-col,var(--line))}
+.seat-mobile-card .sm-body{background:linear-gradient(135deg,
+ var(--hrm-role-col,#5b7fa6),#1e293b)}
+.seat-mobile-doll .sm-gear{position:absolute;left:-.15rem;top:-.1rem;
+ font-size:.72rem;line-height:1;background:#0b1420;
+ border:1px solid var(--hrm-role-col,#475569);border-radius:999px;
+ padding:.06rem .18rem}
+.hrm-commands{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));
+ gap:.28rem;margin:0 0 .3rem;flex:none;min-width:0}
+.hrm-command-tile{display:flex;flex-direction:column;gap:.12rem;min-width:0;
+ border:1px solid var(--line);border-radius:8px;background:#101a27;
+ padding:.25rem .35rem;overflow:hidden}
+.cmd-code{font-family:var(--mono);font-size:clamp(.75rem,.35vw + .68rem,.82rem);
+ font-weight:800;letter-spacing:.04em;color:var(--accent-soft)}
+.cmd-body{display:flex;align-items:baseline;gap:.25rem;min-width:0}
+.cmd-count{font-size:clamp(.8rem,.4vw + .7rem,.9rem);line-height:1.05}
+.cmd-detail{font-size:clamp(.75rem,.25vw + .68rem,.76rem);color:var(--muted);
+ overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.hrm-command-tile.state-active{border-color:#38bdf877;background:#12283a}
+.hrm-command-tile.state-queued{border-color:#fbbf2466;background:#221d12}
+.hrm-command-tile.state-busy{border-color:#34d39977;background:#102a25}
+.hrm-command-tile.state-idle{opacity:.86}
+.hrm-floor-grid{position:relative}
+.hrm-worker-tile,.hrm-coordination-tile{z-index:1}
+.hrm-rail-flow{position:absolute;left:0;right:0;top:50%;height:2px;z-index:2;
+ pointer-events:none;overflow:hidden;opacity:.7;
+ background:repeating-linear-gradient(90deg,#38bdf855 0 .8rem,transparent .8rem 1.6rem)}
+.hrm-rail-pulse{position:absolute;top:-.22rem;left:-2%;width:.55rem;height:.55rem;
+ border-radius:50%;background:#38bdf8;box-shadow:0 0 10px #38bdf8;opacity:0;
+ animation:hrm-rail-flow 2.6s linear infinite;animation-play-state:paused}
+.hrm-rail-pulse:nth-child(2){animation-delay:-.85s;background:#fbbf24;
+ box-shadow:0 0 10px #fbbf24}
+.hrm-rail-pulse:nth-child(3){animation-delay:-1.7s;background:#34d399;
+ box-shadow:0 0 10px #34d399}
+.hrm-rail-pulse:nth-child(4){animation-delay:-2.1s;background:#a78bfa;
+ box-shadow:0 0 10px #a78bfa}
+.hrm-rail-flow[data-rail-active="true"] .hrm-rail-pulse{opacity:1;
+ animation-play-state:running}
+@keyframes hrm-rail-flow{from{left:-2%}to{left:102%}}
+.hrm-meters{display:flex;align-items:center;gap:.5rem;min-width:0;flex:0 1 auto}
+.hrm-meter{display:flex;align-items:center;gap:.3rem;min-width:0;
+ font-size:clamp(.75rem,.3vw + .68rem,.78rem);color:var(--muted)}
+.hrm-meter-label{font-weight:700;color:var(--text);white-space:nowrap}
+.hrm-meter-track{width:4.5rem;height:.38rem;border-radius:999px;
+ background:#0c1420;border:1px solid var(--line);overflow:hidden;flex:none;
+ display:block}
+.hrm-meter-fill{display:block;height:100%;background:#34d399}
+.hrm-energy.level-warn .hrm-meter-fill{background:#fbbf24}
+.hrm-energy.level-over .hrm-meter-fill{background:#f87171}
+.hrm-energy.level-unknown .hrm-meter-fill{background:#64748b}
+.hrm-cooldown .hrm-meter-fill{background:#38bdf8}
+.hrm-meter-value{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+ max-width:11rem}
+.hrm-mobile-active{display:none}
+.ops-seats{margin-bottom:.6rem}
+.ops-seats h4{font-size:.8rem;margin:0 0 .35rem;color:var(--muted);
+ text-transform:uppercase;letter-spacing:.05em}
+.ops-seat-list{list-style:none;margin:0;padding:0;display:grid;
+ grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr));
+ gap:.35rem}
+@media(prefers-reduced-motion:reduce){
+ .hrm-rail-pulse{animation:none!important;opacity:.55!important;
+  left:50%!important}
+}
+@media(max-width:1199px){
+ .hrm-footer .room-tags{display:none}
+ .hrm-footer .scene-legend{display:none}
+ .hrm-footer .hrm-meters{flex:1 1 auto;min-width:0}
+ .hrm-footer .hrm-meter-value{max-width:9rem}
+}
+@media(max-width:719px){
+ body[data-page="project"]{height:100dvh;max-height:100dvh;overflow:hidden;
+  padding:0}
+ body[data-page="project"] .app-shell{height:100dvh;min-height:0;
+  overflow:hidden}
+ body[data-page="project"] .sidebar{height:100dvh}
+ body[data-page="project"] .app-main{height:100dvh;min-height:0;
+  overflow:hidden;display:flex;flex-direction:column;
+  padding:0 .45rem calc(.35rem + 4.1rem)}
+ body[data-page="project"] .app-main .topbar{margin:.25rem 0 .2rem;
+  flex:none;flex-wrap:nowrap;gap:.25rem}
+ body[data-page="project"] .topbar-title{display:none}
+ body[data-page="project"] .header-actions{width:100%;flex-wrap:nowrap;
+  gap:.25rem;justify-content:space-between;align-items:center}
+ body[data-page="project"] .project-switcher{flex:1 1 auto;min-width:0;
+  font-size:.7rem;gap:.2rem}
+ body[data-page="project"] .project-switcher select{min-height:2.75rem;
+  padding:.15rem .35rem;font-size:.78rem;max-width:100%;min-width:0;
+  flex:1 1 auto}
+ body[data-page="project"] .conn{font-size:.7rem;padding:.2rem .45rem;
+  white-space:nowrap}
+ body[data-page="project"] .conn-time{display:none}
+ body[data-page="project"] .page-header{display:none}
+ body[data-page="project"] #main{flex:1 1 auto;min-height:0;overflow:hidden;
+  display:flex;flex-direction:column}
+ body[data-page="project"] #scene-region{flex:1 1 auto;min-height:0;
+  overflow:hidden;display:flex}
+ .project-room[data-office-first="1"].hrm-floor{flex:1 1 auto;height:auto;
+  min-height:0;max-height:none;overflow:hidden;display:flex;
+  flex-direction:column;padding:.28rem .34rem;gap:.24rem}
+ .hrm-hud{flex-wrap:nowrap;padding:.18rem .34rem;gap:.28rem;
+  min-height:0;overflow:hidden}
+ .hrm-hud #attention-strip-region{flex:1 1 auto;min-width:0}
+ .hrm-hud .hud-usage{flex:0 1 8.5rem;min-width:0;margin-left:auto}
+ .hrm-hud .daily-usage-head span{display:none}
+ .hrm-hud .daily-usage-head b{font-size:.75rem}
+ .hrm-hud .usage-track{min-width:2.5rem}
+ .hrm-hud .attention-strip-head{gap:.25rem}
+ .hrm-hud .hud-attention-btn{min-height:2.75rem;padding:.15rem .45rem;
+  font-size:.75rem}
+ .hrm-rails{flex:1 1 auto;min-height:0;overflow:hidden;padding:.3rem .35rem}
+ .hrm-region-head{margin-bottom:.15rem}
+ .hrm-region-head h3{font-size:.75rem}
+ .hrm-commands{grid-template-columns:repeat(5,minmax(0,1fr));gap:.18rem;
+  margin-bottom:.2rem}
+ .hrm-command-tile{padding:.16rem .18rem;align-items:center;gap:0;
+  border-radius:6px}
+ .hrm-commands .cmd-detail{display:none}
+ .hrm-commands .cmd-code{font-size:.75rem}
+ .hrm-commands .cmd-body{flex-direction:column;align-items:center;gap:0}
+ .hrm-commands .cmd-count{font-size:.78rem}
+ .hrm-mobile-active{display:flex;align-items:center;gap:.3rem;
+  min-height:2.25rem;padding:.2rem .35rem;border:1px solid var(--line);
+  border-radius:8px;background:var(--bg);font-size:.75rem;
+  margin-bottom:.22rem;min-width:0;overflow:hidden}
+ .hrm-mobile-active-text{display:flex;flex-direction:column;min-width:0;
+  flex:1 1 auto;font-size:.75rem;line-height:1.12;overflow:hidden}
+ .hrm-mobile-active-text .mono{white-space:nowrap;overflow:hidden;
+  text-overflow:ellipsis}
+ .hrm-mobile-active-meta{color:var(--muted);white-space:nowrap;
+  overflow:hidden;text-overflow:ellipsis}
+ .hrm-mobile-active .btn{min-height:2.75rem;padding:.15rem .45rem;
+  flex:none;font-size:.75rem}
+ .hrm-mobile-active .mobile-room-toggle{display:inline-flex;width:auto;
+  margin:0;min-height:2.75rem}
+ .seat-mobile-list{display:grid;gap:.28rem;margin:0 0 .2rem}
+ .seat-mobile-list .seat-mobile-card:nth-child(n+3){display:none}
+ .seat-mobile-card{padding:.3rem .38rem;gap:.35rem;align-items:center}
+ .seat-mobile-doll{width:2.1rem}
+ .sm-head{width:1.3rem;height:1.3rem}
+ .sm-face{left:.13rem;right:.13rem;top:.28rem;bottom:.08rem}
+ .sm-body{width:1.7rem;height:1.55rem;font-size:.75rem}
+ .sm-prop{font-size:.75rem}
+ .seat-mobile-title{font-size:.8rem}
+ .seat-mobile-meta{font-size:.75rem;gap:.2rem;line-height:1.15}
+ .seat-mobile-actions{gap:.22rem;margin-top:.12rem}
+ .seat-mobile-actions .btn{min-height:2.75rem;padding:.18rem .35rem;
+  font-size:.75rem;flex:1 1 auto}
+ .mobile-room-toggle{min-height:2.75rem;margin:.12rem 0 0;padding:.15rem .45rem;
+  font-size:.75rem;width:100%}
+ .project-room[data-office-first="1"] .hrm-rails.room-open .hrm-floor-grid.station-floor{
+  min-height:8rem;max-height:38vh;overflow:auto}
+ .hrm-side{flex:none;gap:.22rem;overflow:visible}
+ .hrm-program{padding:.22rem .35rem}
+ .hrm-program .hrm-region-head{margin-bottom:.1rem}
+ .hrm-program .hrm-region-head h3{font-size:.75rem}
+ .hrm-program .tasks-tv .tv-frame{padding:.15rem .28rem}
+ .hrm-program .tasks-tv .tv-foot{display:none}
+ .hrm-program .tasks-tv .tv-feed{max-height:1.5rem;flex-wrap:nowrap;
+  overflow:hidden;white-space:nowrap;font-size:.75rem}
+ .hrm-peripherals{padding:.22rem .35rem;flex:none;overflow:visible}
+ .hrm-peripherals .hrm-region-head{display:none}
+ .hrm-peripheral-buttons{grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:.2rem}
+ .hrm-peripheral-buttons .btn{min-height:2.75rem;padding:.16rem .35rem;
+  font-size:.75rem}
+ .hrm-footer{flex-wrap:wrap;gap:.2rem;overflow:hidden;padding-top:.05rem}
+ .hrm-footer .room-tags{display:none}
+ .hrm-footer .hrm-meters{flex:1 1 100%;gap:.35rem}
+ .hrm-footer .scene-legend{display:none}
+ .hrm-footer #scene-queue-pill{margin-left:auto;font-size:.7rem;
+  padding:.1rem .4rem}
+ .hrm-meters .hrm-meter{font-size:.75rem;gap:.22rem;flex:1 1 0;min-width:0}
+ .hrm-meters .hrm-meter-label{display:none}
+ .hrm-meters .hrm-meter-track{width:2.2rem}
+ .hrm-meters .hrm-meter-value{max-width:none;flex:1 1 auto;min-width:0;
+  font-size:.75rem}
 }
 """
 

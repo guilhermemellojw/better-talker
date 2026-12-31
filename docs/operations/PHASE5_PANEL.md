@@ -172,3 +172,30 @@ OpenChamber) e pensar em PWA.
 - **Mobile preservado do E1:** cartões `worker-1..N` (Modelo/Sessão/Dossiê),
   PNG de piso em grade opcional via **Ver sala**, alvos ≥44px e zero scroll
   horizontal; sidebar em barra de ícones com `☰` em 720–1199px.
+
+## Corte E2 — arte gamificada sobre a grade, dados reais
+
+- **Bonecos por papel:** cada `.hrm-worker-tile`/`.seat-mobile-card` deriva o
+  papel real da missão (`coordinator.stage`, `task_type`, `agent`) e aplica
+  cor de destaque e engrenagem própria (`Diagnóstico 🔎`, `Implementação 🛠`,
+  `Revisão 👓`, `Correção 🩹`, `Publicação 📤`, `Coordenação ◆`,
+  `Execução ▶`, `Sem missão ☕`) sobre a grade HRM; sem SVG isométrico.
+- **Tiles de comando:** `READ`, `COMPILE`, `REVIEW`, `PATCH` e `PUBLISH`
+  mostram contagens/estados derivados apenas de missões/fila/PRs/propostas
+  reais (`data-command-*`); nenhum ponto, XP ou dependência fictícia.
+- **Build gate real:** `COMPILE` lê o semáforo `build-locks/build-slot-N.lock`
+  com `flock(LOCK_EX|LOCK_NB)` somente leitura (sem criar/alterar lock) e
+  respeita `max_parallel_builds` (1–2) de `auto.json`; exibe `slot N/M` e
+  estado `livre`/`parcial`/`ocupado`/`sem estado local`.
+- **Trilhos e recarga reais:** `.hrm-rail-flow` só anima quando existe assento
+  com missão ativa (`working`/`dispatching` com `mission_id`);
+  `prefers-reduced-motion` desliga os pulsos. **Recarga** soma
+  `model_limits[*].cooldown_until` futuros (# ativos e restante);
+  **Energia do dia** usa `usage` real contra os tetos diários de `auto.json`
+  (percentual restante e nível normal/warn/over/sem limite).
+- **Mobile zero-scroll:** em `<720px` o palco fixa `100dvh` com
+  `overflow:hidden` (documento sem scroll vertical), mostra a faixa
+  **Missão ativa**, apenas os 2 primeiros cartões e os controles
+  **Ver sala**/**Todos**; os demais assentos ficam no drawer **Operação**
+  (`data-ops-seats`). Alvos de toque ≥44px; o harness CDP passa a validar
+  `documentElement.scrollHeight <= innerHeight` também em 390×844.
