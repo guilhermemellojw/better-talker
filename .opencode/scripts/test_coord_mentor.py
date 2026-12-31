@@ -255,6 +255,17 @@ class SanitizeAndConfigTest(MentorTestBase):
             mentor.context_sha256({"b": 1, "a": 2, "context_sha256": "x"}),
             mentor.context_sha256({"a": 2, "b": 1}))
 
+    def test_status_read_is_non_mutating_and_does_not_create_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp) / "state"
+            (root / "dispatcher").mkdir(parents=True)
+            st = mentor.status(root, "bt")
+            self.assertTrue(st["ok"])
+            self.assertFalse(st["enabled"])
+            self.assertFalse((root / "mentor").exists())
+            self.assertEqual(mentor.read_history(root, "bt"), [])
+            self.assertFalse((root / "mentor").exists())
+
     def test_config_defaults_validation_and_paid_d014(self):
         path = self.root / "dispatcher" / "auto.json"
         path.unlink()

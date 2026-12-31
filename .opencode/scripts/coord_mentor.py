@@ -156,7 +156,11 @@ def _project_id(project_id: Any) -> str:
 
 
 def mentor_dir(root: Path) -> Path:
-    directory = root / "mentor"
+    return root / "mentor"
+
+
+def _ensure_mentor_dir(root: Path) -> Path:
+    directory = mentor_dir(root)
     directory.mkdir(parents=True, mode=0o700, exist_ok=True)
     try:
         os.chmod(directory, 0o700)
@@ -192,7 +196,7 @@ def usage_path(state_dir: Any) -> Path:
 
 @contextlib.contextmanager
 def project_lock(root: Path, project_id: str):
-    directory = mentor_dir(root)
+    directory = _ensure_mentor_dir(root)
     lock_path = directory / f"{_project_id(project_id)}.lock"
     fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
     try:
@@ -907,7 +911,7 @@ def clear_session(state_dir: Any, project_id: Any
                   ) -> dict[str, Any]:
     root = resolve_state_root(state_dir)
     pid = _project_id(project_id)
-    directory = mentor_dir(root)
+    directory = _ensure_mentor_dir(root)
     with project_lock(root, pid):
         stamp = _now().strftime("%Y%m%dT%H%M%SZ")
         history = history_path(root, pid)
