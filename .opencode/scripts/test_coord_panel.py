@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Testes do painel somente leitura (Fase 5, corte 1)."""
 import json
+import os
 import pathlib
 import sys
 import tempfile
@@ -5621,6 +5622,229 @@ class OfficeCorteE1BTest(unittest.TestCase):
         for marker in ('openZoneDrawerByName', 'openSeatDrawer',
                        'data-mobile-room-toggle', 'setSidebarOpen'):
             self.assertIn(marker, js, marker)
+
+
+
+
+class OfficeCorteE2Test(unittest.TestCase):
+    """E2: arte gamificada sobre a grade com dados reais e mobile zero-scroll."""
+
+    def _project(self, root):
+        repo = root / "repo"
+        repo.mkdir(exist_ok=True)
+        state = root / "state"
+        (state / "build-locks").mkdir(parents=True, exist_ok=True)
+        return {
+            "id": "bt", "name": "BT", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(repo),
+            "state_dir": str(state),
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+
+    def _snap(self, **extra):
+        snap = {
+            "paused": False, "usage": {}, "model_limits": {},
+            "pending_queue": [], "pending_proposals": [],
+            "escalations": [], "results": [], "pending_decisions": [],
+            "missions": [],
+            "auto_config": {"workers": 2, "max_missions_per_day": 10,
+                            "max_tokens_per_day": 5000,
+                            "max_paid_cost_per_day": 0.5},
+            "coordinator_config": {},
+        }
+        snap.update(extra)
+        return snap
+
+    def _seat(self, seat_id, role, label, state="idle", mission=""):
+        return {
+            "id": seat_id, "label": label, "state": state,
+            "mission_id": mission, "role": role, "role_label": label,
+            "text": "Executando" if state == "working" else "Ocioso",
+            "model": "opencode/x", "timeline": [],
+            "dossier": {"items": [], "counts": {}},
+        }
+
+    def test_role_dolls_gears_and_command_tiles_reais(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(pathlib.Path(tmp))
+            seats = [
+                self._seat("worker-1", "diagnostico", "Diagnóstico",
+                           "working", "MISS-RUN"),
+                self._seat("worker-2", "revisao", "Revisão"),
+                self._seat("worker-3", "correcao", "Correção"),
+            ]
+            snap = self._snap(
+                missions=[
+                    {"mission_id": "MISS-RUN", "state": "RUNNING",
+                     "role": "diagnostico", "role_label": "Diagnóstico"},
+                    {"mission_id": "MISS-PATCH", "state": "RUNNING",
+                     "role": "implementacao",
+                     "role_label": "Implementação"},
+                ],
+                pending_queue=[{
+                    "file": "q.json",
+                    "data": {"mission_id": "MISS-REV-Q",
+                             "coordinator": {"stage": "revisao"}},
+                }],
+                open_prs=[{"number": 1}],
+                pending_proposals=[{"file": "p.json"}])
+            room = coord_panel._agent_scene(snap, project, seats=seats)
+            for role in ("diagnostico", "revisao", "correcao"):
+                self.assertIn(f'data-role="{role}"', room)
+                self.assertIn(f'data-mobile-role-key="{role}"', room)
+                self.assertIn(
+                    f'data-doll-role-gear aria-hidden="true">'
+                    f'{coord_panel._ROLE_GEARS[role]}', room)
+            for command in ("READ", "COMPILE", "REVIEW", "PATCH", "PUBLISH"):
+                self.assertIn(f'data-command="{command}"', room)
+            self.assertIn('data-command-count="1"', room)
+            self.assertIn('slot 1/1 · livre', room)
+            self.assertIn('data-command-open-prs="1"', room)
+            self.assertIn('data-command-proposals="1"', room)
+            self.assertNotIn("pontos fict", room.lower())
+            self.assertNotIn("data-xp", room.lower())
+            self.assertNotIn("pontos", room.lower())
+            self.assertNotIn("medalha", room.lower())
+            css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
+            for role in ("diagnostico", "implementacao", "revisao",
+                         "correcao", "publicacao", "coordenacao",
+                         "execucao", "sem_missao"):
+                self.assertIn(f'[data-role="{role}"]', css)
+            for marker in ('.hrm-command-tile', '.cmd-code', '.doll-gear',
+                           '--hrm-role-col'):
+                self.assertIn(marker, css, marker)
+
+    def test_build_slot_runtime_usa_flock_real_sem_escrita(self):
+        import fcntl
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            project = self._project(root)
+            lock = root / "state" / "build-locks" / "build-slot-1.lock"
+            lock.write_bytes(b"")
+            snap = self._snap(auto_config={"max_parallel_builds": 1})
+            free = coord_panel._build_slot_runtime(project, snap)
+            self.assertEqual((free["used"], free["max"], free["state"]),
+                             (0, 1, "livre"))
+            fd = os.open(str(lock), os.O_RDWR)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                busy = coord_panel._build_slot_runtime(project, snap)
+                self.assertEqual((busy["used"], busy["max"], busy["state"]),
+                                 (1, 1, "ocupado"))
+                room = coord_panel._agent_scene(snap, project, seats=[])
+                self.assertIn('data-command="COMPILE"', room)
+                self.assertIn('data-command-state="busy"', room)
+                self.assertIn('slot 1/1 · ocupado', room)
+                self.assertIn('data-command-slot-used="1"', room)
+                self.assertIn('data-command-slot-max="1"', room)
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                os.close(fd)
+            free_again = coord_panel._build_slot_runtime(project, snap)
+            self.assertEqual(free_again["state"], "livre")
+
+    def test_rail_flow_energy_cooldown_derivados_de_estado_real(self):
+        import datetime
+        now = datetime.datetime.now(datetime.timezone.utc)
+        future = (now + datetime.timedelta(seconds=1800)).isoformat()
+        past = (now - datetime.timedelta(seconds=60)).isoformat()
+        snap = self._snap(
+            usage={"missions": 8, "tokens": 1000, "paid_cost": 0.0},
+            model_limits={
+                "opencode/em-recarga": {
+                    "cooldown_seconds": 3600.0, "cooldown_until": future,
+                    "limited_at": now.isoformat()},
+                "opencode/ja-passou": {
+                    "cooldown_seconds": 3600.0, "cooldown_until": past},
+            })
+        energy = coord_panel._hrm_energy_summary(snap, {})
+        self.assertEqual(energy["used_percent"], 80.0)
+        self.assertEqual(energy["percent"], 20.0)
+        self.assertEqual(energy["level"], "warn")
+        self.assertIn("20% restante", energy["label"])
+        cooldown = coord_panel._hrm_cooldown_summary(snap)
+        self.assertEqual(cooldown["count"], 1)
+        self.assertEqual(cooldown["next_ref"], "opencode/em-recarga")
+        self.assertGreater(cooldown["percent"], 40.0)
+        self.assertLess(cooldown["percent"], 60.0)
+        self.assertIn("1 em recarga", cooldown["label"])
+        meters = coord_panel._hrm_meters_html(energy, cooldown)
+        self.assertIn('data-energy-percent="20.0"', meters)
+        self.assertIn('data-energy-used-percent="80.0"', meters)
+        self.assertIn('data-energy-level="warn"', meters)
+        self.assertIn('data-cooldown-count="1"', meters)
+        self.assertIn('data-cooldown-percent="', meters)
+        self.assertIn('role="progressbar"', meters)
+        empty = coord_panel._hrm_cooldown_summary({"model_limits": {}})
+        self.assertEqual(empty["count"], 0)
+        self.assertEqual(empty["label"], "sem cooldown")
+        no_limits = coord_panel._hrm_energy_summary(
+            {"usage": {}}, {"auto_config": {}})
+        self.assertEqual(no_limits["percent"], 0.0)
+        self.assertEqual(no_limits["label"], "sem limite")
+
+        # trilhos animados só com fluxo real (assento trabalhando)
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(pathlib.Path(tmp))
+            active = coord_panel._agent_scene(
+                snap, project, seats=[
+                    self._seat("worker-1", "diagnostico", "Diagnóstico",
+                               "working", "MISS-RUN")])
+            self.assertIn('data-rail-active="true"', active)
+            self.assertIn('data-rail-pulses="1"', active)
+            self.assertIn('class="hrm-rail-flow"', active)
+            self.assertIn('class="hrm-rail-pulse"', active)
+            idle = coord_panel._agent_scene(
+                snap, project, seats=[
+                    self._seat("worker-1", "diagnostico", "Diagnóstico")])
+            self.assertIn('data-rail-active="false"', idle)
+            self.assertIn('data-rail-pulses="0"', idle)
+        css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
+        for marker in ('@keyframes hrm-rail-flow', '.hrm-rail-pulse',
+                       '.hrm-rail-flow[data-rail-active="true"] .hrm-rail-pulse',
+                       '.hrm-meter-track', '.hrm-energy.level-warn'):
+            self.assertIn(marker, css, marker)
+        js = coord_panel.PAGE_JS
+        for marker in ('DOLL_ROLE_GEARS', 'data-hrm-rail-flow', 'railActive',
+                       'data-doll-role-gear'):
+            self.assertIn(marker, js, marker)
+
+    def test_mobile_zero_scroll_compressao_dois_assentos_e_drawer(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = self._project(pathlib.Path(tmp))
+            seats = [
+                self._seat("worker-1", "diagnostico", "Diagnóstico",
+                           "working", "MISS-RUN"),
+                self._seat("worker-2", "revisao", "Revisão"),
+                self._seat("worker-3", "correcao", "Correção"),
+            ]
+            room = coord_panel._agent_scene(self._snap(), project, seats=seats)
+            self.assertIn('data-mobile-active-mission', room)
+            self.assertIn('data-active-count="1"', room)
+            self.assertIn("Missão ativa", room)
+            self.assertIn("MISS-RUN", room)
+            active_part = room.split('data-mobile-active-mission', 1)[1] \
+                .split('</div>', 1)[0]
+            self.assertIn('data-mobile-room-toggle', active_part)
+            self.assertIn('Ver sala', active_part)
+            self.assertIn('data-drawer-open="ops"', active_part)
+            self.assertIn("Todos", active_part)
+            ops = room.split('id="zone-ops"', 1)[1]
+            self.assertIn('data-ops-seats', ops)
+            for seat in ("worker-1", "worker-2", "worker-3"):
+                self.assertIn(f'data-seat-open="{seat}"', ops)
+        css = coord_panel.PAGE_CSS + coord_panel.SHELL_CSS
+        for marker in (
+                'body[data-page="project"]{height:100dvh;max-height:100dvh;overflow:hidden',
+                '.hrm-mobile-active{display:flex',
+                '.seat-mobile-list .seat-mobile-card:nth-child(n+3){display:none}',
+                '.seat-mobile-actions .btn{min-height:2.75rem',
+                '.hrm-mobile-active .btn{min-height:2.75rem',
+                '.hrm-peripheral-buttons .btn{min-height:2.75rem',
+                '.hrm-floor-grid{display:none}',
+                '.hrm-mobile-active .mobile-room-toggle{display:inline-flex'):
+            self.assertIn(marker, css, marker)
 
 
 if __name__ == "__main__":
