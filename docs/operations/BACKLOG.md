@@ -520,13 +520,16 @@ abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Risco:** responder algo indevido ou aumentar autonomia sem
   consentimento; mitigado por default `coordinator_auto_answer=false`,
   opt-in por missão `question_auto_answer=bounded`, whitelist
-  estrutural (multiselect sem custom, opções oferecidas, sem termos de
-  risco), limite por ciclo e auditoria em `approvals.jsonl`.
+  estrutural (multiselect com opções oferecidas; `custom=true` aceito
+  só com opção exata oferecida; texto livre e termos de risco
+  recusados), limite por ciclo e auditoria em `approvals.jsonl`.
 - **Dependências:** AUTO-10 (ponte de perguntas) e painel Fase 5.
 - **Paths prováveis:** `.opencode/scripts/coord_dispatcher_auto.py`,
   `coord_dispatcher.py`, `coord_coordinator.py`, `coord_panel.py`,
   `docs/operations/DISPATCHER.md`, `AUTO_SERVICE.md`.
-- **Critério de aceite:** default off; custom/texto livre/termo de risco
+- **Critério de aceite:** default off; opção oferecida responde sem
+  `interrupt` (inclusive com `custom=true` se a escolha for exata
+  oferecida); texto livre/opção custom não oferecida/termo de risco
   nunca respondidos; opção válida oferecida responde sem `interrupt` e
   mantém missão RUNNING; limite estourado/timeout segue
   interrupt+CLOSED_UNKNOWN; `forbid` segue BLOCKED; PAUSED bloqueia;

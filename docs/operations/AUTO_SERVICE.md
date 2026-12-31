@@ -84,17 +84,18 @@ automática quando todas as condições fechadas ocorrem juntas:
 - missão ativa com `question_policy=allow`, opt-in explícito
   `question_auto_answer=bounded`, `coordinator.cycle_id` e
   `coordinator.stage` em `diagnostico|implementacao|revisao|correcao`;
-- pergunta/form **multiselect**, `custom=false`, com opções já
-  oferecidas pelo próprio formulário (campos obrigatórios), sem
-  termos de risco (`merge`, `schema`, `trust`, `release`, `autonomia`,
-  `senha`, `token`, `pago`, `orçamento`, `escopo`, `aprovação`,
-  `decisão`, comparação normalizada sem acento) no título, descrição,
-  campos, opções ou metadados; `metadata.stage`, se presente, precisa
-  casar com `coordinator.stage`;
+- pergunta/form **multiselect** com opções já oferecidas pelo próprio
+  formulário (campos obrigatórios); `custom=true` é aceito no campo
+  somente quando a escolha é exatamente uma opção oferecida (texto
+  livre/custom nunca é escolhido), sem termos de risco (`merge`,
+  `schema`, `trust`, `release`, `autonomia`, `senha`, `token`, `pago`,
+  `orçamento`, `escopo`, `aprovação`, `decisão`, comparação normalizada
+  sem acento) no título, descrição, campos, opções ou metadados;
+  `metadata.stage`, se presente, precisa casar com `coordinator.stage`;
 - escolha determinística da **primeira opção oferecida** de cada campo
-  obrigatório; qualquer string livre, `custom=true`, termo proibido,
-  etapa divergente ou dúvida nunca é respondida e permanece no fluxo
-  humano/timeout.
+  obrigatório; qualquer string livre, opção custom não oferecida, termo
+  proibido, etapa divergente ou dúvida nunca é respondida e permanece
+  no fluxo humano/timeout.
 
 A resposta usa o caminho da ponte (`collect_pending_questions` +
 `validate_answer` + `reply_form`) antes de `expire_questions`: não

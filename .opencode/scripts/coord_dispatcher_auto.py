@@ -582,11 +582,13 @@ def evaluate_auto_answer(question: dict[str, Any],
     """Avaliação estrutural fail-closed de uma pergunta (AUTO-12).
 
     Só aceita formulário cujos campos obrigatórios são ``multiselect`` com
-    ``custom=false`` e opções oferecidas pelo próprio form, em missão
-    ``question_policy=allow`` + ``question_auto_answer=bounded`` +
-    etapa/cycle previstos no coordenador e sem termos de risco. A escolha
-    é determinística e conservadora: primeira opção oferecida de cada
-    campo obrigatório; qualquer dúvida retorna ok=False e escala humana.
+    opções oferecidas pelo próprio form, em missão ``question_policy=allow``
+    + ``question_auto_answer=bounded`` + etapa/cycle previstos no
+    coordenador e sem termos de risco. ``custom=true`` é aceito no campo
+    desde que a resposta escolhida seja exatamente uma opção oferecida
+    (texto livre/custom nunca é selecionado pelo resolvedor). A escolha é
+    determinística e conservadora: primeira opção oferecida de cada campo
+    obrigatório; qualquer dúvida retorna ok=False e escala humana.
     """
     def reject(reason: str) -> dict[str, Any]:
         return {"ok": False, "reason": reason}
@@ -636,8 +638,9 @@ def evaluate_auto_answer(question: dict[str, Any],
             return reject("campo sem id")
         if field.get("type") != "multiselect":
             return reject(f"campo {field_id} não é multiselect")
-        if field.get("custom") is not False:
-            return reject(f"campo {field_id} permite custom")
+        # custom=true pode existir no form real; a escolha abaixo continua
+        # sendo a primeira opção oferecida e o bloco offered_by_field
+        # garante que nenhum texto custom/livre seja respondido.
         options = field.get("options")
         if not isinstance(options, list) or not options:
             return reject(f"campo {field_id} sem opções oferecidas")

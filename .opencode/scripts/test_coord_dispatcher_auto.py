@@ -566,9 +566,14 @@ class Auto12Test(unittest.TestCase):
         self.assertEqual(good["answer"], {"q0": ["opt_a"]})
         self.assertEqual(good["cycle_id"], "C-AUTO12-1")
 
-        # Custom, texto livre, termo de risco, política/etapa/cycle inválidos.
+        # custom=true no multiselect é aceito se a escolha é opção exata
+        # oferecida; texto livre, termo de risco, política/etapa/cycle
+        # inválidos continuam recusados.
         custom = self.safe_question()
         custom["fields"][0]["custom"] = True
+        custom_result = auto.evaluate_auto_answer(custom, record)
+        self.assertTrue(custom_result["ok"], custom_result)
+        self.assertEqual(custom_result["answer"], {"q0": ["opt_a"]})
         free = self.safe_question()
         free["fields"][0]["type"] = "string"
         risky_title = self.safe_question()
@@ -584,7 +589,6 @@ class Auto12Test(unittest.TestCase):
         bad_stage = self.safe_question()
         bad_stage["metadata"] = {"stage": "revisao"}
         cases = [
-            (custom, record),
             (free, record),
             (risky_title, record),
             (risky_option, record),
@@ -614,19 +618,52 @@ class Auto12Test(unittest.TestCase):
             "custom": False, "required": True,
         }]
         self.api.add_form("ses_q1", "f1", fields=bad_fields)
-        custom_fields = [{
-            "id": "q0", "type": "multiselect",
-            "question": "Qual opção?",
-            "options": [{"label": "A", "value": "a"}],
-            "custom": True, "required": True,
+        free_fields = [{
+            "id": "q0", "type": "string",
+            "question": "Detalhe livre",
+            "required": True,
         }]
-        self.api.add_form("ses_q1", "f2", fields=custom_fields)
+        self.api.add_form("ses_q1", "f2", fields=free_fields)
         config = auto.load_config(self.state_path)
         results = auto.auto_answer_questions(self.state_path, config)
         self.assertEqual(results, [])
         self.assertEqual(self.api.replies, [])
         pending = bridge.collect_pending_questions(self.state_path)
         self.assertEqual(len(pending), 2)
+
+    def test_custom_true_multiselect_with_offered_option_answered(self):
+        self.write_config(coordinator_auto_answer=True,
+                          max_auto_answers_per_cycle=1)
+        self.write_missions({"MISS-Q-001": self.mission()})
+        real_fields = [{
+            "id": "q0", "type": "multiselect",
+            "question": "Escolha uma opção",
+            "options": [
+                {"label": "Opção A", "value": "opt_a"},
+                {"label": "Opção B", "value": "opt_b"},
+            ],
+            "custom": True, "required": True,
+        }]
+        self.api.add_form(
+            "ses_q1", "f1", title="Qual caminho seguir?",
+            description="Escolha uma opção oferecida pelo formulário.",
+            fields=real_fields)
+        config = auto.load_config(self.state_path)
+        results = auto.auto_answer_questions(self.state_path, config)
+        self.assertEqual(len(results), 1)
+        self.assertTrue(results[0]["ok"], results)
+        self.assertEqual(results[0]["answer"], {"q0": ["opt_a"]})
+        self.assertEqual(self.api.replies[-1]["body"],
+                         {"answer": {"q0": ["opt_a"]}})
+        self.assertEqual(self.api.interrupts, [])
+        state = disp.load_state(self.state_path)
+        self.assertEqual(state["missions"]["MISS-Q-001"]["state"], "RUNNING")
+        self.assertEqual(state["auto_answer_counts"]["C-AUTO12-1"], 1)
+        audit_lines = (self.root / "approvals.jsonl").read_text().splitlines()
+        entry = json.loads(audit_lines[-1])
+        self.assertEqual(entry["action"], "auto_answer_question")
+        self.assertEqual(entry["answer"], {"q0": ["opt_a"]})
+        self.assertEqual(bridge.collect_pending_questions(self.state_path), [])
 
     def test_safe_answer_unblocks_continuation_and_audits(self):
         self.write_config(coordinator_auto_answer=True,
