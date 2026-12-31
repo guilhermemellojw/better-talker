@@ -5500,7 +5500,7 @@ class OfficeCorteE1Test(unittest.TestCase):
         js = coord_panel.PAGE_JS
         for marker in (
                 '@media(max-width:1199px) and (min-width:720px)',
-                '@media(max-width:719px)',
+                '@media(max-width:720px)',
                 'grid-template-columns:4rem minmax(0,1fr)',
                 'sidebar-open', '#sidebar-backdrop',
                 'min-height:60vh',
@@ -5621,7 +5621,7 @@ class OfficeCorteE1BTest(unittest.TestCase):
                 '.hrm-worker-tile', '.hrm-side', '.hrm-program',
                 '.hrm-peripherals', '.hrm-footer', 'grid-area:rails',
                 '@media(max-width:1199px) and (min-width:720px)',
-                '@media(max-width:719px)',
+                '@media(max-width:720px)',
                 'height:auto;max-height:none;overflow:visible',
                 'max-height:85vh', 'width:100vw'):
             self.assertIn(marker, css, marker)

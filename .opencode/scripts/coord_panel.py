@@ -2826,7 +2826,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
  <section class="room-zone hrm-rails lighting-{area_lighting['stations']}"
   data-area="stations" data-hrm-rails data-lighting="{area_lighting['stations']}"
   aria-labelledby="hrm-rails-title">
-  <div class="hrm-region-head"><h3 id="hrm-rails-title">TRILHOS · OPERÁRIOS</h3>
+  <div class="hrm-region-head"><h3 id="hrm-rails-title" title="Trilhos: assentos/operários e fluxo de missões">TRILHOS · OPERÁRIOS</h3>
    <span class="pill">{len(seats)} assento(s)</span></div>
   <div class="hrm-commands" data-hrm-commands aria-label="Tiles de comando">
    {commands_html}
@@ -2892,14 +2892,14 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
  <div class="hrm-side">
   <section class="hrm-program" data-hrm-program
    aria-labelledby="hrm-program-title">
-   <div class="hrm-region-head"><h3 id="hrm-program-title">PROGRAMA</h3>
+   <div class="hrm-region-head"><h3 id="hrm-program-title" title="Programa: etapa atual do coordenador (01..07)">PROGRAMA</h3>
     <span class="pill">{today_total} tarefa(s) hoje</span></div>
    {program_html}
    {tv_html}
   </section>
   <nav class="hrm-peripherals zone-drawer-nav" data-hrm-peripherals
    data-zone-drawer-nav role="group" aria-label="Periféricos e zonas em drawers">
-   <div class="hrm-region-head"><h3>PERIFÉRICOS</h3></div>
+   <div class="hrm-region-head"><h3 title="Periféricos: painéis e gavetas de apoio">PERIFÉRICOS</h3></div>
    <div class="hrm-peripheral-buttons">
     <button type="button" class="btn btn-sm btn-secondary"
      data-drawer-open="decisions" aria-controls="zone-decisions"
@@ -5844,7 +5844,7 @@ def _tasks_tv_html(tv: dict | None) -> str:
         '<aside class="tasks-tv" data-tasks-tv role="region" '
         f'aria-label="{_esc(aria)}" data-task-count="{len(active)}">'
         '<div class="tv-frame"><div class="tv-head">'
-        '<span>📺 Tasks TV</span><span class="tv-live">● AO VIVO</span>'
+        '<span title="Tasks TV: missões ativas agora (tempo real)">📺 Tasks TV</span><span class="tv-live" title="Atualização ao vivo">● AO VIVO</span>'
         '</div>'
         f'<div class="tv-feed" data-tasks-tv-feed>{feed}</div>'
         f'<div class="tv-foot" data-tasks-tv-summary>{_esc(summary)}</div>'
@@ -7485,8 +7485,8 @@ def _building_minimap_html(building: dict | None = None,
         return ""
     return (
         '<nav class="building-minimap" data-building-minimap '
-        'aria-label="Prédio — mini-mapa">'
-        '<span class="building-minimap-label">Prédio</span>'
+        'aria-label="Prédio — mini-mapa dos projetos" title="Mapa do prédio: salas/projetos">'
+        '<span class="building-minimap-label" title="Mapa do prédio (projetos)">Prédio</span>'
         f'<ul class="building-minimap-rooms">{"".join(entries)}</ul>'
         '<a class="building-minimap-overview" href="/hoje">'
         'Visão geral</a></nav>')
@@ -8662,7 +8662,7 @@ html,body{max-width:100%;overflow-x:hidden}
  .room-frame-band .tasks-tv{flex-basis:18rem;width:min(100%,18rem)}
  .zone-drawer{width:min(420px,90vw)}
 }
-@media(max-width:719px){
+@media(max-width:720px){
  body{padding:.5rem}
  .project-room[data-office-first="1"]{min-height:auto;padding:.6rem .55rem}
  .project-room[data-office-first="1"] .station-floor{display:none}
@@ -10315,7 +10315,7 @@ SHELL_CSS = r"""
   background:rgba(4,8,14,.66);z-index:75}
  body.sidebar-open{overflow:hidden}
 }
-@media(max-width:719px){
+@media(max-width:720px){
  .sidebar-toggle{display:none}
 }
 
@@ -10463,7 +10463,7 @@ SHELL_CSS = r"""
  .hrm-program .tasks-tv .tv-foot{display:none}
  .hrm-footer .scene-legend{display:none}
 }
-@media(max-width:719px){
+@media(max-width:720px){
  body[data-page="project"]{height:auto;max-height:none;overflow:visible}
  .project-room[data-office-first="1"].hrm-floor{display:flex;flex-direction:column;
   height:auto;max-height:none;overflow:visible;padding:.55rem .5rem;gap:.45rem}
@@ -10582,7 +10582,7 @@ SHELL_CSS = r"""
  .hrm-footer .hrm-meters{flex:1 1 auto;min-width:0}
  .hrm-footer .hrm-meter-value{max-width:9rem}
 }
-@media(max-width:719px){
+@media(max-width:720px){
  body[data-page="project"]{height:100dvh;max-height:100dvh;overflow:hidden;
   padding:0}
  body[data-page="project"] .app-shell{height:100dvh;min-height:0;
@@ -10857,7 +10857,7 @@ SHELL_CSS = r"""
   overflow:hidden;white-space:nowrap}
  .hrm-footer .scene-legend{display:none}
 }
-@media(max-width:719px){
+@media(max-width:720px){
  .page-header.project-header{display:none}
  body[data-page="project"] .app-main{padding:0 .45rem calc(.35rem + 4.1rem)}
  .project-room[data-office-first="1"].hrm-floor{display:flex;
@@ -11036,7 +11036,7 @@ SHELL_CSS = r"""
  .hrm-stage .hrm-iso-seat .hrm-doll.avatar{scale:.58}
  .hrm-stage .hrm-coordination-tile{top:22%;max-width:46%}
 }
-@media(max-width:719px){
+@media(max-width:720px){
  .hrm-palco-frame-band{display:none;width:100%;margin:.1rem 0;
   padding:.08rem .28rem}
  .hrm-palco-frame-title{display:none}
@@ -11442,7 +11442,7 @@ def _project_header_html(project: dict, summary: dict | None = None, *,
         f' <span class="sr-only">{_esc(name)} — painel de aprovação</span>'
         '</nav>'
         f'<div class="header-actions header-building">{minimap}'
-        '<a class="btn btn-ghost btn-sm" href="/hoje">🏢 Prédio</a>'
+        '<a class="btn btn-ghost btn-sm" href="/hoje" title="Visão geral do prédio (todos os projetos)">🏢 Prédio</a>'
         '</div></div>')
 
 

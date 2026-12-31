@@ -289,3 +289,21 @@ OpenChamber) e pensar em PWA.
   (mantida a efetiva) e removidos os helpers mortos `_legacy_position`,
   `_agent_status` e `_question_block` (zero uso em produção; testes ajustados
   para comportamento real de renderização/atenção).
+
+## PR B — a11y/nav/legibilidade (`fix/panel-a11y-nav`)
+
+- **Abas Mesa de Decisões:** substitui `role="tab"`/`aria-selected` sem
+  `tablist/tabpanel` por botões de seção honestos com
+  `aria-expanded`/`aria-controls` e `data-drawer-section-switch`; JS atualiza
+  `aria-expanded` e foca/rola a seção alvo.
+- **Roteamento de atenção:** itens `model_limited` do strip abrem `Operação`
+  (`#attention-region`, onde estão Retomar/Descartar) em vez de `Decisões`;
+  worktree suja abre `Arquivo`; demais abrem `Decisões`. O botão de contagem
+  mantém atalho para a Mesa de Decisões com tooltip explícito.
+- **`aria-live` seletivo:** removido `aria-live="polite"` de `#seat-status`
+  e `#attention-region`; adicionado `#panel-announcer` (`sr-only`,
+  `role=status`, `aria-live=polite`) para anúncios pontuais.
+- **Breakpoints/legibilidade:** unificação de `max-width:719px` para
+  `max-width:720px`; tooltips/labels HRM (`PROGRAMA`, `TRILHOS · OPERÁRIOS`,
+  `PERIFÉRICOS`, `Tasks TV`, `Prédio/Visão geral do prédio`) preservando o
+  vocabulário HRM com orientação de tarefa.
