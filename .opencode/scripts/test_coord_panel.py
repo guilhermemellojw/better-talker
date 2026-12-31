@@ -1204,6 +1204,8 @@ class DecisionsTest(unittest.TestCase):
         self.patchers = [
             mock.patch.object(coord_panel, "_open_prs", return_value=[]),
             mock.patch.object(coord_panel, "_pr_state", return_value="OPEN"),
+            mock.patch.object(coord_panel, "pending_questions",
+                              return_value=[]),
         ]
         for patcher in self.patchers:
             patcher.start()
@@ -2095,6 +2097,242 @@ class OfficeRoomsTest(unittest.TestCase):
         self.assertIn(".project-room .room-zones", css)
 
 
+class ResultSummaryTest(unittest.TestCase):
+    SUMMARY_KEYS = {
+        "verdict", "mission_id", "agent", "execution_profile", "state",
+        "attempt", "model", "cost", "tokens", "paths", "diff_stat",
+        "risk", "decision_hint", "result_file", "truncated",
+    }
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name) / "state"
+        (self.root / "dispatcher").mkdir(parents=True)
+        (self.root / "results").mkdir()
+        self.result_path = self.root / "results" / "MISS-REV-001.md"
+        self.result_path.write_text(
+            "# Resultado — MISS-REV-001\n\n"
+            "- agente: A\n"
+            "- task_type: revisao-produto\n"
+            "- modelo: opencode/hy4-flash-free\n"
+            "- sessão: ses_1\n"
+            "- tentativa: 2\n"
+            "- gravado_em: 2026-12-31T12:00:00Z\n\n"
+            "---\n"
+            "RESULTADO MISS-REV-001 — Veredito: APROVADO\n"
+            "Critérios conferidos com evidência.\n",
+            encoding="utf-8")
+        (self.root / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-REV-001": {
+                    "mission_id": "MISS-REV-001", "agent": "A",
+                    "execution_profile": "code", "state": "COMPLETED",
+                    "attempt": 2,
+                    "model": {"ref": "opencode/hy4-flash-free"},
+                    "paths": ["docs/operations/BACKLOG.md"],
+                    "risk": "low", "qa_required": "one_reviewer",
+                    "risk_reason": "só docs e testes",
+                    "worktree": str(self.root / "worktrees" / "worker-1"),
+                    "result_file": str(self.result_path),
+                },
+            },
+            "evaluations": [{
+                "mission_id": "MISS-REV-001", "attempt": 2,
+                "cost": 0.25,
+                "tokens": {"input": 700, "output": 300, "reasoning": 50},
+            }],
+        }), encoding="utf-8")
+
+    def test_result_summary_contract_verdict_and_fields(self):
+        summary = coord_panel.result_summary(
+            "MISS-REV-001.md", state_dir=self.root)
+        self.assertEqual(set(summary), self.SUMMARY_KEYS)
+        self.assertEqual(list(summary), list(coord_panel.RESULT_SUMMARY_KEYS))
+        self.assertEqual(summary["verdict"], "aprovado")
+        self.assertEqual(summary["mission_id"], "MISS-REV-001")
+        self.assertEqual(summary["agent"], "A")
+        self.assertEqual(summary["execution_profile"], "code")
+        self.assertEqual(summary["state"], "COMPLETED")
+        self.assertEqual(summary["attempt"], 2)
+        self.assertEqual(summary["model"], "opencode/hy4-flash-free")
+        self.assertEqual(summary["cost"], 0.25)
+        self.assertEqual(summary["tokens"], 1050.0)
+        self.assertEqual(summary["paths"],
+                         ["docs/operations/BACKLOG.md"])
+        self.assertIn("sem diff: worktree ausente", summary["diff_stat"])
+        self.assertEqual(summary["risk"], "low")
+        self.assertIn("merge", summary["decision_hint"])
+        self.assertEqual(summary["result_file"], "MISS-REV-001.md")
+        self.assertFalse(summary["truncated"])
+        # ordem alternativa (state_dir, filename) também funciona
+        swapped = coord_panel.result_summary(self.root, "MISS-REV-001.md")
+        self.assertEqual(swapped, summary)
+
+    def test_verdict_parser_matches_coordinator_patterns(self):
+        for text, expected in (
+            ("RESULTADO M — Veredito: APROVADO COM RESSALVAS\nok",
+             "aprovado_com_ressalvas"),
+            ("RESULTADO M — Veredito: **REPROVADO**\n",
+             "reprovado"),
+            ("RESULTADO M — Veredito: APROVADO\n",
+             "aprovado"),
+            ("RESULTADO M — Defeito confirmado\nação",
+             "defeito_confirmado"),
+            ("RESULTADO M — Defeito não confirmado\n",
+             "defeito_nao_confirmado"),
+            ("RESULTADO M — Defeito não reproduz\n",
+             "defeito_nao_confirmado"),
+            ("RESULTADO M — Descoberta concluída\n",
+             None),
+        ):
+            summary = coord_panel.result_summary(
+                "MISS-REV-001.md", state_dir=self.root, text=text)
+            self.assertEqual(summary["verdict"], expected, text)
+            self.assertEqual(set(summary), self.SUMMARY_KEYS)
+        # veredito explícito de revisão vence diagnóstico citado depois
+        both = coord_panel.result_summary(
+            "MISS-REV-001.md", state_dir=self.root,
+            text="RESULTADO M — Veredito: REPROVADO\n"
+                 "O relatório dizia defeito confirmado, mas não.")
+        self.assertEqual(both["verdict"], "reprovado")
+
+    def test_diff_compact_only_declared_paths_readonly(self):
+        import subprocess
+        from unittest import mock
+        repo = pathlib.Path(self.tmp.name) / "worker-diff"
+        repo.mkdir()
+        subprocess.run(["git", "init", "-q", "-b", "main", str(repo)],
+                       check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email",
+                        "t@local"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name",
+                        "Teste"], check=True)
+        (repo / "a.txt").write_text("um\n", encoding="utf-8")
+        (repo / "untracked.txt").write_text("novo\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "init"],
+                       check=True)
+        (repo / "a.txt").write_text("um\ndois\n", encoding="utf-8")
+        (repo / "fora.txt").write_text("ignorado\n", encoding="utf-8")
+        state_path = self.root / "dispatcher" / "state.json"
+        state = json.loads(state_path.read_text())
+        record = state["missions"]["MISS-REV-001"]
+        record["worktree"] = str(repo)
+        record["paths"] = ["a.txt", "untracked.txt"]
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        head_before = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True).stdout
+        status_before = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain=v1", "-uall"],
+            capture_output=True, text=True, check=True).stdout
+        real_run = coord_panel.subprocess.run
+        calls = []
+        def spy(*args, **kwargs):
+            self.assertFalse(kwargs.get("shell", False))
+            calls.append(list(args[0]))
+            return real_run(*args, **kwargs)
+        with mock.patch.object(coord_panel.subprocess, "run",
+                               side_effect=spy):
+            summary = coord_panel.result_summary(
+                "MISS-REV-001.md", state_dir=self.root)
+        self.assertIn("a.txt", summary["diff_stat"])
+        self.assertIn("1 file changed", summary["diff_stat"])
+        self.assertIn("untracked.txt", summary["diff_stat"])
+        self.assertNotIn("fora.txt", summary["diff_stat"])
+        self.assertTrue(any("--stat" in c and "--" in c for c in calls))
+        self.assertTrue(any("--numstat" in c and "--" in c for c in calls))
+        self.assertTrue(any("status" in c and "-uall" in c for c in calls))
+        for command in calls:
+            self.assertEqual(command[0], "git")
+            self.assertIn("-C", command)
+            self.assertIn("--", command)
+        # nunca checkout/reset/clean e worktree intacta
+        for command in calls:
+            for forbidden in ("checkout", "reset", "clean"):
+                self.assertNotIn(forbidden, command)
+        self.assertEqual((repo / "a.txt").read_text(), "um\ndois\n")
+        self.assertEqual(subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=True).stdout, head_before)
+        self.assertEqual(subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain=v1", "-uall"],
+            capture_output=True, text=True, check=True).stdout, status_before)
+
+    def test_diff_fallbacks_limits_and_no_mutations(self):
+        from unittest import mock
+        state_path = self.root / "dispatcher" / "state.json"
+        state_before = state_path.read_text()
+        base = coord_panel.result_summary(
+            "MISS-REV-001.md", state_dir=self.root)
+        self.assertEqual(state_path.read_text(), state_before)
+        state = json.loads(state_path.read_text())
+        record = state["missions"]["MISS-REV-001"]
+        record["paths"] = []
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        self.assertIn("paths não declarados", coord_panel.result_summary(
+            "MISS-REV-001.md", state_dir=self.root)["diff_stat"])
+        record["paths"] = ["a.txt"]
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        missing = coord_panel.result_summary(
+            "MISS-REV-001.md", state_dir=self.root)
+        self.assertIn("worktree ausente", missing["diff_stat"])
+        existing_wt = pathlib.Path(self.tmp.name) / "wt-existing"
+        existing_wt.mkdir()
+        record["worktree"] = str(existing_wt)
+        state_path.write_text(json.dumps(state), encoding="utf-8")
+        with mock.patch.object(coord_panel.subprocess, "run",
+                               side_effect=FileNotFoundError("git")):
+            unavailable = coord_panel.result_summary(
+                "MISS-REV-001.md", state_dir=self.root)
+        self.assertIn("git não encontrado", unavailable["diff_stat"])
+        with mock.patch.object(coord_panel.subprocess, "run",
+                               side_effect=coord_panel.subprocess.TimeoutExpired(
+                                   "git", 5)):
+            timeout = coord_panel.result_summary(
+                "MISS-REV-001.md", state_dir=self.root)
+        self.assertIn("timeout", timeout["diff_stat"])
+        bounded, truncated = coord_panel._bounded_diff_text(
+            ["\n".join(f"linha {i}" for i in range(100))],
+            max_lines=5, max_chars=200)
+        self.assertTrue(truncated)
+        self.assertIn("truncado", bounded)
+        self.assertLessEqual(len(bounded.splitlines()), 6)
+        self.assertEqual(set(base), self.SUMMARY_KEYS)
+        # path traversal e resultado ausente não escapam
+        bad = coord_panel.result_summary("../state.json", state_dir=self.root)
+        self.assertEqual(set(bad), self.SUMMARY_KEYS)
+        self.assertIsNone(bad["result_file"])
+        self.assertIn("inválido", bad["decision_hint"])
+        self.assertFalse(coord_panel.result_content(
+            "../state.json", state_dir=self.root)["ok"])
+        self.assertFalse(coord_panel.result_summary(
+            "nao-existe.md", state_dir=self.root)["result_file"])
+
+    def test_error_and_blocked_decision_hints(self):
+        for state_name, needle in (
+                ("UNKNOWN", "reconciliar"),
+                ("MODEL_LIMITED", "retomada"),
+                ("BLOCKED", "bloqueio")):
+            text = "RESULTADO MISS-REV-001\nsem veredito"
+            summary = coord_panel.result_summary(
+                "MISS-REV-001.md", state_dir=self.root, text=text,
+                mission={"mission_id": "MISS-REV-001", "state": state_name,
+                         "paths": [], "risk": "high", "agent": "B",
+                         "execution_profile": "docs", "attempt": 3})
+            self.assertEqual(summary["verdict"], None)
+            self.assertIn(needle, summary["decision_hint"])
+            self.assertEqual(summary["risk"], "high")
+            self.assertIn("sem diff", summary["diff_stat"])
+        approved_high = coord_panel.result_summary(
+            "MISS-REV-001.md", state_dir=self.root,
+            text="RESULTADO MISS-REV-001 — Veredito: APROVADO",
+            mission={"mission_id": "MISS-REV-001", "state": "COMPLETED",
+                     "paths": [], "risk": "high"})
+        self.assertIn("risco alto", approved_high["decision_hint"])
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -2567,6 +2805,48 @@ class HandlerHttpTest(unittest.TestCase):
             self.assertFalse(data["ok"])
             self.assertIn("Não foi possível arquivar", data["message"])
             mocked.assert_not_called()
+
+
+    def test_result_summary_endpoint_and_render_contract(self):
+        import pathlib
+        result_file = self.state / "results" / "MISS-REV-001.md"
+        result_file.write_text(
+            "# Resultado — MISS-REV-001\n\n"
+            "- agente: A\n- task_type: revisao-produto\n"
+            "- modelo: opencode/hy4-flash-free\n- tentativa: 1\n\n"
+            "---\nRESULTADO MISS-REV-001 — Veredito: APROVADO\n",
+            encoding="utf-8")
+        status, body = self.get(
+            "/api/result-summary?project=bt&file=MISS-REV-001.md")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["summary"]["verdict"], "aprovado")
+        self.assertEqual(data["summary"]["mission_id"], "MISS-REV-001")
+        self.assertEqual(data["summary"]["agent"], "A")
+        for key in coord_panel.RESULT_SUMMARY_KEYS:
+            self.assertIn(key, data["summary"])
+            self.assertIn(key, data)
+        # traversal e inexistente recusados sem vazar conteúdo
+        status, body = self.get(
+            "/api/result-summary?project=bt&file=../dispatcher/state.json")
+        data = json.loads(body)
+        self.assertFalse(data["ok"])
+        self.assertIn("inválido", data["error"])
+        status, body = self.get(
+            "/api/result-summary?project=bt&file=nao-existe.md")
+        self.assertFalse(json.loads(body)["ok"])
+        self.assertFalse(json.loads(self.get(
+            "/api/result-summary?project=ha&file=R1.md")[1])["ok"])
+        self.assertEqual(self.get(
+            "/api/result-summary?project=nope&file=R1.md")[0], 404)
+        self.assertIn("/api/result-summary", coord_panel.PAGE_JS)
+        self.assertIn("resultSummaryHtml", coord_panel.PAGE_JS)
+        self.assertIn("Resumo executivo", coord_panel.PAGE_JS)
+        self.assertIn("data-result-summary", coord_panel.PAGE_JS)
+        self.assertIn("data-result-decision", coord_panel.PAGE_JS)
+        self.assertIn(".result-summary", coord_panel.PAGE_CSS)
+        self.assertIn(".result-diff-pre", coord_panel.PAGE_CSS)
 
 
 class BackgroundAndActionsTest(unittest.TestCase):

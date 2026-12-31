@@ -3812,6 +3812,24 @@ tbody tr:hover{background:#ffffff06}
  max-height:16rem;overflow:auto}
 .result-body{min-height:0;flex:1;overflow:auto;padding:.75rem .15rem .5rem}
 .result-body .live-msg{min-height:3rem}
+.result-summary{background:var(--bg-elev);border:1px solid var(--line-strong);
+ border-radius:var(--radius-sm);padding:.7rem .75rem;margin-bottom:.65rem}
+.result-summary-title{margin:0 0 .35rem;font-size:.86rem;color:var(--text)}
+.result-summary-head{display:flex;flex-wrap:wrap;gap:.45rem .7rem;
+ align-items:center;margin-bottom:.45rem}
+.result-summary-decision{font-size:.84rem;color:var(--muted)}
+.result-summary-grid{display:grid;gap:.25rem;font-size:.82rem;color:var(--muted)}
+.result-summary-grid p{margin:.1rem 0;overflow-wrap:anywhere}
+.result-summary-grid b{color:var(--text)}
+.result-summary code{font-family:var(--mono);font-size:.78rem;
+ background:#0b1420;border:1px solid var(--line);border-radius:4px;
+ padding:.05rem .25rem}
+.result-diff{margin-top:.5rem}
+.result-diff summary{font-size:.8rem;font-weight:700;color:var(--accent-soft);
+ cursor:pointer}
+.result-diff-pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.76rem;
+ background:var(--bg);border:1px solid var(--line);border-radius:8px;
+ padding:.45rem .55rem;max-height:14rem;overflow:auto;margin:.35rem 0 0}
 .row-actions{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center}
 #live-down{position:absolute;right:1.1rem;bottom:1.1rem;min-height:2.5rem;
  border-radius:999px;box-shadow:0 4px 16px #000a;z-index:2}
@@ -4638,6 +4656,49 @@ PAGE_JS = r"""
     live.opener = null;
   }
   const result = {file: null, opener: null, project: null};
+  function resultVerdictClass(verdict) {
+    const value = String(verdict || '');
+    if (value === 'aprovado') return 'completed';
+    if (value === 'aprovado_com_ressalvas') return 'model_limited';
+    if (value === 'reprovado' || value === 'defeito_nao_confirmado') return 'failed';
+    if (value === 'defeito_confirmado') return 'warn';
+    return '';
+  }
+  function resultSummaryHtml(summary) {
+    if (!summary || typeof summary !== 'object') return '';
+    const verdict = summary.verdict ? String(summary.verdict) : 'sem veredito';
+    const verdictClass = resultVerdictClass(summary.verdict);
+    const risk = summary.risk ? String(summary.risk) : '—';
+    const decision = summary.decision_hint || 'revisar resultado';
+    const paths = Array.isArray(summary.paths) && summary.paths.length
+      ? summary.paths.map(p => '<code>' + esc(p) + '</code>').join(' ')
+      : '—';
+    const cost = summary.cost != null ? String(summary.cost) : '—';
+    const tokens = summary.tokens != null ? String(summary.tokens) : '—';
+    const meta = [];
+    if (summary.mission_id) meta.push('missão <span class="mono">' + esc(summary.mission_id) + '</span>');
+    if (summary.agent) meta.push('agente ' + esc(summary.agent));
+    if (summary.execution_profile) meta.push('perfil ' + esc(summary.execution_profile));
+    if (summary.state) meta.push('estado ' + esc(summary.state));
+    if (summary.attempt != null) meta.push('tentativa ' + esc(summary.attempt));
+    if (summary.model) meta.push('modelo <span class="mono">' + esc(summary.model) + '</span>');
+    const diff = summary.diff_stat != null ? String(summary.diff_stat) : 'sem diff';
+    const truncated = summary.truncated
+      ? '<p class="hint">Resumo/diff truncado pelo limite seguro do painel.</p>' : '';
+    return '<section class="result-summary" data-result-summary aria-label="Resumo executivo">' +
+      '<p class="result-summary-title"><b>Resumo executivo</b></p>' +
+      '<div class="result-summary-head"><span class="badge ' + verdictClass + '" data-result-verdict>' + esc(verdict) + '</span>' +
+      '<span class="result-summary-decision" data-result-decision><b>Decisão:</b> ' + esc(decision) + '</span></div>' +
+      '<div class="result-summary-grid">' +
+      '<p><b>Missão/agente:</b> ' + (meta.length ? meta.join(' · ') : '—') + '</p>' +
+      '<p><b>Risco:</b> ' + esc(risk) + '</p>' +
+      '<p><b>Custo/tokens:</b> ' + esc(cost) + ' · ' + esc(tokens) + '</p>' +
+      '<p><b>Arquivos:</b> ' + paths + '</p>' +
+      '</div>' +
+      '<details class="result-diff" open><summary>Diff compacto (somente leitura)</summary>' +
+      '<pre class="result-diff-pre" data-result-diff>' + esc(diff) + '</pre></details>' +
+      truncated + '</section>';
+  }
   async function openResult(file, opener, projectId) {
     if (!file) return;
     const box = $('#result-panel');
@@ -4656,10 +4717,21 @@ PAGE_JS = r"""
     try {
       const resultUrl = '/api/result?file=' + encodeURIComponent(file)
         + (result.project ? '&project=' + encodeURIComponent(result.project) : '');
+      const summaryUrl = '/api/result-summary?file=' + encodeURIComponent(file)
+        + (result.project ? '&project=' + encodeURIComponent(result.project) : '');
+      let summaryPayload = null;
+      try {
+        const summaryResponse = await fetch(summaryUrl, {cache: 'no-store'});
+        if (summaryResponse.ok) summaryPayload = await summaryResponse.json();
+      } catch (_) {}
       const response = await fetch(resultUrl, {cache: 'no-store'});
       const payload = await response.json();
       if (!response.ok || !payload.ok) throw new Error(payload.error || 'erro ao abrir resultado');
-      let html = '<div class="live-msg result-text">' + formatMessage(payload.text || '') + '</div>';
+      let html = '';
+      if (summaryPayload && summaryPayload.ok) {
+        html += resultSummaryHtml(summaryPayload.summary || summaryPayload);
+      }
+      html += '<div class="live-msg result-text">' + formatMessage(payload.text || '') + '</div>';
       if (payload.truncated) html += '<p class="hint">Resultado muito longo; exibindo os primeiros 200 mil caracteres.</p>';
       body.innerHTML = html;
       body.scrollTop = 0;
@@ -5695,18 +5767,25 @@ def render(snap: dict) -> str:
         registry=registry, attention_count=_attention_count_snap(snap))
 
 
-def result_content(filename: str, state_dir: Path = STATE_DIR) -> dict:
-    """Lê um resultado .md da pasta de resultados, sem permitir path traversal."""
-    import re
+def _safe_result_path(filename: str, state_dir: Path) -> tuple[
+        Path | None, str, str | None]:
     name = str(filename or "")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.md", name):
-        return {"ok": False, "error": "resultado inválido"}
-    results_dir = (state_dir / "results").resolve()
+        return None, name, "resultado inválido"
+    results_dir = (Path(state_dir) / "results").resolve()
     path = (results_dir / name).resolve()
     if results_dir not in path.parents:
-        return {"ok": False, "error": "resultado inválido"}
+        return None, name, "resultado inválido"
+    return path, name, None
+
+
+def result_content(filename: str, state_dir: Path = STATE_DIR) -> dict:
+    """Lê um resultado .md da pasta de resultados, sem permitir path traversal."""
+    path, name, error = _safe_result_path(filename, state_dir)
+    if error:
+        return {"ok": False, "error": error}
     try:
-        if not path.is_file():
+        if path is None or not path.is_file():
             return {"ok": False, "error": "resultado não encontrado"}
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -5714,6 +5793,349 @@ def result_content(filename: str, state_dir: Path = STATE_DIR) -> dict:
     limit = 200_000
     return {"ok": True, "file": name, "text": text[:limit],
             "truncated": len(text) > limit}
+
+
+# ------------------------------------------------- result_summary (contrato AUTO-6)
+
+RESULT_SUMMARY_KEYS = (
+    "verdict", "mission_id", "agent", "execution_profile", "state",
+    "attempt", "model", "cost", "tokens", "paths", "diff_stat", "risk",
+    "decision_hint", "result_file", "truncated",
+)
+RESULT_SUMMARY_TEXT_LIMIT = 200_000
+RESULT_DIFF_MAX_LINES = 40
+RESULT_DIFF_MAX_CHARS = 4000
+RESULT_DIFF_TIMEOUT_SECONDS = 5.0
+
+
+def _panel_verdict_of(text: str) -> str | None:
+    """Equivalente local de coord_coordinator.verdict_of (sem importar)."""
+    found = re.search(
+        r"veredito[:\s]*\*?\*?(APROVADO COM RESSALVAS|APROVADO|"
+        r"REPROVADO)\b", text or "", re.IGNORECASE)
+    if not found:
+        return None
+    return _norm_text(found.group(1)).replace(" ", "_")
+
+
+def _panel_diagnosis_confirmed(text: str) -> bool | None:
+    """Equivalente local de coord_coordinator.diagnosis_confirmed."""
+    blob = _norm_text(text or "")
+    found = re.search(
+        r"defeito (nao confirmado|inexistente|nao existe|"
+        r"nao reproduz|confirmado)|exposicao confirmada", blob)
+    if found:
+        return found.group(1) in (None, "confirmado")
+    if re.search(r"confirmado[.:]", blob):
+        return True
+    return None
+
+
+def _result_header_fields(text: str) -> dict[str, str]:
+    header: dict[str, str] = {}
+    for line in (text or "").splitlines()[:40]:
+        if line.startswith("# Resultado") and "—" in line:
+            header["mission_id"] = line.split("—", 1)[1].strip()
+            continue
+        match = re.match(r"^- ([^:]+):\s*(.*)$", line.strip())
+        if match:
+            header[_norm_text(match.group(1)).strip()] = match.group(2).strip()
+    return header
+
+
+def _result_verdict(text: str) -> str | None:
+    review = _panel_verdict_of(text)
+    if review is not None:
+        return review
+    confirmed = _panel_diagnosis_confirmed(text)
+    if confirmed is True:
+        return "defeito_confirmado"
+    if confirmed is False:
+        return "defeito_nao_confirmado"
+    return None
+
+
+def _result_model_label(mission: dict, header: dict[str, str]) -> str | None:
+    model = mission.get("model")
+    if isinstance(model, dict):
+        model = model.get("ref") or model.get("model_id") or ""
+    if not model:
+        model = mission.get("model_ref") or header.get("modelo")
+    text = str(model or "").strip()
+    return text or None
+
+
+def _result_cost_tokens(state_data: dict, mission_id: str
+                        ) -> tuple[float | None, float | None]:
+    matches = []
+    for evaluation in state_data.get("evaluations") or []:
+        if not isinstance(evaluation, dict):
+            continue
+        if str(evaluation.get("mission_id") or "") == mission_id:
+            matches.append(evaluation)
+    if not matches:
+        return None, None
+    evaluation = matches[-1]
+    cost = evaluation.get("cost")
+    if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+        cost = None
+    else:
+        cost = float(cost)
+    tokens_raw = evaluation.get("tokens")
+    if isinstance(tokens_raw, (int, float)) and not isinstance(tokens_raw, bool):
+        tokens = float(tokens_raw)
+    elif isinstance(tokens_raw, dict):
+        total = 0.0
+        for field in ("input", "output", "reasoning"):
+            value = tokens_raw.get(field)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                total += float(value)
+        tokens = total
+    else:
+        tokens = None
+    return cost, tokens
+
+
+def _result_decision_hint(verdict: str | None, state: str | None,
+                          risk: str | None) -> str:
+    if verdict == "aprovado":
+        if risk == "high":
+            return ("merge exige autorização expressa do mantenedor "
+                    "(risco alto)")
+        return "pronto para merge (exige autorização expressa do mantenedor)"
+    if verdict == "aprovado_com_ressalvas":
+        return "revisar as ressalvas antes do merge"
+    if verdict == "reprovado":
+        return "corrigir os defeitos e revisar novamente"
+    if verdict == "defeito_confirmado":
+        return "avaliar a implementação do delta mínimo"
+    if verdict == "defeito_nao_confirmado":
+        return "repriorizar ou fechar o item"
+    if state in ("UNKNOWN", "RESULT_NOT_OBSERVED"):
+        return "reconciliar somente leitura antes de decidir"
+    if state in ("MODEL_LIMITED", "BLOCKED_LIMIT"):
+        return "avaliar retomada da missão"
+    if state in ("BLOCKED", "FAILED"):
+        return "revisar bloqueio/falha da missão"
+    return "revisar o resultado (sem veredito explícito)"
+
+
+def _bounded_diff_text(parts: list[str], *, max_lines: int,
+                       max_chars: int) -> tuple[str, bool]:
+    text = "\n".join(part for part in parts if part).strip()
+    lines = text.splitlines()
+    truncated = False
+    if len(lines) > max_lines:
+        lines = lines[:max_lines]
+        truncated = True
+    bounded = "\n".join(lines)
+    if len(bounded) > max_chars:
+        bounded = bounded[:max_chars]
+        truncated = True
+    if truncated:
+        bounded = bounded.rstrip() + "\n… (truncado)"
+    return bounded, truncated
+
+
+def _readonly_diff_stat(worktree: str | None,
+                        paths: list[str]) -> tuple[str, bool]:
+    """diff --stat/--numstat + untracked somente leitura, sem shell."""
+    clean_paths = [str(path) for path in (paths or [])
+                   if isinstance(path, str) and path.strip()][:50]
+    if not clean_paths:
+        return "sem diff: paths não declarados", False
+    if not worktree:
+        return "sem diff: worktree ausente", False
+    wt = Path(str(worktree))
+    if not wt.is_dir():
+        return "sem diff: worktree ausente", False
+    env = dict(os.environ)
+    env["GIT_OPTIONAL_LOCKS"] = "0"
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env.setdefault("LC_ALL", "C")
+    base = ["git", "-C", str(wt)]
+    diff_flags = ["--no-color", "--no-ext-diff", "--no-textconv"]
+    try:
+        stat = subprocess.run(
+            base + ["diff", *diff_flags, "--stat", "--", *clean_paths],
+            capture_output=True, text=True, timeout=RESULT_DIFF_TIMEOUT_SECONDS,
+            env=env, shell=False)
+        numstat = subprocess.run(
+            base + ["diff", *diff_flags, "--numstat", "--", *clean_paths],
+            capture_output=True, text=True, timeout=RESULT_DIFF_TIMEOUT_SECONDS,
+            env=env, shell=False)
+        status = subprocess.run(
+            base + ["status", "--porcelain=v1", "-uall", "--",
+                    *clean_paths],
+            capture_output=True, text=True, timeout=RESULT_DIFF_TIMEOUT_SECONDS,
+            env=env, shell=False)
+    except FileNotFoundError:
+        return "diff indisponível: git não encontrado", False
+    except subprocess.TimeoutExpired:
+        return "diff indisponível: timeout do git", False
+    except OSError as exc:
+        return f"diff indisponível: {type(exc).__name__}", False
+    if stat.returncode != 0 or numstat.returncode != 0 or status.returncode != 0:
+        return "diff indisponível: worktree não é repositório git válido", False
+    parts = []
+    stat_text = (stat.stdout or "").strip()
+    if stat_text:
+        parts.append(stat_text)
+    elif (numstat.stdout or "").strip():
+        parts.append((numstat.stdout or "").strip())
+    untracked = []
+    for line in (status.stdout or "").splitlines():
+        if line.startswith("?? "):
+            untracked.append(line[3:].strip())
+    if untracked:
+        shown = ", ".join(untracked[:20])
+        if len(untracked) > 20:
+            shown += " …"
+        parts.append("untracked: " + shown)
+    if not parts:
+        return "sem diff nos paths declarados", False
+    return _bounded_diff_text(
+        parts, max_lines=RESULT_DIFF_MAX_LINES,
+        max_chars=RESULT_DIFF_MAX_CHARS)
+
+
+def result_summary(filename: str | Path | None = None,
+                   state_dir: Path | str = STATE_DIR, *,
+                   result_file: str | None = None,
+                   mission: dict | None = None,
+                   state: dict | None = None,
+                   text: str | None = None,
+                   diff_stat_override: str | None = None,
+                   worktree: str | None = None,
+                   run_diff: bool = True) -> dict:
+    """Contrato fixo de resumo de resultado para o painel/AUTO-6.
+
+    Função de leitura (sem mutação): devolve exatamente as chaves
+    RESULT_SUMMARY_KEYS. O parser de veredito replica localmente
+    coord_coordinator.verdict_of/diagnosis_confirmed, sem importar
+    coord_dispatcher/coord_checkpoint. O diff é opcional, somente
+    leitura e limitado.
+    """
+    # Aceita também a ordem (state_dir, filename) por conveniência.
+    if filename is not None and isinstance(state_dir, str) \
+            and state_dir.endswith(".md"):
+        first = Path(str(filename))
+        if first.is_dir() or isinstance(filename, Path):
+            filename, state_dir = state_dir, filename
+    if result_file is not None:
+        filename = result_file
+    root = Path(state_dir)
+    name = str(filename or "")
+    safe_path, safe_name, path_error = _safe_result_path(name, root)
+    exists = bool(safe_path and safe_path.is_file()) if safe_path else False
+    raw_text = text
+    read_error = None
+    truncated = False
+    if raw_text is None:
+        if path_error:
+            read_error = path_error
+            raw_text = ""
+        elif not exists:
+            read_error = "resultado não encontrado"
+            raw_text = ""
+        else:
+            try:
+                loaded = safe_path.read_text(encoding="utf-8",
+                                             errors="replace")
+                truncated = len(loaded) > RESULT_SUMMARY_TEXT_LIMIT
+                raw_text = loaded[:RESULT_SUMMARY_TEXT_LIMIT]
+            except OSError:
+                read_error = "não foi possível ler o resultado"
+                raw_text = ""
+    else:
+        raw_text = str(raw_text)
+        truncated = len(raw_text) > RESULT_SUMMARY_TEXT_LIMIT
+        raw_text = raw_text[:RESULT_SUMMARY_TEXT_LIMIT]
+    header = _result_header_fields(raw_text)
+    state_missions = {}
+    state_data: dict = {}
+    if isinstance(state, dict):
+        state_data = state
+    elif mission is None:
+        loaded_state = _read_json(root / "dispatcher" / "state.json")
+        if isinstance(loaded_state, dict):
+            state_data = loaded_state
+    state_missions = state_data.get("missions") if \
+        isinstance(state_data.get("missions"), dict) else {}
+    mission_id = (str((mission or {}).get("mission_id") or "")
+                  or header.get("mission_id") or Path(name).stem or None)
+    record = mission if isinstance(mission, dict) else None
+    if record is None:
+        record = state_missions.get(mission_id)
+    if not isinstance(record, dict):
+        record = None
+        if safe_name:
+            for candidate in state_missions.values():
+                if not isinstance(candidate, dict):
+                    continue
+                result_path = str(candidate.get("result_file") or "")
+                if result_path and Path(result_path).name == safe_name:
+                    record = candidate
+                    if candidate.get("mission_id"):
+                        mission_id = str(candidate["mission_id"])
+                    break
+    record = record or {}
+    if record.get("mission_id"):
+        mission_id = str(record["mission_id"])
+    try:
+        attempt = record.get("attempt")
+        if isinstance(attempt, bool) or not isinstance(attempt, int):
+            attempt = int(header.get("tentativa")) \
+                if header.get("tentativa", "").lstrip("-").isdigit() else None
+    except (TypeError, ValueError):
+        attempt = None
+    verdict = _result_verdict(raw_text)
+    risk = record.get("risk")
+    if not isinstance(risk, str):
+        risk = None
+    mission_state = record.get("state")
+    if not isinstance(mission_state, str):
+        mission_state = None
+    cost, tokens = _result_cost_tokens(state_data, mission_id or "")
+    paths = []
+    raw_paths = record.get("paths")
+    if isinstance(raw_paths, list):
+        paths = [str(path) for path in raw_paths
+                 if isinstance(path, str) and path.strip()][:100]
+    if diff_stat_override is not None:
+        diff_text = str(diff_stat_override)
+        diff_truncated = False
+    elif run_diff:
+        diff_text, diff_truncated = _readonly_diff_stat(
+            worktree or record.get("worktree"), paths)
+    else:
+        diff_text, diff_truncated = "sem diff: execução desativada", False
+    truncated = bool(truncated or diff_truncated)
+    if read_error and not raw_text:
+        decision_hint = "resultado inválido ou não encontrado"
+    else:
+        decision_hint = _result_decision_hint(verdict, mission_state, risk)
+    execution_profile = record.get("execution_profile")
+    if execution_profile is not None:
+        execution_profile = str(execution_profile)
+    return {
+        "verdict": verdict,
+        "mission_id": mission_id or None,
+        "agent": (str(record.get("agent")) if record.get("agent")
+                  else header.get("agente") or None),
+        "execution_profile": execution_profile,
+        "state": mission_state,
+        "attempt": attempt,
+        "model": _result_model_label(record, header),
+        "cost": cost,
+        "tokens": tokens,
+        "paths": paths,
+        "diff_stat": diff_text,
+        "risk": risk,
+        "decision_hint": decision_hint,
+        "result_file": safe_name if (exists or text is not None) else None,
+        "truncated": truncated,
+    }
 
 
 def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
@@ -7506,6 +7928,42 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(session_messages(
                 (query.get("mission") or [""])[0], state_dir=state_dir))
+            return
+        if path == "/api/result-summary":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            state_dir = (Path(project["state_dir"])
+                         if project.get("state_dir") else None)
+            if not state_dir or not (project.get("capabilities") or {}).get("automation"):
+                self._json({"ok": False,
+                            "error": "projeto sem resultados configurados"})
+                return
+            name = (query.get("file") or [""])[0]
+            mission_id = (query.get("mission") or [""])[0]
+            if not name and mission_id:
+                state_data = _read_json(
+                    state_dir / "dispatcher" / "state.json") or {}
+                record = (state_data.get("missions") or {}).get(
+                    mission_id) or {}
+                result_path = record.get("result_file") if \
+                    isinstance(record, dict) else None
+                name = Path(str(result_path)).name if result_path \
+                    else f"{mission_id}.md"
+            content_result = result_content(name, state_dir=state_dir)
+            if not content_result.get("ok"):
+                self._json(content_result)
+                return
+            summary = result_summary(
+                content_result["file"], state_dir=state_dir)
+            payload = {"ok": True, "file": content_result["file"],
+                       "summary": summary}
+            payload.update({key: summary.get(key)
+                            for key in RESULT_SUMMARY_KEYS})
+            self._json(payload)
             return
         if path.startswith("/api/result"):
             registry = safe_load_projects()
