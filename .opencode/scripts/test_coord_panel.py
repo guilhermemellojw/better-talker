@@ -2775,7 +2775,7 @@ class MentorLlmPanelTest(unittest.TestCase):
             self.assertLess(room.find('data-area="decisions"'),
                             room.find("data-mentor-panel"))
             self.assertLess(room.find("data-mentor-panel"),
-                            room.find("decisions-block"))
+                            room.find('id="decisions-block"'))
 
     def test_mentor_html_disabled_info_badge_pending_and_last_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3379,7 +3379,7 @@ class OfficeFirstLandingTest(unittest.TestCase):
                 building=coord_panel._building_data(registry, overview))
             for needle in (
                     'data-page="project"', 'data-office-first="1"',
-                    'data-zone-drawers="decisions,infra,archive"',
+                    'data-zone-drawers="decisions,mentor,infra,archive,timeline"',
                     "data-building-minimap", "data-minimap-project=",
                     "data-attention-strip", "data-attention-kind=",
                     'data-region="attention-strip"',
@@ -3963,6 +3963,236 @@ class OfficeCorteBTest(unittest.TestCase):
                            "updateTasksTv", "tasks_tv",
                            "data-tasks-tv-feed"):
                 self.assertIn(marker, js, marker)
+
+
+class OfficeCorteCTest(unittest.TestCase):
+    def _fixture(self, tmp):
+        root = pathlib.Path(tmp)
+        repo = root / "repo"
+        repo.mkdir()
+        state = root / "state"
+        for sub in ("dispatcher", "results", "proposals", "queue",
+                    "worktrees/worker-1"):
+            (state / sub).mkdir(parents=True, exist_ok=True)
+        (state / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "workers": 1,
+            "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+            "max_paid_cost_per_day": 0,
+        }))
+        result_path = state / "results" / "MISS-C-002.md"
+        result_path.write_text(
+            "RESULTADO MISS-C-002 — Veredito: APROVADO\n",
+            encoding="utf-8")
+        (state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-C-001": {
+                    "mission_id": "MISS-C-001", "state": "RUNNING",
+                    "agent": "B", "attempt": 1,
+                    "task_type": "revisao-produto",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md"],
+                    "coordinator": {"stage": "revisao",
+                                    "item_id": "BL-971"},
+                    "dispatched_at": "2026-12-31T09:00:00+00:00",
+                    "updated_at": "2026-12-31T09:05:00+00:00",
+                    "model": {"ref": "opencode/revisor-free"},
+                },
+                "MISS-C-002": {
+                    "mission_id": "MISS-C-002", "state": "COMPLETED",
+                    "agent": "A", "attempt": 1,
+                    "task_type": "diagnostico-produto",
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "paths": ["docs/operations/X.md"],
+                    "coordinator": {"stage": "diagnostico",
+                                    "item_id": "BL-972"},
+                    "dispatched_at": "2026-12-31T08:00:00+00:00",
+                    "finished_at": "2026-12-31T08:30:00+00:00",
+                    "result_file": str(result_path),
+                    "model": {"ref": "opencode/diag-free"},
+                },
+            },
+            "evaluations": [],
+        }), encoding="utf-8")
+        (state / "proposals" / "p-c.json").write_text(json.dumps({
+            "action": "propose", "proposal_id": "prop-c",
+            "mission": {
+                "mission_id": "MISS-C-PROP-001", "agent": "C",
+                "worktree": str(state / "worktrees" / "worker-1"),
+                "task_type": "implementacao-produto",
+                "coordinator": {"stage": "implementacao",
+                                "item_id": "BL-973"},
+            },
+        }), encoding="utf-8")
+        (state / "approvals.jsonl").write_text(
+            json.dumps({"action": "approve_batch",
+                        "mission_ids": ["MISS-C-002"],
+                        "authorized_by": "painel",
+                        "at": "2026-12-31T08:40:00+00:00",
+                        "password": "hunter2", "token": "tok-c-segredo",
+                        "path": "/home/alguem/segredo"}) + "\n"
+            + json.dumps({"action": "mentor_forward",
+                          "mission_id": "MISS-C-PROP-001",
+                          "authorized_by": "painel",
+                          "intent_id": "mi-abc",
+                          "proposal_name": "/home/alguem/p.json",
+                          "enqueued": False,
+                          "at": "2026-12-31T08:45:00+00:00"}) + "\n",
+            encoding="utf-8")
+        project = {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(repo),
+            "state_dir": str(state), "github": "",
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+        registry = {"version": 1, "default_project": "bt",
+                    "projects": [project], "source": "test"}
+        return state, project, registry
+
+    def test_timeline_events_readonly_deterministic_sanitized_and_bounded(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as tmp:
+            state, project, registry = self._fixture(tmp)
+            state_file = state / "dispatcher" / "state.json"
+            before = hashlib.sha256(state_file.read_bytes()).hexdigest()
+            files_before = sorted(str(p.relative_to(state))
+                                  for p in state.rglob("*") if p.is_file())
+            timeline = coord_panel._timeline_events(state,
+                                                    project_id="bt")
+            self.assertTrue(timeline["ok"])
+            self.assertEqual(timeline["mode"], "timeline_read_only")
+            self.assertTrue(timeline["read_only"])
+            self.assertFalse(timeline["persisted"])
+            self.assertEqual(timeline["project_id"], "bt")
+            self.assertIn("state.json", timeline["sources"])
+            self.assertIn("results/", timeline["sources"])
+            self.assertIn("proposals/", timeline["sources"])
+            self.assertIn("approvals.jsonl", timeline["sources"])
+            events = timeline["events"]
+            self.assertGreaterEqual(len(events), 6)
+            whens = [event.get("when") or "" for event in events]
+            self.assertEqual(whens, sorted(whens))
+            kinds = {event["kind"] for event in events}
+            self.assertIn("mission_dispatched", kinds)
+            self.assertIn("mission_running", kinds)
+            self.assertIn("mission_completed", kinds)
+            self.assertIn("proposal", kinds)
+            self.assertIn("audit_approve_batch", kinds)
+            self.assertIn("audit_mentor_forward", kinds)
+            completed = next(event for event in events
+                             if event["kind"] == "mission_completed")
+            self.assertEqual(completed["mission_id"], "MISS-C-002")
+            self.assertEqual(completed["verdict"], "aprovado")
+            self.assertEqual(completed["role_label"], "Diagnóstico")
+            forward = next(event for event in events
+                           if event["kind"] == "audit_mentor_forward")
+            self.assertIn("enqueued=false", forward["detail"])
+            self.assertEqual(forward["mission_id"], "MISS-C-PROP-001")
+            blob = json.dumps(timeline, ensure_ascii=False)
+            for forbidden in ("hunter2", "tok-c-segredo", "/home/alguem"):
+                self.assertNotIn(forbidden, blob)
+            self.assertNotIn("/home/", blob)
+            repeat = coord_panel._timeline_events(state, project_id="bt")
+            self.assertEqual(repeat["events"], timeline["events"])
+            self.assertEqual(repeat["digest"], timeline["digest"])
+            self.assertEqual(len(timeline["digest"]), 64)
+            files_after = sorted(str(p.relative_to(state))
+                                 for p in state.rglob("*") if p.is_file())
+            self.assertEqual(files_after, files_before)
+            self.assertEqual(
+                hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
+            self.assertFalse((state / "memory").exists())
+            api = coord_panel.timeline_events_api("bt", registry)
+            self.assertTrue(api["ok"])
+            self.assertEqual(api["digest"], timeline["digest"])
+            # limite seguro de eventos (últimos 80, truncado)
+            with tempfile.TemporaryDirectory() as tmp2:
+                root = pathlib.Path(tmp2)
+                st = root / "state"
+                (st / "dispatcher").mkdir(parents=True)
+                missions = {}
+                for index in range(100):
+                    missions[f"MISS-TL-{index:03d}"] = {
+                        "mission_id": f"MISS-TL-{index:03d}",
+                        "state": "COMPLETED", "agent": "A",
+                        "worktree": str(st / "worktrees" / "worker-1"),
+                        "dispatched_at": f"2026-12-31T{index % 24:02d}:"
+                                         f"{index % 60:02d}:00+00:00",
+                        "finished_at": f"2026-12-31T{index % 24:02d}:"
+                                       f"{(index + 1) % 60:02d}:00+00:00",
+                    }
+                (st / "dispatcher" / "state.json").write_text(json.dumps({
+                    "missions": missions, "evaluations": []}))
+                capped = coord_panel._timeline_events(st, project_id="bt")
+                self.assertTrue(capped["truncated"])
+                self.assertEqual(capped["limit"],
+                                 coord_panel.TIMELINE_EVENT_LIMIT)
+                self.assertLessEqual(capped["count"],
+                                     coord_panel.TIMELINE_EVENT_LIMIT)
+                self.assertEqual(len(capped["events"]),
+                                 coord_panel.TIMELINE_EVENT_LIMIT)
+                self.assertGreater(capped["total"], capped["count"])
+
+    def test_decisions_mentor_tabs_timeline_drawer_and_replay_markup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            state, project, registry = self._fixture(tmp)
+            snap = coord_panel.snapshot(state)
+            room = coord_panel._agent_scene(snap, project)
+            for needle in (
+                    "data-zone-drawers=\"decisions,mentor,infra,archive,timeline\"",
+                    'data-drawer-open="decisions"',
+                    'data-drawer-open="mentor"',
+                    'aria-controls="zone-decisions"',
+                    'data-drawer-open="timeline"',
+                    'aria-controls="zone-timeline"',
+                    'id="zone-timeline"',
+                    'data-zone-drawer="timeline"',
+                    'data-drawer-tabs',
+                    'data-drawer-section-switch="decisions"',
+                    'data-drawer-section-switch="mentor"',
+                    'role="tab"',
+                    'aria-selected="true"',
+                    'id="zone-decisions"',
+                    'data-mentor-panel tabindex="-1"',
+                    'id="decisions-block"',
+                    'data-timeline-replay',
+                    'data-timeline-count="',
+                    'data-replay-controls',
+                    'data-replay-prev',
+                    'data-replay-play',
+                    'data-replay-next',
+                    'data-replay-counter',
+                    'aria-live="polite"',
+                    'data-replay-detail',
+                    'data-timeline-list',
+                    'data-timeline-event-index="0"',
+                    'data-event-title=',
+                    'Linha do tempo / Replay leve'):
+                self.assertIn(needle, room, needle)
+            timeline_section = room.split('id="zone-timeline"', 1)[1] \
+                .split("</section>", 1)[0]
+            self.assertNotIn("<form", timeline_section)
+            self.assertNotIn("action=\"/", timeline_section)
+            self.assertIn("Missão MIS", timeline_section)
+            self.assertIn("data-timeline-event-index", timeline_section)
+            # drawers continuam sobre a sala, sem filtro que os apague
+            css = coord_panel.PAGE_CSS
+            for marker in (".drawer-section-tabs", ".drawer-tab.active",
+                           ".timeline-replay-list",
+                           ".timeline-replay-event.current",
+                           ".zone-drawer.lighting-off",
+                           ".project-room.lighting-off .room-zones"):
+                self.assertIn(marker, css, marker)
+            js = coord_panel.PAGE_JS
+            for marker in ("focusDrawerSection", "timelineSelect",
+                           "timelinePlayToggle", "stopTimelineReplay",
+                           "data-replay-prev", "data-replay-next",
+                           "data-replay-play", "data-timeline-event-index",
+                           "data-drawer-section-switch",
+                           "openZoneDrawerSection", "ArrowLeft",
+                           "ArrowRight"):
+                self.assertIn(marker, js, marker)
+            self.assertNotIn("/api/timeline", coord_panel.PAGE_JS)
 
 
 class HandlerHttpTest(unittest.TestCase):
@@ -4624,6 +4854,37 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertFalse(data["ok"])
         self.assertIn("somente leitura", data["message"])
 
+
+    def test_corte_c_timeline_endpoint_and_drawer_markup(self):
+        import hashlib
+        state_file = self.state / "dispatcher" / "state.json"
+        before = hashlib.sha256(state_file.read_bytes()).hexdigest()
+        status, body = self.get("/api/timeline?project=bt")
+        data = json.loads(body)
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["mode"], "timeline_read_only")
+        self.assertTrue(data["read_only"])
+        self.assertFalse(data["persisted"])
+        self.assertIn("events", data)
+        self.assertEqual(data["limit"], coord_panel.TIMELINE_EVENT_LIMIT)
+        self.assertFalse(json.loads(
+            self.get("/api/timeline?project=ha")[1])["ok"])
+        self.assertEqual(self.get("/api/timeline?project=nope")[0], 404)
+        self.assertEqual(
+            hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
+        self.assertFalse((self.state / "memory").exists())
+        status, body = self.get("/?project=bt")
+        for needle in ('data-drawer-open="mentor"',
+                       'data-drawer-open="timeline"',
+                       'data-drawer-section-switch="mentor"',
+                       'data-timeline-replay', 'data-replay-controls',
+                       'data-timeline-event-index',
+                       'id="zone-timeline"', 'data-tasks-tv',
+                       'data-seat-dossier'):
+            self.assertIn(needle, body, needle)
+        self.assertEqual(
+            hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
 
     def test_corte_b_tasks_tv_board_and_rich_doll_endpoints(self):
         import hashlib

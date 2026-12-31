@@ -72,6 +72,12 @@ Prova do corte: ciclo inteiro aprovado só pelo painel, sem terminal.
 - **Quadro "Tarefas de hoje"**: painel derivado de `state.json` + fila (`_today_tasks`, `_tasks_board_html`), agrupado em Em execução / Na fila / Concluídas / Atenção, com papel, agente/assento/modelo, veredito quando houver e link de resultado; dia local, somente leitura, sem mutação.
 - `/api/scene` e `/api/agents` expõem `tasks_tv` e `tasks_today`; `/api/agents` mantém `coordination`, papéis e dossiês.
 
+## Corte C — drawers de decisões/mentor sobre a sala + timeline/replay leve
+
+- **Drawers sobre a sala**: a Mesa de Decisões ganha abas **Decisões / Mentor / Supervisor** (`data-drawer-tabs`, `data-drawer-section-switch`) e botão próprio **Mentor / Supervisor** (`data-drawer-open="mentor"`) que abre o mesmo drawer e foca o `data-mentor-panel`; o drawer fica acima da sala sem filtro de luz que o apague (`.zone-drawer...{filter:none}`, filtro só nas zonas de fundo).
+- **Timeline/replay leve**: drawer `zone-timeline` (`data-zone-drawer="timeline"`, botão `data-drawer-open="timeline"`) com `_timeline_events` derivado somente leitura de `state.json` (despacho/estado), `results/` (veredito), `proposals/` e `approvals.jsonl`; cronológico, limitado aos últimos 80 eventos, sanitizado (segredos/paths absolutos), determinístico com digest. Controles `Anterior`/`Reproduzir`/`Próximo` + `aria-live` percorrem os eventos apenas no cliente (`timelineSelect`/`timelinePlayToggle`/setas do teclado), sem nenhum POST nem ação automática.
+- **API**: `GET /api/timeline?project=...` retorna o mesmo payload somente leitura; sem superfície de escrita nova.
+
 ## Visual animado, sessão ao vivo e PWA (29/12/2026)
 
 Pedido do mantenedor: painel animado com agentes trabalhando numa

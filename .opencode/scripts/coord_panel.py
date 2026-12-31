@@ -1920,6 +1920,9 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     today_data = _tasks_today_from_snap(snap, project)
     tv_data = _tasks_tv_data(seats, today_data, coord_state)
     tv_html = _tasks_tv_html(tv_data)
+    timeline_data = _timeline_events_for_page(snap, project)
+    timeline_html = _timeline_drawer_html(timeline_data)
+    timeline_count = len(timeline_data.get("events") or [])
     for seat in seats:
         seat_id = str(seat.get("id") or "")
         role_label = str(seat.get("role_label") or "Sem missão")
@@ -2060,7 +2063,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     return f"""
 <section class="panel scene-panel project-room lighting-{overall}" id="house"
  data-lighting="{_esc(overall)}" data-region-inner="room"
- data-office-first="1" data-zone-drawers="decisions,infra,archive"
+ data-office-first="1" data-zone-drawers="decisions,mentor,infra,archive,timeline"
  aria-labelledby="scene-title">
  <div class="section-head"><h2 id="scene-title">Sala do projeto{subtitle}</h2>
   <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span></div>
@@ -2070,6 +2073,9 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    data-drawer-open="decisions" aria-controls="zone-decisions"
    aria-expanded="false">Mesa de Decisões {decision_pill}</button>
   <button type="button" class="btn btn-sm btn-secondary"
+   data-drawer-open="mentor" aria-controls="zone-decisions"
+   aria-expanded="false">Mentor / Supervisor</button>
+  <button type="button" class="btn btn-sm btn-secondary"
    data-drawer-open="infra" aria-controls="zone-infra"
    aria-expanded="false">Build/Infra
    <span class="pill">{_esc(area_lighting['infra'])}</span></button>
@@ -2077,6 +2083,10 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    data-drawer-open="archive" aria-controls="zone-archive"
    aria-expanded="false">Arquivo
    <span class="pill">{_esc(archive_count)}</span></button>
+  <button type="button" class="btn btn-sm btn-secondary"
+   data-drawer-open="timeline" aria-controls="zone-timeline"
+   aria-expanded="false">Linha do tempo
+   <span class="pill" data-timeline-count-pill>{timeline_count}</span></button>
  </div>
  <div class="room-zones">
   <section class="room-zone area-stations lighting-{area_lighting['stations']}"
@@ -2117,6 +2127,15 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     <div class="zone-head-actions">{decision_pill}
      <button type="button" class="btn-icon zone-drawer-close"
       data-drawer-close aria-label="Fechar Mesa de Decisões">✕</button></div></div>
+   <div class="drawer-section-tabs" data-drawer-tabs role="group"
+    aria-label="Seções da Mesa de Decisões">
+    <button type="button" class="drawer-tab active" role="tab"
+     aria-selected="true" aria-controls="decisions-block"
+     data-drawer-section-switch="decisions">Decisões</button>
+    <button type="button" class="drawer-tab" role="tab"
+     aria-selected="false" aria-controls="mentor-title"
+     data-drawer-section-switch="mentor">Mentor / Supervisor</button>
+   </div>
    {coord_explain_html}
    {mentor_html}
    {decisions_html}
@@ -2140,6 +2159,16 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
      <button type="button" class="btn-icon zone-drawer-close"
       data-drawer-close aria-label="Fechar Arquivo">✕</button></div></div>
    {_archive_zone_html(snap, ops, project)}
+  </section>
+  <section class="room-zone zone-drawer area-timeline lighting-{area_lighting['archive']}"
+   id="zone-timeline" data-area="timeline" data-zone-drawer="timeline"
+   data-lighting="{area_lighting['archive']}" role="dialog"
+   aria-modal="true" aria-labelledby="area-timeline-title" hidden>
+   <div class="zone-head"><h3 id="area-timeline-title">Linha do tempo / Replay leve</h3>
+    <div class="zone-head-actions"><span class="pill">{timeline_count} evento(s)</span>
+     <button type="button" class="btn-icon zone-drawer-close"
+      data-drawer-close aria-label="Fechar Linha do tempo">✕</button></div></div>
+   {timeline_html}
   </section>
  </div>
  {_scene_legend_html()}
@@ -2950,7 +2979,7 @@ def _decisions_block(snap: dict, decisions: list[dict],
         body = (f'<p class="empty">Nada aguardando decisão agora. '
                 f'{state}</p>')
     return (
-        '<div class="attention-block decisions-block" '
+        '<div class="attention-block decisions-block" id="decisions-block" '
         'aria-labelledby="decisions-title">'
         '<h3 id="decisions-title"><span>O que precisa de mim agora</span>'
         f'<span class="decision-pills">{pills}</span></h3>'
@@ -3675,7 +3704,7 @@ def _mentor_html(snap: dict, project: dict | None = None, *,
             '<p class="mentor-error" data-mentor-error role="status">'
             f'Último erro do mentor: {_esc(last_error.get("error"))}</p>')
     return (
-        '<section class="mentor-panel" data-mentor-panel '
+        '<section class="mentor-panel" data-mentor-panel tabindex="-1" '
         'data-mentor-mode="llm_read_only" aria-labelledby="mentor-title">'
         '<div class="mentor-head"><h4 id="mentor-title">Mentor / Supervisor'
         '</h4><span class="badge info">somente leitura · sem autonomia</span>'
@@ -5050,6 +5079,365 @@ def _tasks_board_html(today_data: dict | None,
         f'da fila; dia local {_esc(today_data.get("today") or "—")}.</p>'
         f'<div class="tasks-board-grid">{"".join(columns_html)}</div>'
         '</section>')
+
+
+TIMELINE_EVENT_LIMIT = 80
+
+
+def _timeline_events(state_dir: Path | str = STATE_DIR, *,
+                     project_id: str = "",
+                     limit: int = TIMELINE_EVENT_LIMIT) -> dict:
+    """Timeline/replay leve: eventos cronológicos somente leitura.
+
+    Deriva de state.json (despacho/estado das missões), results/ (veredito
+    embutido no evento terminal), proposals/ e approvals.jsonl. Não grava
+    nada, não chama LLM/rede e sanitiza segredos/paths absolutos. Eventos
+    são ordenados do mais antigo ao mais recente e limitados aos últimos
+    `limit` (digest determinístico do conteúdo).
+    """
+    root = Path(state_dir)
+    state = _read_json(root / "dispatcher" / "state.json")
+    state = state if isinstance(state, dict) else {}
+    raw_missions = state.get("missions")
+    raw_missions = raw_missions if isinstance(raw_missions, dict) else {}
+    events: list[dict] = []
+
+    def verdict_for(result_file) -> tuple[str | None, str | None]:
+        if not result_file:
+            return None, None
+        name = Path(str(result_file)).name
+        safe_path, safe_name, error = _safe_result_path(name, root)
+        if error or safe_path is None or not safe_path.is_file():
+            return name, None
+        try:
+            text = safe_path.read_text(encoding="utf-8",
+                                       errors="replace")[:50000]
+        except OSError:
+            text = ""
+        return safe_name, _result_verdict(text)
+
+    for mid, record in raw_missions.items():
+        if not isinstance(record, dict):
+            continue
+        mission_id = str(mid)
+        role = _mission_role(record)
+        agent = record.get("agent")
+        model = _dossier_model_ref(record)
+        result_name, verdict = verdict_for(record.get("result_file"))
+        state_value = str(record.get("state") or "")
+        detail_bits = [f"{role['role_label']} · agente {agent or '?'}"]
+        if model:
+            detail_bits.append(model)
+        if result_name:
+            detail_bits.append(result_name)
+        if verdict:
+            detail_bits.append(f"veredito {verdict}")
+        detail = " · ".join(detail_bits)
+        dispatched = record.get("dispatched_at")
+        if dispatched:
+            events.append({
+                "kind": "mission_dispatched",
+                "kind_label": "Despacho",
+                "title": f"Missão {mission_id} despachada",
+                "detail": f"{role['role_label']} · agente {agent or '?'}"
+                          + (f" · {model}" if model else ""),
+                "when": str(dispatched),
+                "mission_id": mission_id,
+                "state": "DISPATCHING",
+                "state_label": "Despachada",
+                "role": role["role"],
+                "role_label": role["role_label"],
+                "agent": agent,
+                "verdict": None,
+                "source": "state.json",
+            })
+        final = record.get("finished_at") or record.get("updated_at") or ""
+        if final and state_value:
+            label = _state_label(state_value)
+            events.append({
+                "kind": f"mission_{state_value.lower()}",
+                "kind_label": label,
+                "title": f"Missão {mission_id}: {label}",
+                "detail": detail,
+                "when": str(final),
+                "mission_id": mission_id,
+                "state": state_value,
+                "state_label": label,
+                "role": role["role"],
+                "role_label": role["role_label"],
+                "agent": agent,
+                "verdict": verdict,
+                "source": "results/" if result_name else "state.json",
+            })
+        elif not dispatched and state_value:
+            events.append({
+                "kind": f"mission_{state_value.lower()}",
+                "kind_label": _state_label(state_value),
+                "title": f"Missão {mission_id}: {_state_label(state_value)}",
+                "detail": detail,
+                "when": "",
+                "mission_id": mission_id,
+                "state": state_value,
+                "state_label": _state_label(state_value),
+                "role": role["role"],
+                "role_label": role["role_label"],
+                "agent": agent,
+                "verdict": verdict,
+                "source": "results/" if result_name else "state.json",
+            })
+    proposals_dir = root / "proposals"
+    if proposals_dir.is_dir():
+        try:
+            proposal_files = sorted(proposals_dir.glob("*.json"))
+        except OSError:
+            proposal_files = []
+        for path in proposal_files:
+            data = _read_json(path)
+            if not isinstance(data, dict):
+                continue
+            mission = data.get("mission") if isinstance(
+                data.get("mission"), dict) else {}
+            mid = str(mission.get("mission_id") or "")
+            role = _mission_role(mission)
+            coord = mission.get("coordinator") if isinstance(
+                mission.get("coordinator"), dict) else {}
+            try:
+                when = datetime.datetime.fromtimestamp(
+                    path.stat().st_mtime,
+                    tz=datetime.timezone.utc).isoformat(timespec="seconds")
+            except OSError:
+                when = ""
+            bits = [str(data.get("action") or "propose"),
+                    role["role_label"]]
+            if coord.get("item_id"):
+                bits.append(f"item {coord.get('item_id')}")
+            events.append({
+                "kind": "proposal",
+                "kind_label": "Proposta",
+                "title": f"Proposta {mid or path.name}",
+                "detail": " · ".join(bits),
+                "when": when,
+                "mission_id": mid or None,
+                "state": "PROPOSAL",
+                "state_label": "Proposta",
+                "role": role["role"],
+                "role_label": role["role_label"],
+                "agent": mission.get("agent"),
+                "verdict": None,
+                "source": "proposals/",
+            })
+    audit_path = root / "approvals.jsonl"
+    if audit_path.is_file():
+        try:
+            lines = audit_path.read_text(encoding="utf-8",
+                                         errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            action = str(row.get("action") or "auditoria")
+            bits = []
+            if row.get("authorized_by"):
+                bits.append(str(row.get("authorized_by")))
+            if row.get("mission_id"):
+                bits.append(str(row.get("mission_id")))
+            if row.get("intent_id"):
+                bits.append(f"intenção {row.get('intent_id')}")
+            if row.get("proposal_name"):
+                bits.append(Path(str(row.get("proposal_name"))).name)
+            if row.get("enqueued") is False:
+                bits.append("enqueued=false")
+            events.append({
+                "kind": f"audit_{action}",
+                "kind_label": "Auditoria",
+                "title": f"Auditoria: {action}",
+                "detail": " · ".join(bits),
+                "when": str(row.get("at") or ""),
+                "mission_id": row.get("mission_id"),
+                "state": "AUDIT",
+                "state_label": "Auditoria",
+                "role": None,
+                "role_label": None,
+                "agent": None,
+                "verdict": None,
+                "source": "approvals.jsonl",
+            })
+    events.sort(key=lambda item: (
+        str(item.get("when") or ""), str(item.get("kind") or ""),
+        str(item.get("mission_id") or ""),
+        str(item.get("title") or "")))
+    total = len(events)
+    truncated = total > max(1, int(limit))
+    selected = events[-max(1, int(limit)):] if limit > 0 else []
+    for index, item in enumerate(selected):
+        item["index"] = index
+    payload = {
+        "ok": True,
+        "mode": "timeline_read_only",
+        "read_only": True,
+        "persisted": False,
+        "project_id": str(project_id or ""),
+        "sources": ["state.json", "results/", "proposals/",
+                    "approvals.jsonl"],
+        "limit": int(limit),
+        "total": total,
+        "count": len(selected),
+        "truncated": truncated,
+        "events": selected,
+    }
+    clean = _dossier_sanitize(payload)
+    if not isinstance(clean, dict):
+        clean = _dossier_fallback_clean(payload)
+    clean["digest"] = hashlib.sha256(json.dumps(
+        clean, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    return clean
+
+
+def timeline_events_api(project_id: str | None = None,
+                        registry: dict | None = None) -> dict:
+    registry = registry or safe_load_projects()
+    project = get_project(registry, project_id)
+    if project is None:
+        return {"ok": False, "error": "projeto não encontrado"}
+    if not (project.get("capabilities") or {}).get("automation") or \
+            not project.get("state_dir"):
+        return {"ok": False, "project_id": project["id"],
+                "error": "projeto sem automação configurada"}
+    return _timeline_events(Path(project["state_dir"]),
+                            project_id=project["id"])
+
+
+def _timeline_events_for_page(snap: dict,
+                              project: dict | None = None) -> dict:
+    state_dir = (project or {}).get("state_dir")
+    if state_dir and Path(str(state_dir)).is_dir():
+        try:
+            return _timeline_events(Path(str(state_dir)),
+                                    project_id=str((project or {}).get(
+                                        "id") or ""))
+        except Exception as exc:
+            fallback = _dossier_fallback_clean({"ok": False,
+                                                "error": str(exc)})
+            return {
+                "ok": False, "mode": "timeline_read_only",
+                "read_only": True, "persisted": False,
+                "project_id": str((project or {}).get("id") or ""),
+                "sources": ["state.json", "results/", "proposals/",
+                            "approvals.jsonl"],
+                "limit": TIMELINE_EVENT_LIMIT, "total": 0, "count": 0,
+                "truncated": False, "events": [],
+                "error": fallback.get("error") or "timeline indisponível",
+            }
+    # fallback sem state_dir: eventos básicos das missões do snapshot
+    events = []
+    for mission in snap.get("missions") or []:
+        if not isinstance(mission, dict):
+            continue
+        mid = str(mission.get("mission_id") or "")
+        role = _mission_role(mission)
+        when = (mission.get("finished_at")
+                or mission.get("dispatched_at")
+                or mission.get("updated_at") or mission.get("when") or "")
+        if not mid or not when:
+            continue
+        events.append({
+            "kind": "mission_state",
+            "kind_label": _state_label(mission.get("state")),
+            "title": f"Missão {mid}: {_state_label(mission.get('state'))}",
+            "detail": f"{role['role_label']} · agente "
+                      f"{mission.get('agent') or '?'}",
+            "when": str(when), "mission_id": mid,
+            "state": mission.get("state"),
+            "state_label": _state_label(mission.get("state")),
+            "role": role["role"], "role_label": role["role_label"],
+            "agent": mission.get("agent"), "verdict": None,
+            "source": "state.json",
+        })
+    events.sort(key=lambda item: (item["when"], item["mission_id"]))
+    selected = events[-TIMELINE_EVENT_LIMIT:]
+    for index, item in enumerate(selected):
+        item["index"] = index
+    return {
+        "ok": True, "mode": "timeline_read_only", "read_only": True,
+        "persisted": False,
+        "project_id": str((project or {}).get("id") or ""),
+        "sources": ["state.json"], "limit": TIMELINE_EVENT_LIMIT,
+        "total": len(events), "count": len(selected),
+        "truncated": len(events) > TIMELINE_EVENT_LIMIT,
+        "events": selected,
+    }
+
+
+def _timeline_drawer_html(timeline: dict | None) -> str:
+    timeline = timeline if isinstance(timeline, dict) else {
+        "ok": False, "events": [], "count": 0, "total": 0,
+        "truncated": False,
+    }
+    events = [event for event in (timeline.get("events") or [])
+              if isinstance(event, dict)]
+    rows = []
+    for index, event in enumerate(events):
+        title = str(event.get("title") or "")
+        detail = str(event.get("detail") or "")
+        when = str(event.get("when") or "")
+        rows.append(
+            f'<li class="timeline-replay-event kind-{_esc(event.get("kind"))}" '
+            f'data-timeline-event-index="{index}" '
+            f'data-event-title="{_esc(title)}" '
+            f'data-event-detail="{_esc(detail)}" '
+            f'data-event-kind="{_esc(event.get("kind"))}">'
+            '<div class="timeline-event-head">'
+            f'<time datetime="{_esc(when)}">{_esc(_local_time(when))}</time>'
+            f' <span class="badge info">{_esc(event.get("kind_label") or "Evento")}</span>'
+            + (f' <span class="mono">{_esc(event.get("mission_id"))}</span>'
+               if event.get("mission_id") else "")
+            + '</div>'
+            f'<p class="timeline-event-title">{_esc(title)}</p>'
+            f'<p class="meta">{_esc(detail)}</p></li>')
+    if rows:
+        list_html = (
+            '<ol class="timeline-replay-list" data-timeline-list '
+            f'aria-label="Linha do tempo ({len(rows)} evento(s))">'
+            f'{"".join(rows)}</ol>')
+    else:
+        list_html = ('<p class="empty" data-timeline-empty>Sem eventos '
+                     'registrados ainda.</p>')
+    disabled = "" if events else " disabled"
+    truncated = ""
+    if timeline.get("truncated"):
+        truncated = (
+            f'<p class="meta" data-timeline-truncated>Mostrando os últimos '
+            f'{len(rows)} de {int(timeline.get("total") or 0)} eventos '
+            '(limite seguro do replay leve).</p>')
+    return (
+        '<div class="timeline-replay" data-timeline-replay '
+        f'data-timeline-count="{len(rows)}" '
+        f'data-timeline-digest="{_esc(timeline.get("digest") or "")}">'
+        '<div class="timeline-replay-controls" data-replay-controls '
+        'role="group" aria-label="Controles do replay leve">'
+        f'<button type="button" class="btn btn-sm btn-secondary" '
+        f'data-replay-prev aria-label="Evento anterior" disabled>'
+        '◀ Anterior</button>'
+        f'<button type="button" class="btn btn-sm" data-replay-play '
+        f'aria-pressed="false"{disabled}>▶ Reproduzir</button>'
+        f'<button type="button" class="btn btn-sm btn-secondary" '
+        f'data-replay-next aria-label="Próximo evento"{disabled}>'
+        'Próximo ▶</button>'
+        f'<span class="replay-counter" data-replay-counter '
+        f'aria-live="polite">0/{len(rows)}</span></div>'
+        '<p class="timeline-replay-detail" data-replay-detail '
+        'aria-live="polite">Use Anterior/Próximo ou Reproduzir para '
+        'percorrer os eventos (replay somente visual; nenhuma ação é '
+        'executada).</p>'
+        f'{truncated}{list_html}</div>')
 
 
 def _project_seats(project: dict, snap: dict | None = None,
@@ -6775,6 +7163,43 @@ body.zone-drawer-open{overflow:hidden}
 .task-card .meta{margin:.15rem 0;color:var(--muted);font-size:.74rem;
  overflow-wrap:anywhere}
 .task-card .card-actions{display:flex;flex-wrap:wrap;gap:.3rem}
+/* Corte C: drawers sobre a sala (decisões/mentor), timeline/replay leve */
+.project-room{overflow:visible}
+.project-room.lighting-off{filter:none}
+.project-room.lighting-off .room-zones{filter:saturate(.35) brightness(.62)}
+.zone-drawer.lighting-off,.zone-drawer.lighting-on,
+.zone-drawer.lighting-warn,.zone-drawer.lighting-locked{filter:none}
+.drawer-section-tabs{display:flex;flex-wrap:wrap;gap:.35rem;margin:0 0 .55rem;
+ border-bottom:1px solid var(--line);padding-bottom:.45rem}
+.drawer-tab{background:transparent;border:1px solid var(--line);
+ color:var(--muted);border-radius:999px;padding:.3rem .7rem;
+ min-height:2.1rem;font:inherit;font-weight:700;font-size:.8rem}
+.drawer-tab:hover{background:var(--bg-hover);color:var(--text)}
+.drawer-tab.active{background:#1b2d42;color:#fff;border-color:var(--accent);
+ box-shadow:0 0 0 1px #3b82f655}
+.timeline-replay{display:flex;flex-direction:column;gap:.45rem}
+.timeline-replay-controls{display:flex;flex-wrap:wrap;gap:.4rem;
+ align-items:center}
+.replay-counter{font-size:.78rem;color:var(--muted);
+ font-variant-numeric:tabular-nums}
+.timeline-replay-detail{background:var(--bg);border:1px solid var(--line);
+ border-radius:8px;padding:.45rem .55rem;font-size:.82rem;
+ color:var(--text);margin:0;overflow-wrap:anywhere}
+.timeline-replay-list{list-style:none;margin:0;padding:0;display:grid;
+ gap:.4rem;max-height:55vh;overflow:auto}
+.timeline-replay-event{border:1px solid var(--line);
+ border-left:3px solid #475569;border-radius:8px;
+ background:var(--bg-elev-2);padding:.45rem .55rem;min-width:0}
+.timeline-replay-event.current{border-color:#fbbf24;
+ border-left-color:#fbbf24;box-shadow:0 0 0 1px #fbbf2455}
+.timeline-event-head{display:flex;flex-wrap:wrap;gap:.35rem;
+ align-items:center;font-size:.74rem;color:var(--muted)}
+.timeline-event-title{margin:.2rem 0;font-weight:700;font-size:.84rem;
+ overflow-wrap:anywhere}
+.timeline-replay-event .meta{margin:.15rem 0;font-size:.76rem;
+ color:var(--muted);overflow-wrap:anywhere}
+[data-drawer-open].active-drawer{border-color:var(--accent);
+ background:#1b2d42;color:#fff}
 /* Corte D: coordenação, papéis, dossiê e delegação */
 .delegation-arrows{position:absolute;inset:0;width:100%;height:100%;
  pointer-events:none;z-index:2;overflow:visible}
@@ -7825,10 +8250,103 @@ PAGE_JS = r"""
   let agentsRefreshing = false;
   let mentorPollTimer = null;
   let openZoneDrawer = null;
+  let openZoneDrawerSection = null;
   let zoneDrawerOpener = null;
+  const timelineReplay = {index: -1, timer: null};
+  function timelineEventNodes() {
+    return $$('[data-timeline-event-index]');
+  }
+  function stopTimelineReplay() {
+    clearInterval(timelineReplay.timer);
+    timelineReplay.timer = null;
+    const play = $('[data-replay-play]');
+    if (play) {
+      play.setAttribute('aria-pressed', 'false');
+      play.textContent = '▶ Reproduzir';
+    }
+  }
+  function updateTimelineReplayUi(total) {
+    const prev = $('[data-replay-prev]');
+    const next = $('[data-replay-next]');
+    const play = $('[data-replay-play]');
+    const counter = $('[data-replay-counter]');
+    if (counter) counter.textContent = (total ? timelineReplay.index + 1 : 0) + '/' + total;
+    if (prev) prev.disabled = total === 0 || timelineReplay.index <= 0;
+    if (next) next.disabled = total === 0 || timelineReplay.index >= total - 1;
+    if (play) play.disabled = total === 0;
+  }
+  function timelineSelect(index) {
+    const events = timelineEventNodes();
+    if (!events.length) {
+      timelineReplay.index = -1;
+      updateTimelineReplayUi(0);
+      return;
+    }
+    const nextIndex = Math.max(0, Math.min(events.length - 1, index));
+    events.forEach((item, i) => {
+      const active = i === nextIndex;
+      item.classList.toggle('current', active);
+      if (active) item.setAttribute('aria-current', 'true');
+      else item.removeAttribute('aria-current');
+    });
+    timelineReplay.index = nextIndex;
+    updateTimelineReplayUi(events.length);
+    const detail = $('[data-replay-detail]');
+    if (detail) {
+      const event = events[nextIndex];
+      const title = event.dataset.eventTitle || '';
+      const extra = event.dataset.eventDetail || '';
+      detail.textContent = (nextIndex + 1) + '/' + events.length + ' · ' + title + (extra ? ' — ' + extra : '');
+    }
+    const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    try { events[nextIndex].scrollIntoView({block: 'nearest', behavior: reduce ? 'auto' : 'smooth'}); } catch (_) {}
+  }
+  function timelinePlayToggle() {
+    const events = timelineEventNodes();
+    if (!events.length) return;
+    const play = $('[data-replay-play]');
+    if (timelineReplay.timer) {
+      stopTimelineReplay();
+      return;
+    }
+    if (timelineReplay.index >= events.length - 1) timelineSelect(-1);
+    if (play) {
+      play.setAttribute('aria-pressed', 'true');
+      play.textContent = '⏸ Pausar';
+    }
+    timelineSelect(timelineReplay.index + 1);
+    timelineReplay.timer = setInterval(() => {
+      const current = timelineEventNodes();
+      if (!current.length || timelineReplay.index >= current.length - 1) {
+        stopTimelineReplay();
+        return;
+      }
+      timelineSelect(timelineReplay.index + 1);
+    }, 1200);
+  }
+  function focusDrawerSection(name) {
+    const panel = document.querySelector('[data-zone-drawer="decisions"]');
+    if (!panel) return;
+    const section = name === 'mentor' ? 'mentor' : 'decisions';
+    const target = section === 'mentor'
+      ? panel.querySelector('[data-mentor-panel]')
+      : panel.querySelector('#decisions-block');
+    if (target) {
+      if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      try { target.scrollIntoView({block: 'start', behavior: reduce ? 'auto' : 'smooth'}); } catch (_) {}
+      target.focus({preventScroll: true});
+    }
+    $$('[data-drawer-section-switch]', panel).forEach(btn => {
+      const active = (btn.dataset.drawerSectionSwitch || 'decisions') === section;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+  }
   function syncZoneDrawer() {
     if (openZoneDrawer && !document.querySelector('[data-zone-drawer="' + openZoneDrawer + '"]')) {
       openZoneDrawer = null;
+      openZoneDrawerSection = null;
       zoneDrawerOpener = null;
     }
     $$('[data-zone-drawer]').forEach(panel => {
@@ -7838,26 +8356,43 @@ PAGE_JS = r"""
       panel.setAttribute('aria-hidden', active ? 'false' : 'true');
     });
     $$('[data-drawer-open]').forEach(btn => {
-      const active = !!openZoneDrawer && btn.dataset.drawerOpen === openZoneDrawer;
+      const requested = String(btn.dataset.drawerOpen || '');
+      let active = false;
+      if (openZoneDrawer) {
+        if (requested === openZoneDrawer) active = true;
+        else if (requested === 'mentor' && openZoneDrawer === 'decisions' && openZoneDrawerSection === 'mentor') active = true;
+      }
       btn.setAttribute('aria-expanded', active ? 'true' : 'false');
+      btn.classList.toggle('active-drawer', active);
     });
     const backdrop = $('#zone-drawer-backdrop');
     if (backdrop) backdrop.hidden = !openZoneDrawer;
     document.body.classList.toggle('zone-drawer-open', !!openZoneDrawer);
   }
   function openZoneDrawerByName(name, opener) {
-    const panel = document.querySelector('[data-zone-drawer="' + name + '"]');
+    const requested = String(name || '');
+    const panelName = requested === 'mentor' ? 'decisions' : requested;
+    const panel = document.querySelector('[data-zone-drawer="' + panelName + '"]');
     if (!panel) return;
-    openZoneDrawer = name;
+    if (openZoneDrawer !== panelName) stopTimelineReplay();
+    openZoneDrawer = panelName;
+    openZoneDrawerSection = requested === 'mentor' ? 'mentor'
+      : (requested === 'decisions' ? 'decisions' : null);
     zoneDrawerOpener = opener || document.activeElement;
     syncZoneDrawer();
-    const closeBtn = $('[data-drawer-close]', panel);
-    if (closeBtn) closeBtn.focus();
+    if (requested === 'mentor' || requested === 'decisions') {
+      focusDrawerSection(openZoneDrawerSection || 'decisions');
+    } else {
+      const closeBtn = $('[data-drawer-close]', panel);
+      if (closeBtn) closeBtn.focus();
+    }
   }
   function closeZoneDrawer() {
     if (!openZoneDrawer) return;
+    stopTimelineReplay();
     const opener = zoneDrawerOpener;
     openZoneDrawer = null;
+    openZoneDrawerSection = null;
     zoneDrawerOpener = null;
     syncZoneDrawer();
     if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
@@ -8188,6 +8723,28 @@ PAGE_JS = r"""
       closeZoneDrawer();
       return;
     }
+    const sectionSwitch = event.target.closest('[data-drawer-section-switch]');
+    if (sectionSwitch) {
+      const name = sectionSwitch.dataset.drawerSectionSwitch || 'decisions';
+      openZoneDrawerSection = name;
+      focusDrawerSection(name);
+      syncZoneDrawer();
+      return;
+    }
+    if (event.target.closest('[data-replay-prev]')) {
+      stopTimelineReplay();
+      timelineSelect(timelineReplay.index - 1);
+      return;
+    }
+    if (event.target.closest('[data-replay-next]')) {
+      stopTimelineReplay();
+      timelineSelect(timelineReplay.index + 1);
+      return;
+    }
+    if (event.target.closest('[data-replay-play]')) {
+      timelinePlayToggle();
+      return;
+    }
     const resultTarget = event.target.closest('[data-result-file]');
     if (resultTarget) {
       openResult(resultTarget.dataset.resultFile || '', resultTarget,
@@ -8276,6 +8833,12 @@ PAGE_JS = r"""
       if (activeBox === resultBox) closeResult();
       else if (activeBox === liveBox) closeLive();
       else closeZoneDrawer();
+      return;
+    }
+    if (openZoneDrawer === 'timeline' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+      event.preventDefault();
+      stopTimelineReplay();
+      timelineSelect(timelineReplay.index + (event.key === 'ArrowRight' ? 1 : -1));
       return;
     }
     if (event.key === 'Tab') {
@@ -11433,6 +11996,15 @@ class Handler(BaseHTTPRequestHandler):
                 return
             seat = (query.get("seat") or query.get("id") or [""])[0]
             payload = seat_dossier_api(project_id, seat, registry)
+            self._json(payload, 200)
+            return
+        if path == "/api/timeline":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            if project_id and get_project(registry, project_id) is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            payload = timeline_events_api(project_id, registry)
             self._json(payload, 200)
             return
         if path == "/api/attention":
