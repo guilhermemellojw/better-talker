@@ -3286,6 +3286,158 @@ class MentorBridgeTest(unittest.TestCase):
         self.assertFalse(record["enqueued"])
 
 
+class OfficeFirstLandingTest(unittest.TestCase):
+    def _setup(self, tmp):
+        import coord_mentor
+        root = pathlib.Path(tmp)
+        repo_bt = root / "repo-bt"
+        repo_ha = root / "repo-ha"
+        repo_bt.mkdir()
+        repo_ha.mkdir()
+        state = root / "state-bt"
+        (state / "dispatcher").mkdir(parents=True)
+        (state / "dispatcher" / "auto.json").write_text(json.dumps({
+            "enabled": True, "workers": 2,
+            "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+            "max_paid_cost_per_day": 0,
+        }))
+        (state / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {
+                "MISS-RUN": {
+                    "mission_id": "MISS-RUN", "state": "RUNNING",
+                    "agent": "A", "attempt": 1,
+                    "worktree": str(state / "worktrees" / "worker-1"),
+                    "dispatched_at": "2026-12-30T12:00:00+00:00",
+                },
+            },
+            "evaluations": [],
+        }))
+        intent = coord_mentor.create_intent(
+            state, "bt", "Encaminhar a ideia discutida com o mentor",
+            item_id="BL-115")
+        config = root / "projects.json"
+        config.write_text(json.dumps({
+            "version": 1, "default_project": "bt",
+            "projects": [
+                {"id": "bt", "name": "Better Talker", "monogram": "BT",
+                 "color": "#3b82f6", "repo_path": str(repo_bt),
+                 "github": "", "state_dir": str(state),
+                 "backlog_path": "docs/operations/BACKLOG.md",
+                 "capabilities": {"automation": True, "actions": True,
+                                  "budget": True}},
+                {"id": "ha", "name": "HealthAgentForms", "monogram": "HA",
+                 "color": "#10b981", "repo_path": str(repo_ha),
+                 "github": "", "state_dir": None, "backlog_path": None,
+                 "capabilities": {"automation": False, "actions": False,
+                                  "budget": False},
+                 "unavailable_reason": "automação ainda não configurada"},
+            ],
+        }), encoding="utf-8")
+        registry = coord_panel.load_projects(config)
+        overview = coord_panel.collect_overview(
+            registry, include_github=False)
+        return root, state, registry, overview, intent
+
+    def test_office_first_landing_room_minimap_strip_and_drawers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state, registry, overview, intent = self._setup(tmp)
+            bt = coord_panel.get_project(registry, "bt")
+            entry = next(e for e in overview["entries"]
+                         if e["project"]["id"] == "bt")
+            attention = coord_panel._project_attention_items(
+                bt, entry["snapshot"])
+            mentor_items = [item for item in attention
+                            if item.get("kind") == "mentor_intent"]
+            self.assertEqual(len(mentor_items), 1)
+            self.assertEqual(mentor_items[0]["project_id"], "bt")
+            self.assertEqual(mentor_items[0]["target"]["intent_id"],
+                             intent["intent_id"])
+            self.assertEqual(mentor_items[0]["actions"], ["forward"])
+            self.assertFalse(mentor_items[0]["read_only"])
+            self.assertTrue(any(item.get("kind") == "mentor_intent"
+                                for item in overview["attention"]))
+            strip = coord_panel._attention_strip_html(
+                entry["snapshot"], bt, attention_items=attention)
+            self.assertIn("data-attention-strip", strip)
+            self.assertIn('data-mentor-intents="1"', strip)
+            self.assertIn('data-attention-kind="mentor_intent"', strip)
+            self.assertIn("Intenção do mentor", strip)
+            self.assertIn("Encaminhar a ideia discutida com o mentor", strip)
+            self.assertIn('data-drawer-open="decisions"', strip)
+            self.assertIn("askConfirm", coord_panel.PAGE_JS)
+            minimap = coord_panel._building_minimap_html(
+                coord_panel._building_data(registry, overview),
+                "bt", registry=registry)
+            self.assertIn("data-building-minimap", minimap)
+            self.assertIn('data-minimap-project="bt"', minimap)
+            self.assertIn('data-minimap-project="ha"', minimap)
+            self.assertIn('aria-current="page"', minimap)
+            self.assertIn("minimap-badge", minimap)
+            page = coord_panel._render_project_page(
+                registry, bt, entry["snapshot"], entry["summary"],
+                seats=entry["seats"],
+                building=coord_panel._building_data(registry, overview))
+            for needle in (
+                    'data-page="project"', 'data-office-first="1"',
+                    'data-zone-drawers="decisions,infra,archive"',
+                    "data-building-minimap", "data-minimap-project=",
+                    "data-attention-strip", "data-attention-kind=",
+                    'data-region="attention-strip"',
+                    'data-drawer-open="decisions"',
+                    'data-drawer-open="infra"',
+                    'data-drawer-open="archive"',
+                    'aria-controls="zone-decisions"',
+                    'aria-expanded="false"',
+                    'id="zone-decisions"',
+                    'data-zone-drawer="decisions"',
+                    'data-zone-drawer="infra"',
+                    'data-zone-drawer="archive"',
+                    'data-drawer-close',
+                    'id="zone-drawer-backdrop"'):
+                self.assertIn(needle, page, needle)
+            # landing não traz o painel completo do prédio
+            self.assertNotIn('class="panel building-panel"', page)
+            self.assertNotIn('class="building-grid"', page)
+            # intenção do mentor nasceu no HUD/attention global
+            self.assertIn("Intenção do mentor", page)
+            self.assertIn("Mentor / Supervisor", page)
+            # atenção antes da sala; sala antes dos painéis auxiliares
+            self.assertLess(page.find('data-region="attention-strip"'),
+                            page.find('data-region="scene"'))
+            self.assertLess(page.find('data-region="scene"'),
+                            page.find('data-region="usage"'))
+            # drawers começam fechados (atributo hidden)
+            decision_part = page.split('id="zone-decisions"', 1)[1]                 .split(">", 1)[0]
+            self.assertIn("hidden", decision_part)
+            self.assertIn(".building-minimap", coord_panel.PAGE_CSS)
+            self.assertIn(".attention-strip", coord_panel.PAGE_CSS)
+            self.assertIn(".zone-drawer", coord_panel.PAGE_CSS)
+            self.assertIn("body.zone-drawer-open", coord_panel.PAGE_CSS)
+            js = coord_panel.PAGE_JS
+            for marker in ("syncZoneDrawer", "openZoneDrawerByName",
+                           "closeZoneDrawer", "data-drawer-open",
+                           "data-drawer-close", "zone-drawer-backdrop"):
+                self.assertIn(marker, js, marker)
+            self.assertIn("Escape", js)
+
+    def test_global_attention_mentor_intent_and_strip_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, state, registry, overview, intent = self._setup(tmp)
+            bt = coord_panel.get_project(registry, "bt")
+            item = next(i for i in overview["attention"]
+                        if i.get("kind") == "mentor_intent")
+            card = coord_panel._attention_global_card(item)
+            self.assertIn('action="/mentor-forward"', card)
+            self.assertIn("Encaminhar", card)
+            self.assertIn("data-confirm=", card)
+            self.assertIn("Intenção do mentor", card)
+            empty = coord_panel._attention_strip_html(
+                {"paused": False}, bt, attention_items=[])
+            self.assertIn("Nada aguardando decisão agora", empty)
+            self.assertIn('data-mentor-intents="0"', empty)
+            self.assertIn("data-attention-count", empty)
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -3494,6 +3646,11 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(len(data["projects"]), 2)
         self.assertEqual(data["projects"][0]["href"], "/?project=bt")
         status, body = self.get("/")
+        self.assertIn('data-page="project"', body)
+        self.assertIn('data-office-first="1"', body)
+        self.assertIn("data-building-minimap", body)
+        self.assertNotIn('data-region="building"', body)
+        status, body = self.get("/hoje")
         self.assertIn('data-region="building"', body)
         self.assertIn("building-room", body)
         status, body = self.get("/?project=bt")

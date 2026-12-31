@@ -1738,12 +1738,31 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     else:
         decision_pill = '<span class="pill ok">0</span>'
     zone_pill = ("Fila pausada" if paused else "Fila ativa")
+    archive_count = (int(ops.get("queue") or 0)
+                     + int(ops.get("proposals") or 0)
+                     + int(ops.get("escalations") or 0)
+                     + int(ops.get("dirty") or 0))
     return f"""
 <section class="panel scene-panel project-room lighting-{overall}" id="house"
  data-lighting="{_esc(overall)}" data-region-inner="room"
+ data-office-first="1" data-zone-drawers="decisions,infra,archive"
  aria-labelledby="scene-title">
  <div class="section-head"><h2 id="scene-title">Sala do projeto{subtitle}</h2>
   <span id="scene-queue-pill" class="pill {'warn' if paused else 'ok'}">{zone_pill}</span></div>
+ <div class="zone-drawer-nav" data-zone-drawer-nav role="group"
+  aria-label="Zonas da sala em drawers">
+  <button type="button" class="btn btn-sm btn-secondary"
+   data-drawer-open="decisions" aria-controls="zone-decisions"
+   aria-expanded="false">Mesa de Decisões {decision_pill}</button>
+  <button type="button" class="btn btn-sm btn-secondary"
+   data-drawer-open="infra" aria-controls="zone-infra"
+   aria-expanded="false">Build/Infra
+   <span class="pill">{_esc(area_lighting['infra'])}</span></button>
+  <button type="button" class="btn btn-sm btn-secondary"
+   data-drawer-open="archive" aria-controls="zone-archive"
+   aria-expanded="false">Arquivo
+   <span class="pill">{_esc(archive_count)}</span></button>
+ </div>
  <div class="room-zones">
   <section class="room-zone area-stations lighting-{area_lighting['stations']}"
    data-area="stations" data-lighting="{area_lighting['stations']}"
@@ -1770,26 +1789,35 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    <div class="seat-timelines" data-seat-timelines
     aria-label="Linha do tempo por assento">{"".join(timeline_blocks)}</div>
   </section>
-  <section class="room-zone area-decisions lighting-{area_lighting['decisions']}"
-   data-area="decisions" data-lighting="{area_lighting['decisions']}"
-   aria-labelledby="area-decisions-title">
+  <section class="room-zone zone-drawer area-decisions lighting-{area_lighting['decisions']}"
+   id="zone-decisions" data-area="decisions" data-zone-drawer="decisions"
+   data-lighting="{area_lighting['decisions']}" role="dialog"
+   aria-modal="true" aria-labelledby="area-decisions-title" hidden>
    <div class="zone-head"><h3 id="area-decisions-title">Mesa de Decisões</h3>
-    {decision_pill}</div>
+    <div class="zone-head-actions">{decision_pill}
+     <button type="button" class="btn-icon zone-drawer-close"
+      data-drawer-close aria-label="Fechar Mesa de Decisões">✕</button></div></div>
    {mentor_html}
    {decisions_html}
   </section>
-  <section class="room-zone area-infra lighting-{area_lighting['infra']}"
-   data-area="infra" data-lighting="{area_lighting['infra']}"
-   aria-labelledby="area-infra-title">
+  <section class="room-zone zone-drawer area-infra lighting-{area_lighting['infra']}"
+   id="zone-infra" data-area="infra" data-zone-drawer="infra"
+   data-lighting="{area_lighting['infra']}" role="dialog"
+   aria-modal="true" aria-labelledby="area-infra-title" hidden>
    <div class="zone-head"><h3 id="area-infra-title">Sala de Build/Infra</h3>
-    <span class="pill">{_esc(area_lighting['infra'])}</span></div>
+    <div class="zone-head-actions"><span class="pill">{_esc(area_lighting['infra'])}</span>
+     <button type="button" class="btn-icon zone-drawer-close"
+      data-drawer-close aria-label="Fechar Build/Infra">✕</button></div></div>
    {_infra_zone_html(snap, cfg, area_lighting['infra'])}
   </section>
-  <section class="room-zone area-archive lighting-{area_lighting['archive']}"
-   data-area="archive" data-lighting="{area_lighting['archive']}"
-   aria-labelledby="area-archive-title">
+  <section class="room-zone zone-drawer area-archive lighting-{area_lighting['archive']}"
+   id="zone-archive" data-area="archive" data-zone-drawer="archive"
+   data-lighting="{area_lighting['archive']}" role="dialog"
+   aria-modal="true" aria-labelledby="area-archive-title" hidden>
    <div class="zone-head"><h3 id="area-archive-title">Arquivo</h3>
-    <span class="pill">{_esc(area_lighting['archive'])}</span></div>
+    <div class="zone-head-actions"><span class="pill">{_esc(area_lighting['archive'])}</span>
+     <button type="button" class="btn-icon zone-drawer-close"
+      data-drawer-close aria-label="Fechar Arquivo">✕</button></div></div>
    {_archive_zone_html(snap, ops, project)}
   </section>
  </div>
@@ -4108,6 +4136,7 @@ def _scene_decisions_count(root: Path, state: dict,
             and (escalation.get("data") or {}).get("pr_url"))
     except Exception:
         pass
+    pending += len(_mentor_intents_for_project(root))
     cfg = config if isinstance(config, dict) else {}
     if cfg.get("config_error"):
         pending += 1
@@ -4935,6 +4964,51 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
             "actions": ["merge"] if (allowed and pr_url) else [],
             "read_only": not allowed,
         })
+    mentor_decisions = [decision for decision in
+                        (snap.get("pending_decisions") or [])
+                        if isinstance(decision, dict)
+                        and decision.get("kind") == "mentor_intent"]
+    if not mentor_decisions:
+        for intent in snap.get("mentor_intents") or []:
+            if not isinstance(intent, dict):
+                continue
+            text = _shorten(intent.get("text") or "", 200)
+            mentor_decisions.append({
+                "kind": "mentor_intent", "severity": "warn",
+                "title": _shorten(f"Encaminhar ao coordenador? {text}", 120),
+                "summary": text,
+                "mission_id": (intent.get("mission") or {}).get(
+                    "mission_id") if isinstance(intent.get("mission"),
+                                                dict) else "",
+                "age_seconds": _age_seconds(intent.get("created_at")),
+                "target": {"intent_id": intent.get("intent_id") or "",
+                           "file": intent.get("file") or ""},
+            })
+    for decision in mentor_decisions:
+        target = decision.get("target") if isinstance(
+            decision.get("target"), dict) else {}
+        intent_id = str(target.get("intent_id") or "")
+        if not intent_id:
+            continue
+        items.append({
+            **base,
+            "id": f"{project['id']}:mentor_intent:{intent_id}",
+            "kind": "mentor_intent",
+            "kind_label": "Intenção do mentor",
+            "severity": str(decision.get("severity") or "warn"),
+            "title": _shorten(decision.get("title")
+                              or "Intenção do mentor", 100),
+            "summary": _shorten(decision.get("summary") or "", 180),
+            "mission_id": str(decision.get("mission_id") or ""),
+            "age_seconds": decision.get("age_seconds"),
+            "target": {
+                "intent_id": intent_id,
+                "file": str(target.get("file") or ""),
+                "mission_id": str(decision.get("mission_id") or ""),
+            },
+            "actions": ["forward"] if allowed else [],
+            "read_only": not allowed,
+        })
     for mission in snap.get("missions") or []:
         if mission.get("state") not in _LIMITED_STATES:
             continue
@@ -4955,6 +5029,132 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
             "read_only": not allowed,
         })
     return items
+
+
+def _attention_strip_html(snap: dict, project: dict | None = None, *,
+                          attention_items: list[dict] | None = None) -> str:
+    """HUD horizontal de atenção do landing (inclui intenções do mentor)."""
+    items = attention_items if isinstance(attention_items, list) else \
+        _project_attention_items(project, snap or {}) if project else []
+    items = [item for item in items if isinstance(item, dict)]
+    mentor_count = sum(1 for item in items
+                       if item.get("kind") == "mentor_intent")
+    paused = bool((snap or {}).get("paused"))
+    count_pill = (f'<span class="pill {"warn" if items else "ok"}" '
+                  f'data-attention-count>{len(items)}</span>')
+    mentor_pill = ""
+    if mentor_count:
+        mentor_pill = (
+            f'<span class="pill info" data-attention-mentor-count>'
+            f'🤝 {mentor_count} intenção(ões) do mentor</span>')
+    paused_pill = ('<span class="pill warn" data-attention-paused>'
+                   'Fila pausada</span>' if paused else
+                   '<span class="pill ok" data-attention-paused>Fila ativa</span>')
+    rows: list[str] = []
+    for item in items[:8]:
+        kind = str(item.get("kind") or "")
+        title = str(item.get("title") or "")
+        summary = str(item.get("summary") or "")
+        target_area = "archive" if kind == "dirty_worktree" else "decisions"
+        label = str(item.get("kind_label") or kind or "Atenção")
+        aria = f"Abrir {label}: {title}"
+        rows.append(
+            f'<li class="attention-strip-item kind-{_esc(kind)}" '
+            f'data-attention-kind="{_esc(kind)}">'
+            f'<button type="button" class="attention-strip-open" '
+            f'data-drawer-open="{_esc(target_area)}" '
+            f'aria-label="{_esc(aria)}" title="{_esc(summary or title)}">'
+            f'<span class="badge warn">{_esc(label)}</span>'
+            f'<span class="attention-strip-title">{_esc(title)}</span>'
+            '</button></li>')
+    if rows:
+        body = '<ul class="attention-strip-list">' + "".join(rows) + '</ul>'
+        if len(items) > len(rows):
+            body += (f'<a class="attention-strip-more" href="/atencao">'
+                     f'+{len(items) - len(rows)} ver todas</a>')
+    else:
+        body = ('<p class="attention-strip-empty" data-attention-empty>'
+                'Nada aguardando decisão agora.</p>')
+    return (
+        '<section class="attention-strip" data-attention-strip '
+        f'data-mentor-intents="{mentor_count}" aria-label="Atenção agora">'
+        '<div class="attention-strip-head">'
+        '<span class="attention-strip-label">Atenção agora</span>'
+        f'{count_pill}{mentor_pill}{paused_pill}</div>'
+        f'{body}</section>')
+
+
+def _building_minimap_html(building: dict | None = None,
+                           current_id: str = "",
+                           registry: dict | None = None) -> str:
+    """Mini-mapa compacto do prédio no header do landing da sala."""
+    rooms = (building or {}).get("projects") if isinstance(
+        building, dict) else None
+    if not isinstance(rooms, list):
+        rooms = []
+        for project in (registry or {}).get("projects") or []:
+            if not isinstance(project, dict):
+                continue
+            pid = str(project.get("id") or "")
+            rooms.append({
+                "id": pid, "name": project.get("name") or pid,
+                "monogram": project.get("monogram") or pid[:2].upper(),
+                "color": project.get("color") or "#3b82f6",
+                "lighting": "dim", "paused": False, "pending": 0,
+                "href": "/?project=" + urllib.parse.quote(pid),
+            })
+    if not rooms:
+        return ""
+    entries = []
+    for room in rooms:
+        if not isinstance(room, dict):
+            continue
+        pid = str(room.get("id") or "")
+        if not pid:
+            continue
+        lighting = str(room.get("lighting") or "dim")
+        current = pid == str(current_id or "")
+        color = str(room.get("color") or "#3b82f6")
+        href = str(room.get("href") or
+                   ("/?project=" + urllib.parse.quote(pid)))
+        pending = int(room.get("pending") or 0)
+        bits = []
+        if room.get("paused"):
+            bits.append("pausada")
+        elif room.get("configured") is False:
+            bits.append("sem automação")
+        else:
+            bits.append(f'{int(room.get("active_seats") or 0)} ativo(s)')
+        if pending:
+            bits.append(f"{pending} pendência(s)")
+        pending_html = (
+            f'<span class="minimap-badge" data-minimap-pending>'
+            f'{_esc(pending)}</span>' if pending else "")
+        entries.append(
+            f'<li><a class="building-minimap-room lighting-{_esc(lighting)}'
+            f'{" current" if current else ""}" '
+            f'href="{_esc(href)}" data-project-id="{_esc(pid)}" '
+            f'data-minimap-project="{_esc(pid)}" '
+            f'data-lighting="{_esc(lighting)}" '
+            f'style="--project-color:{_esc(color)}" '
+            + ('aria-current="page" ' if current else "")
+            + f'title="{_esc(room.get("name") or pid)} — '
+            f'{_esc(" · ".join(bits))}" '
+            f'aria-label="{_esc(room.get("name") or pid)} no prédio: '
+            f'{_esc(" · ".join(bits))}">'
+            '<span class="minimap-light" aria-hidden="true"></span>'
+            f'<span class="minimap-monogram">{_esc(room.get("monogram") or "?")}</span>'
+            f'<span class="minimap-name">{_esc(room.get("name") or pid)}</span>'
+            f'{pending_html}</a></li>')
+    if not entries:
+        return ""
+    return (
+        '<nav class="building-minimap" data-building-minimap '
+        'aria-label="Prédio — mini-mapa">'
+        '<span class="building-minimap-label">Prédio</span>'
+        f'<ul class="building-minimap-rooms">{"".join(entries)}</ul>'
+        '<a class="building-minimap-overview" href="/hoje">'
+        'Visão geral</a></nav>')
 
 
 def _project_summary(project: dict, snap: dict | None,
@@ -5326,6 +5526,82 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
 .status-dot.dirty,.status-dot.blocked,.status-dot.error{background:#f59e0b}
 .status-dot.dispatching{background:#38bdf8}
 /* sala do projeto (nível 2) e prédio (nível 1) */
+.header-building{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;
+ justify-content:flex-end;max-width:100%}
+.building-minimap{display:flex;flex-wrap:wrap;gap:.3rem;align-items:center;
+ background:var(--bg-elev);border:1px solid var(--line);border-radius:999px;
+ padding:.22rem .45rem;max-width:100%}
+.building-minimap-label{font-size:.66rem;text-transform:uppercase;
+ letter-spacing:.06em;color:var(--muted);font-weight:800;padding-left:.25rem}
+.building-minimap-rooms{display:flex;flex-wrap:wrap;gap:.25rem;list-style:none;
+ margin:0;padding:0}
+.building-minimap-room{display:inline-flex;align-items:center;gap:.25rem;
+ padding:.22rem .5rem;border-radius:999px;border:1px solid var(--line);
+ background:var(--bg-elev-2);color:var(--text);text-decoration:none;
+ font-size:.76rem;min-height:2rem;line-height:1.1}
+.building-minimap-room:hover{background:var(--bg-hover)}
+.building-minimap-room.current{border-color:var(--project-color,var(--accent));
+ background:#1b2d42;font-weight:700}
+.minimap-light{width:.5rem;height:.5rem;border-radius:50%;background:#64748b;
+ flex:none;display:inline-block}
+.building-minimap-room[data-lighting="on"] .minimap-light{background:#4ade80}
+.building-minimap-room[data-lighting="dim"] .minimap-light{background:#64748b}
+.building-minimap-room[data-lighting="warn"] .minimap-light{background:#fbbf24}
+.building-minimap-room[data-lighting="locked"] .minimap-light{background:#f87171}
+.building-minimap-room[data-lighting="off"] .minimap-light{background:#334155}
+.minimap-monogram{font-weight:800;font-size:.68rem;
+ color:var(--project-color,var(--accent))}
+.minimap-name{max-width:7.5rem;overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap}
+.minimap-badge{font-size:.66rem;font-weight:800;border-radius:999px;
+ padding:.02rem .32rem;background:var(--warn);color:#fff}
+.building-minimap-overview{font-size:.72rem;color:var(--accent-soft);
+ padding:0 .3rem;white-space:nowrap}
+/* Corte A: HUD de atenção horizontal (inclui intenções do mentor) */
+.attention-strip{background:var(--bg-elev);border:1px solid var(--line);
+ border-radius:var(--radius);padding:.55rem .7rem;margin:0 0 .75rem;
+ box-shadow:var(--shadow);min-width:0}
+.attention-strip-head{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;
+ margin-bottom:.35rem}
+.attention-strip-label{font-size:.76rem;font-weight:800;text-transform:uppercase;
+ letter-spacing:.06em;color:var(--muted)}
+.attention-strip-list{display:flex;gap:.4rem;overflow-x:auto;list-style:none;
+ margin:0;padding:0 0 .15rem;-webkit-overflow-scrolling:touch}
+.attention-strip-item{flex:0 0 auto;max-width:min(78vw,22rem)}
+.attention-strip-open{display:flex;align-items:center;gap:.4rem;width:100%;
+ background:var(--bg-elev-2);border:1px solid var(--line);
+ border-left:3px solid #d97706;border-radius:999px;padding:.28rem .6rem;
+ color:var(--text);font:inherit;font-size:.8rem;min-height:2.25rem;
+ text-align:left;white-space:normal}
+.attention-strip-item.kind-mentor_intent .attention-strip-open{
+ border-left-color:#3b82f6}
+.attention-strip-open:hover{background:var(--bg-hover)}
+.attention-strip-title{overflow:hidden;text-overflow:ellipsis;
+ white-space:nowrap;max-width:16rem}
+.attention-strip-more{font-size:.76rem;color:var(--accent-soft);
+ margin-left:.35rem;white-space:nowrap}
+.attention-strip-empty{margin:.15rem 0 0;color:var(--muted);font-size:.84rem}
+/* Corte A: zonas da sala em drawer */
+.project-room .room-zones{grid-template-columns:minmax(0,1fr);
+ grid-template-areas:"stations"}
+.zone-drawer-nav{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
+ margin:0 0 .65rem}
+.zone-drawer-nav .pill{font-size:.7rem;padding:.1rem .4rem}
+.zone-head-actions{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+.zone-drawer{position:fixed;top:0;right:0;bottom:0;width:min(40rem,100vw);
+ z-index:70;background:#0d1622;border-left:1px solid var(--line-strong);
+ box-shadow:-14px 0 40px #0008;padding:1rem;overflow:auto;border-radius:0}
+.zone-drawer.open{display:block}
+#zone-drawer-backdrop{position:fixed;inset:0;background:rgba(4,8,14,.66);
+ z-index:60}
+body.zone-drawer-open{overflow:hidden}
+.zone-drawer-close{flex:none}
+#scene-region{margin-bottom:.85rem}
+@media(max-width:720px){
+ .zone-drawer{width:100vw}
+ .header-building{width:100%;justify-content:flex-start}
+ .building-minimap{border-radius:12px}
+}
 .project-room{position:relative;overflow:hidden}
 .project-room .room-zones{display:grid;gap:.75rem;align-items:start;
  grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);
@@ -6256,6 +6532,44 @@ PAGE_JS = r"""
   let refreshing = false;
   let agentsRefreshing = false;
   let mentorPollTimer = null;
+  let openZoneDrawer = null;
+  let zoneDrawerOpener = null;
+  function syncZoneDrawer() {
+    if (openZoneDrawer && !document.querySelector('[data-zone-drawer="' + openZoneDrawer + '"]')) {
+      openZoneDrawer = null;
+      zoneDrawerOpener = null;
+    }
+    $$('[data-zone-drawer]').forEach(panel => {
+      const active = !!openZoneDrawer && panel.dataset.zoneDrawer === openZoneDrawer;
+      panel.hidden = !active;
+      panel.classList.toggle('open', active);
+      panel.setAttribute('aria-hidden', active ? 'false' : 'true');
+    });
+    $$('[data-drawer-open]').forEach(btn => {
+      const active = !!openZoneDrawer && btn.dataset.drawerOpen === openZoneDrawer;
+      btn.setAttribute('aria-expanded', active ? 'true' : 'false');
+    });
+    const backdrop = $('#zone-drawer-backdrop');
+    if (backdrop) backdrop.hidden = !openZoneDrawer;
+    document.body.classList.toggle('zone-drawer-open', !!openZoneDrawer);
+  }
+  function openZoneDrawerByName(name, opener) {
+    const panel = document.querySelector('[data-zone-drawer="' + name + '"]');
+    if (!panel) return;
+    openZoneDrawer = name;
+    zoneDrawerOpener = opener || document.activeElement;
+    syncZoneDrawer();
+    const closeBtn = $('[data-drawer-close]', panel);
+    if (closeBtn) closeBtn.focus();
+  }
+  function closeZoneDrawer() {
+    if (!openZoneDrawer) return;
+    const opener = zoneDrawerOpener;
+    openZoneDrawer = null;
+    zoneDrawerOpener = null;
+    syncZoneDrawer();
+    if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
+  }
   function sceneUrl() {
     const projectId = document.body.dataset.project || '';
     if (projectId) return '/api/scene?project=' + encodeURIComponent(projectId);
@@ -6292,6 +6606,7 @@ PAGE_JS = r"""
       const freshDoc = new DOMParser().parseFromString(html, 'text/html');
       const regions = $$('[data-region]').map(el => el.dataset.region);
       regions.forEach(name => swapRegion(name, freshDoc));
+      syncZoneDrawer();
       ['missions-count', 'results-count'].forEach(id => {
         const current = document.getElementById(id);
         const fresh = freshDoc.getElementById(id);
@@ -6571,6 +6886,16 @@ PAGE_JS = r"""
 
   document.addEventListener('click', event => {
     if (!event.target || !event.target.closest) return;
+    const drawerOpen = event.target.closest('[data-drawer-open]');
+    if (drawerOpen) {
+      event.preventDefault();
+      openZoneDrawerByName(drawerOpen.dataset.drawerOpen || '', drawerOpen);
+      return;
+    }
+    if (event.target.closest('[data-drawer-close]')) {
+      closeZoneDrawer();
+      return;
+    }
     const resultTarget = event.target.closest('[data-result-file]');
     if (resultTarget) {
       openResult(resultTarget.dataset.resultFile || '', resultTarget,
@@ -6628,6 +6953,8 @@ PAGE_JS = r"""
   if (liveCloseButton) liveCloseButton.addEventListener('click', closeLive);
   const liveBackdrop = $('#live-backdrop');
   if (liveBackdrop) liveBackdrop.addEventListener('click', closeLive);
+  const zoneBackdrop = $('#zone-drawer-backdrop');
+  if (zoneBackdrop) zoneBackdrop.addEventListener('click', closeZoneDrawer);
   const liveBody = $('#live-body');
   if (liveBody) {
     liveBody.addEventListener('scroll', () => {
@@ -6649,11 +6976,14 @@ PAGE_JS = r"""
   document.addEventListener('keydown', event => {
     const liveBox = $('#live');
     const resultBox = $('#result-panel');
-    const activeBox = resultBox && !resultBox.hidden ? resultBox : (liveBox && !liveBox.hidden ? liveBox : null);
+    const zoneBox = openZoneDrawer ? document.querySelector('[data-zone-drawer="' + openZoneDrawer + '"]') : null;
+    const activeBox = resultBox && !resultBox.hidden ? resultBox : (liveBox && !liveBox.hidden ? liveBox : (zoneBox || null));
     if (!activeBox) return;
     if (event.key === 'Escape') {
       event.preventDefault();
-      if (activeBox === resultBox) closeResult(); else closeLive();
+      if (activeBox === resultBox) closeResult();
+      else if (activeBox === liveBox) closeLive();
+      else closeZoneDrawer();
       return;
     }
     if (event.key === 'Tab') {
@@ -7054,6 +7384,20 @@ def _attention_global_card(item: dict) -> str:
             f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
             f'<button type="submit" class="btn btn-sm btn-danger fechar">Descartar</button>'
             f'</form>')
+    if "forward" in actions and target.get("intent_id"):
+        intent_id = str(target["intent_id"])
+        confirm = (
+            f"Encaminhar a intenção {intent_id} ao coordenador? O "
+            "coordenador gerará uma proposta na Mesa de Decisões; nada "
+            "será enfileirado sem aprovação humana separada.")
+        action_html.append(
+            f'<form method="post" action="/mentor-forward" '
+            f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+            f'<input type="hidden" name="project" value="{_esc(pid)}">'
+            f'<input type="hidden" name="intent_id" '
+            f'value="{_esc(intent_id)}">'
+            '<button type="submit" class="btn btn-sm">Encaminhar</button>'
+            '</form>')
     if kind == "question":
         action_html.append(
             f'<a class="btn btn-sm btn-secondary" '
@@ -7139,7 +7483,9 @@ def _global_budget_html(budget: dict) -> str:
         f'<div class="budget-foot">{"".join(chips)}</div>{note}</section>')
 
 
-def _project_header_html(project: dict, summary: dict | None = None) -> str:
+def _project_header_html(project: dict, summary: dict | None = None, *,
+                         building: dict | None = None,
+                         registry: dict | None = None) -> str:
     color = project.get("color") or "#3b82f6"
     bits = []
     if summary:
@@ -7155,18 +7501,22 @@ def _project_header_html(project: dict, summary: dict | None = None) -> str:
             bits.append(f'<span class="mono">{_esc(commit.get("sha") or "")}</span>')
     subtitle_html = (" · ".join(bits) if bits else
                      _esc(project.get("github") or project.get("repo_path") or ""))
+    minimap = _building_minimap_html(building, str(project.get("id") or ""),
+                                     registry=registry)
     return (
         f'<div class="page-header"><div>'
         f'<p class="eyebrow"><span class="project-accent" '
         f'style="--project-color:{_esc(color)}"></span> Projeto</p>'
         f'<h1>{_esc(project["name"])} — painel de aprovação</h1>'
         f'<p class="sub">{subtitle_html}</p></div>'
-        f'<div class="header-actions"><a class="btn btn-ghost btn-sm" '
-        f'href="/">🏢 Voltar ao prédio</a></div></div>')
+        f'<div class="header-actions header-building">{minimap}'
+        '<a class="btn btn-ghost btn-sm" href="/hoje">🏢 Prédio</a>'
+        '</div></div>')
 
 
 def _project_body_content(snap: dict, project: dict, *,
-                          seats: list[dict] | None = None) -> str:
+                          seats: list[dict] | None = None,
+                          attention_items: list[dict] | None = None) -> str:
     if not isinstance(seats, list):
         stored = snap.get("seats")
         if isinstance(stored, list):
@@ -7174,6 +7524,10 @@ def _project_body_content(snap: dict, project: dict, *,
         else:
             seats = _scene_seats_from_snap(snap, project)
     scene = _agent_scene(snap, project, seats=seats)
+    if not isinstance(attention_items, list):
+        attention_items = _project_attention_items(project, snap)
+    attention_strip = _attention_strip_html(
+        snap, project, attention_items=attention_items)
     budget = _budget_html(snap)
     queue_block = _queue_block(snap)
     backlog = _backlog_html(Path(project["repo_path"]))
@@ -7188,9 +7542,10 @@ def _project_body_content(snap: dict, project: dict, *,
     model_dialog = _model_dialog_html(snap, seats=seats)
     usage_bar = _daily_usage_bar_html(snap)
     return f"""
+ <div id="attention-strip-region" data-region="attention-strip">{attention_strip}</div>
+ <div id="scene-region" data-region="scene">{scene}</div>
  <div id="usage-region" data-region="usage">{usage_bar}</div>
  <div id="config-region" data-region="config">{config_badges}</div>
- <div id="scene-region" data-region="scene">{scene}</div>
  <div id="attention-region" data-region="attention">{attention}</div>
  <div class="project-lower grid">
   <div id="budget-region" data-region="budget">{budget}</div>
@@ -7251,6 +7606,7 @@ def _bottom_link(href: str, icon: str, label: str, key: str, active: str,
 
 def _drawers_html() -> str:
     return """
+<div id="zone-drawer-backdrop" hidden></div>
 <div id="live-backdrop" hidden></div>
 <aside id="live" role="dialog" aria-modal="true" aria-labelledby="live-title" hidden>
  <div class="live-head">
@@ -7344,14 +7700,14 @@ def _render_shell(*, title: str, page: str, active: str,
         f'<select id="project-switcher" aria-label="Trocar de projeto">'
         f'{"".join(options)}</select></label>')
     nav_links = "".join([
-        _nav_link("/", "🏠", "Hoje", "overview", active),
+        _nav_link("/", "🏢", "Sala", "office", active),
         _nav_link("/projetos", "📁", "Projetos", "projects", active),
         _nav_link("/agentes", "🤖", "Agentes", "agents", active),
         _nav_link("/atencao", "⚠️", "Atenção", "attention", active, attention_count),
         _nav_link("/historico", "🕘", "Histórico", "history", active),
     ])
     bottom_links = "".join([
-        _bottom_link("/", "🏠", "Hoje", "overview", active),
+        _bottom_link("/", "🏢", "Sala", "office", active),
         _bottom_link("/projetos", "📁", "Projetos", "projects", active),
         _bottom_link("/agentes", "🤖", "Agentes", "agents", active),
         _bottom_link("/atencao", "⚠️", "Atenção", "attention", active, attention_count),
@@ -7449,7 +7805,7 @@ def _render_overview_page(registry: dict, overview: dict) -> str:
  </div>"""
     return _render_shell(
         title="Hoje — Central Better Talker", page="overview",
-        active="overview", project=None, content=content,
+        active="office", project=None, content=content,
         registry=registry, attention_count=len(attention))
 
 
@@ -7540,7 +7896,10 @@ def _render_history_page(registry: dict, overview: dict) -> str:
 
 def _render_project_page(registry: dict, project: dict, snap: dict | None,
                          summary: dict | None, *,
-                         seats: list[dict] | None = None) -> str:
+                         seats: list[dict] | None = None,
+                         building: dict | None = None) -> str:
+    if not isinstance(building, dict):
+        building = _building_data(registry)
     if snap is None:
         repo = (summary or {}).get("repo") or {}
         bits = []
@@ -7556,7 +7915,8 @@ def _render_project_page(registry: dict, project: dict, snap: dict | None,
         reason = ((summary or {}).get("availability") or {}).get("reason") \
             or project.get("unavailable_reason") or "automação não configurada"
         content = (
-            _project_header_html(project, summary) +
+            _project_header_html(project, summary, building=building,
+                                 registry=registry) +
             '<section class="panel"><div class="section-head">'
             '<h2>Automação não configurada</h2>'
             '<span class="pill">somente leitura</span></div>'
@@ -7567,10 +7927,11 @@ def _render_project_page(registry: dict, project: dict, snap: dict | None,
     else:
         body = _project_body_content(snap, project, seats=seats)
         body = _inject_project_field(body, project["id"])
-        content = _project_header_html(project, summary) + body
+        content = _project_header_html(project, summary, building=building,
+                                       registry=registry) + body
     return _render_shell(
         title=f'{project["name"]} — Central Better Talker', page="project",
-        active="projects", project=project, content=content,
+        active="office", project=project, content=content,
         registry=registry, attention_count=_attention_count_snap(snap or {}))
 
 
@@ -7581,10 +7942,12 @@ def render(snap: dict) -> str:
     seats = _scene_seats_from_snap(snap, project)
     body = _project_body_content(snap, project, seats=seats)
     body = _inject_project_field(body, project["id"])
-    content = _project_header_html(project, None) + body
+    building = _building_data(registry)
+    content = _project_header_html(project, None, building=building,
+                                   registry=registry) + body
     return _render_shell(
         title=f'{project["name"]} — painel de aprovação', page="project",
-        active="projects", project=project, content=content,
+        active="office", project=project, content=content,
         registry=registry, attention_count=_attention_count_snap(snap))
 
 
@@ -8018,7 +8381,7 @@ MANIFEST = {
     "icons": [{"src": "/icon.svg", "sizes": "any",
                "type": "image/svg+xml", "purpose": "any maskable"}],
     "shortcuts": [
-        {"name": "Hoje", "short_name": "Hoje", "url": "/"},
+        {"name": "Sala", "short_name": "Sala", "url": "/"},
         {"name": "Atenção", "short_name": "Atenção", "url": "/atencao"},
         {"name": "Projetos", "short_name": "Projetos", "url": "/projetos"},
         {"name": "Agentes", "short_name": "Agentes", "url": "/agentes"},
@@ -9875,21 +10238,33 @@ class Handler(BaseHTTPRequestHandler):
         if path in ("/", "/index.html"):
             registry = safe_load_projects()
             project_id = (query.get("project") or [""])[0] or None
+            overview = None
             if project_id:
                 project = get_project(registry, project_id)
                 if project is None:
                     self._html_error("Projeto não encontrado.", 404)
                     return
+            else:
+                project = get_project(registry, None)
+            if project is not None:
                 overview = collect_overview(registry)
                 entry = next((e for e in overview["entries"]
                               if e["project"]["id"] == project["id"]), None)
                 snap = entry["snapshot"] if entry else None
                 summary = entry["summary"] if entry else None
                 seats = entry.get("seats") if entry else None
+                building = _building_data(registry, overview)
                 page = _render_project_page(
-                    registry, project, snap, summary, seats=seats)
+                    registry, project, snap, summary, seats=seats,
+                    building=building)
                 self._write(page.encode(), "text/html; charset=utf-8")
                 return
+            overview = collect_overview(registry)
+            page = _render_overview_page(registry, overview)
+            self._write(page.encode(), "text/html; charset=utf-8")
+            return
+        if path == "/hoje":
+            registry = safe_load_projects()
             overview = collect_overview(registry)
             page = _render_overview_page(registry, overview)
             self._write(page.encode(), "text/html; charset=utf-8")
@@ -9913,8 +10288,10 @@ class Handler(BaseHTTPRequestHandler):
             snap = entry["snapshot"] if entry else None
             summary = entry["summary"] if entry else None
             seats = entry.get("seats") if entry else None
+            building = _building_data(registry, overview)
             page = _render_project_page(
-                registry, project, snap, summary, seats=seats)
+                registry, project, snap, summary, seats=seats,
+                building=building)
             self._write(page.encode(), "text/html; charset=utf-8")
             return
         if path == "/agentes":

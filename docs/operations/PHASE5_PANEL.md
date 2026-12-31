@@ -39,6 +39,24 @@ estado/modelo/motivo de pausa e resultados com veredito.
 
 Prova do corte: ciclo inteiro aprovado só pelo painel, sem terminal.
 
+## Corte A — office-first landing
+
+- `/` abre a **sala** do projeto padrão (o prédio continua acessível pelo
+  mini-mapa no header, pelo botão **Prédio** e por `/hoje`; `/projetos`
+  lista os projetos).
+- Header traz o **mini-mapa do prédio** com salas, luz, pendências e link
+  para a sala atual.
+- **Attention strip** no topo do landing resume o que precisa de atenção
+  e já inclui `mentor_intent` (intenções do mentor) além de propostas,
+  perguntas, escalações e missões limitadas; clicar abre a Mesa de
+  Decisões.
+- As zonas **Mesa de Decisões**, **Build/Infra** e **Arquivo** viram
+  **drawers** acessados pelos botões da sala; Estações worker continuam
+  no piso. Drawer tem `aria-controls`/`aria-expanded`, backdrop, foco no
+  fechamento, `Esc` fecha e o estado aberto sobrevive ao refresh.
+- Nada de ação automática nova: a atenção global e o drawer continuam
+  usando os mesmos endpoints POST com confirmação (`askConfirm`).
+
 ## Visual animado, sessão ao vivo e PWA (29/12/2026)
 
 Pedido do mantenedor: painel animado com agentes trabalhando numa
