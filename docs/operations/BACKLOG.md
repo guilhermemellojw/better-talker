@@ -17,6 +17,10 @@
 > abaixo ou na seção de decisões — nenhum item vivo fora da fila.
 > Deltas citados foram medidos contra a base real de cada PR
 > estacionado (pilha), não contra a main, salvo indicação contrária.
+> **Fechamento formal da automação em 31/12/2026:** AUTO-2…5, AUTO-7,
+> AUTO-8, AUTO-9, AUTO-10 e AUTO-11 concluídos com evidência; itens
+> obsoletos concluídos removidos da fila; AUTO-6 (P57) adiado; Corte 3
+> (bonecos worker-1..N) registrado como opcional.
 
 ## Como usar
 
@@ -164,15 +168,13 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 
 | # | Item | Tipo | Prio | Estado |
 |---|---|---|---|---|
-| 1 | BL-101 leitura bíblica contextual sem esboço (#101) | correção | P1 | pronto |
-| 2 | BL-093 parcial cancelada nunca elegível (#93) | TRUST | P1* | pronto |
-| 7 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | pronto |
-| 8 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
-| 9 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 10 | AUTO-2…5 fases 2–5 da visão do aprovador | automação | P2 | em-ciclo (fases 2–4 ligadas e provadas; fase 5 pendente) |
+| 1 | BL-115 feedback do ensaio acionável (#115) | UX | P2 | pronto |
+| 2 | BL-021 referências clicáveis UX-REF-1 (issue #21) | evolução | P1 | pronto (discovery) |
+| 3 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
+| 4 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
 
-\* candidato a P0 se o diagnóstico confirmar exposição na main.
-
+Itens de automação concluídos em 31/12/2026 (AUTO-2…5, AUTO-7…11)
+permanecem registrados com evidência nas seções próprias abaixo.
 Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ---
@@ -261,20 +263,16 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Critério de aceite:** os do plano da visão do aprovador por fase;
   critério final: uma semana em que Guilherme só tocou em aprovações.
 - **Evidência:** prova em campo e medição registrada por fase.
-- **Estado/próxima ação:** `em-ciclo` — Fases 2, 3 e 4 ligadas e
-  provadas em campo em 27/12/2026 (BL-106 pela fila autônoma, merge
-  do #145; coordenador pela receita no #146; publicador de PR no
-  #147 publicando o #149 do BL-098, acompanhando o CI até
-  `pronto_para_merge`, merge autorizado por Guilherme). Defeito de
-  campo do publicador — não republicar correção de CI na mesma
-  branch já publicada — corrigido em 28/12/2026: proposta com
-  `source_mission_id` novo republica reusando o PR aberto. Fase 5
-  (caixa/painel de aprovação com controles) é o próximo passo da
-  automação. BL-101 encerrado em 28/12/2026 pelo ciclo autônomo
-  (diagnóstico, implementação só-testes, revisão aprovada, PR #153
-  mergeado com CI verde); defeito do coordenador que cortava o
-  veredito do diagnóstico corrigido no #152 e P57 registrada no
-  #154.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — Fases 2, 3,
+  4 e 5 entregues e provadas em campo: fila autônoma (#145), coordenador
+  pela receita (#146), publicador de PR (#147/#149) e painel de
+  aprovação com controles de proposta/pausa/retomada/modelo/merge/PR e
+  serviços supervisionados (#169/#171/#173/#176/#178/#180/#191). Defeito
+  do publicador corrigido em 28/12/2026; P57 registrada no #154.
+  **Ressalva:** o critério final “uma semana em que Guilherme só tocou
+  em aprovações” ainda não foi cumprido integralmente; permanece como
+  ressalva operacional registrada, sem bloquear a conclusão das
+  entregas.
 - **Decisão de Guilherme:** cada aumento de autonomia e os merges.
 
 
@@ -314,8 +312,9 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   propor.
 - **Evidência:** uso em campo em pelo menos um ciclo completo,
   registrado como nas fases anteriores.
-- **Estado/próxima ação:** `bloqueado` — registrar a direção agora;
-  desenhar junto com a Fase 5, depois do BL-101.
+- **Estado/próxima ação:** `adiado` em 31/12/2026 — decisão de
+  Guilherme: retomar depois do retorno ao app; direção preservada, sem
+  desenho ou implementação agora.
 - **Decisão de Guilherme:** desenho, cada aumento de autonomia e os
   merges.
 
@@ -324,7 +323,7 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 - **Tipo/prioridade:** automação · P2 (atrito de campo; sobe se
   repetir)
-- **Valor:** em 29/12/2026, o diagnóstico do BL-093 bateu o teto de
+- **Valor:** em 29/12/2026, um diagnóstico bateu o teto de
   3 tentativas com resposta vazia do modelo
   (`openrouter/nvidia/nemotron-3-ultra-550b-a55b:free`, sessão idle
   em <1s, zero tokens) e pausou em `MODEL_LIMITED` com checkpoint
@@ -346,10 +345,15 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   somente leitura, checkpoint reaproveitado e teto de tentativas
   renovado de forma explícita e registrada; modelo que devolve vazio
   repetido não esgota o pool do tier sem escalar com motivo claro.
-- **Evidência:** reproduzir o caso BL-093 de 29/12/2026 em teste;
-  prova em campo na próxima ocorrência real.
-- **Estado/próxima ação:** `bloqueado` — registrar a lacuna agora;
-  desenhar com a Fase 5.
+- **Evidência:** reproduzir o caso de 29/12/2026 em teste; prova em
+  campo na próxima ocorrência real.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — PR #196 (merge
+  fast-forward `9e9b8b64`); testes 101/101 no despachante; prova em
+  campo `MISS-AUTO7-FIELD-001` (30/12/2026): resposta vazia real
+  (13 ms, 0 tokens) → `MODEL_LIMITED` com checkpoint; `/resume-mission`
+  reconciliou, reaproveitou checkpoint, excluiu
+  `opencode-go/iceman-contributor-free`, renovou `attempt` 1→2 com
+  auditoria e concluiu com `opencode-go/beam-contributor#high`.
 - **Decisão de Guilherme:** desenho e merges.
 
 
@@ -377,8 +381,15 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   duplicar escrita; texto longo legítimo não dispara.
 - **Evidência:** teste com sessão simulada repetindo e com texto longo
   válido; prova em campo na primeira ocorrência real.
-- **Estado/próxima ação:** `bloqueado` — registrar agora; desenhar com
-  a Fase 5.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — PR #197 (merge
+  fast-forward `95eaa916`); testes 106/106 no despachante e 25/25 no
+  dispatcher-auto; provas em campo em 31/12/2026:
+  `MISS-AUTO8-STALL-FIELD-001` (stall → interrupt HTTP 200 → cooldown
+  do modelo base → checkpoint → retomada em beam na tentativa 2) e
+  `MISS-AUTO8-REPEAT-FIELD-001` (loop `tytyty` → interrupt HTTP 200 →
+  cooldown do base → `MODEL_LIMITED` → `/resume-mission` renovou
+  `attempt` 1→2 e concluiu em beam após retry automático de resposta
+  vazia do big-pickle).
 - **Decisão de Guilherme:** desenho e merges.
 
 
@@ -391,9 +402,9 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   menor uso histórico dentro do tier de contexto; como os modelos
   `opencode/*` trabalharam nos dias 26–28/12, a fila passou a pegar
   modelos `openrouter/*` nunca usados — justamente os que limitaram
-  com zero tokens repetidas vezes no diagnóstico e na revisão do
-  BL-093. A avaliação integrada (D-014) hoje só escala ao pago; não
-  ordena o pool gratuito por quem já provou que entrega.
+  com zero tokens repetidas vezes no diagnóstico e na revisão de
+  29/12/2026. A avaliação integrada (D-014) hoje só escala ao pago;
+  não ordena o pool gratuito por quem já provou que entrega.
 - **Risco:** ponderar demais concentra uso e pode esgotar limite do
   melhor modelo; ponderar de menos mantém o atrito atual. Precisa de
   exploração ocasional de modelo novo, com teto.
@@ -405,10 +416,15 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   recentes por modelo base e tipo de tarefa; modelo que limita com
   zero tokens perde prioridade além do cooldown; modelo novo ainda é
   testado ocasionalmente sem travar o ciclo.
-- **Evidência:** reproduzir o caso BL-093 de 29/12/2026 em teste;
-  prova em campo com ciclo completo sem pausa por limite.
-- **Estado/próxima ação:** `bloqueado` — registrar agora; desenhar com
-  a Fase 5.
+- **Evidência:** reproduzir o caso de 29/12/2026 em teste; prova em
+  campo com ciclo completo sem pausa por limite.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — PR #195 (merge
+  `35a5b8fc`); testes 91/91 na entrega (106/106 no total atual); prova em
+  campo `MISS-AUTO9-FIELD-001` (30/12/2026): sem `default_model_ref`, a
+  rotação ponderada escolheu `opencode-go/beam-contributor#high`
+  (`rotation=weighted`, score 0,636, 0 zero-token), pulou
+  `opencode/crux-alpha-free` em cooldown e concluiu na tentativa 1 sem
+  pausa por limite.
 - **Decisão de Guilherme:** desenho e merges.
 
 ### AUTO-10 — Pergunta do agente ao usuário durante a missão
@@ -438,8 +454,12 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
   fechar bloqueada sem perguntar.
 - **Evidência:** reproduzir o caso BL-096 de 29/12/2026 em teste;
   prova em campo na próxima pergunta real.
-- **Estado/próxima ação:** `pronto` — desenhar com o visual do painel
-  da Fase 5.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — PRs #193/#194;
+  testes dedicados de bridge/painel/despachante; provas em campo
+  `MISS-AUTO10-FIELD-A-001` (resposta via `/reply-question`),
+  `MISS-AUTO10-FIELD-B-001` (timeout/interrupt/`CLOSED_UNKNOWN`,
+  liberando só o assento da missão) e `MISS-AUTO10-FIELD-C-001`
+  (`question_policy=forbid` concluiu sem chamar `question`).
 - **Decisão de Guilherme:** desenho e merges.
 
 ---
@@ -471,15 +491,24 @@ Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 - **Evidência:** testes de trava por paths e de isolamento de worktree;
   prova em campo com dois ciclos simultâneos e a casinha mostrando os
   agentes trabalhando.
-- **Estado/próxima ação:** `pronto` — desenho registrado em 29/12/2026;
-  construir o corte 1 (worktree por assento) com autorização expressa.
+- **Estado/próxima ação:** `concluído` em 31/12/2026 — pool de assentos
+  com worktree por worker, trava por paths, build gate, descarte e
+  contenção do vigia entregues no PR #191 (`PARALLEL_AGENTS_DESIGN.md`)
+  e provados em testes de isolamento/contenção. **Corte 3 (N bonecos
+  worker-1..N):** opcional, decisão de Guilherme registrada em
+  31/12/2026 — não bloqueia a conclusão; fica como evolução visual
+  opcional do painel.
 - **Decisão de Guilherme:** desenho, número de assentos e merges.
 
 ---
 
 ## Decisões aguardando Guilherme
 
-Nenhuma pendente em 26/12/2026. O bloco recomendado foi aprovado por
+Nenhuma pendente em 26/12/2026. **Registros de 31/12/2026:** fechamento
+formal da automação autorizado (AUTO-2…5, AUTO-7…11 concluídos,
+mantida a ressalva “uma semana só em aprovações”; itens obsoletos
+concluídos removidos da fila; AUTO-6/P57 adiado para depois do retorno ao app;
+Corte 3 dos bonecos worker-1..N opcional). O bloco recomendado foi aprovado por
 Guilherme e executado: PRs #91, #112, #113, #116, #119, #73 e #123
 fechados sem perda (branches preservadas); #99 renumerado para D-017
 (DEBUG FIRST) e #111 para D-018 (continuidade mensal), mergeados
