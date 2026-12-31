@@ -53,6 +53,8 @@ HISTORY_LIMIT = 30
 DEFAULT_POLL_SECONDS = 0.5
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,200}$")
 _PROJECT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$")
+_INTENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,120}$")
+_INTENT_ITEM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,60}$")
 _SECRET_KEY_RE = re.compile(
     r"^(?:pw|passwd|password|token|credentials?|secret|api[_-]?key|"
     r"authorization|auth|session_password|access_token|refresh_token)$",
@@ -187,6 +189,34 @@ def request_path(state_dir: Any, project_id: Any) -> Path:
 def last_error_path(state_dir: Any, project_id: Any) -> Path:
     root = resolve_state_root(state_dir)
     return mentor_dir(root) / f"{_project_id(project_id)}.last_error.json"
+
+
+def intents_dir(state_dir: Any) -> Path:
+    root = resolve_state_root(state_dir)
+    return mentor_dir(root) / "intents"
+
+
+def _intent_id(value: Any) -> str:
+    text = str(value or "").strip()
+    if not _INTENT_ID_RE.fullmatch(text):
+        raise MentorError(f"intent_id inválido: {value!r}")
+    return text
+
+
+def intent_path(state_dir: Any, project_id: Any, intent_id: Any) -> Path:
+    pid = _project_id(project_id)
+    iid = _intent_id(intent_id)
+    return intents_dir(state_dir) / f"{pid}-{iid}.json"
+
+
+def _ensure_intents_dir(root: Path) -> Path:
+    directory = mentor_dir(root) / "intents"
+    directory.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        os.chmod(directory, 0o700)
+    except OSError:
+        pass
+    return directory
 
 
 def usage_path(state_dir: Any) -> Path:
@@ -760,6 +790,205 @@ def read_history(state_dir: Any, project_id: Any, *,
     if limit is not None:
         entries = entries[-int(limit):]
     return entries
+
+
+def _intent_view(record: dict[str, Any], file_name: str = "") -> dict[str, Any]:
+    view = dict(record)
+    if file_name and "file" not in view:
+        view["file"] = file_name
+    view.setdefault("status", "pending")
+    return view
+
+
+def read_intents(state_dir: Any, project_id: Any = None, *,
+                 status: Optional[str] = None,
+                 limit: Optional[int] = None) -> list[dict[str, Any]]:
+    """Lista intenções do mentor sem criar diretório nem mutar estado."""
+    root = resolve_state_root(state_dir)
+    directory = mentor_dir(root) / "intents"
+    if not directory.is_dir():
+        return []
+    pid = _project_id(project_id) if project_id not in (None, "") else None
+    entries: list[dict[str, Any]] = []
+    try:
+        paths = sorted(directory.glob("*.json"))
+    except OSError:
+        return []
+    for path in paths:
+        record = _read_json(path)
+        if not isinstance(record, dict):
+            continue
+        record_pid = str(record.get("project_id") or "").strip()
+        if pid is not None and record_pid and record_pid != pid:
+            continue
+        status_value = str(record.get("status") or "pending")
+        if status is not None and status_value != str(status):
+            continue
+        entries.append(_intent_view(record, path.name))
+    entries.sort(key=lambda item: (
+        str(item.get("created_at") or ""), str(item.get("file") or "")))
+    if limit is not None:
+        entries = entries[-int(limit):]
+    return entries
+
+
+def load_intent(state_dir: Any, project_id: Any,
+                intent_id: Any) -> Optional[dict[str, Any]]:
+    root = resolve_state_root(state_dir)
+    pid = _project_id(project_id)
+    raw = str(intent_id or "").strip()
+    if not raw:
+        return None
+    candidates = {raw}
+    if raw.endswith(".json"):
+        candidates.add(raw[:-5])
+    for item in read_intents(root, pid):
+        file_name = str(item.get("file") or "")
+        stem = file_name[:-5] if file_name.endswith(".json") else file_name
+        if (str(item.get("intent_id") or "") in candidates
+                or str(item.get("id") or "") in candidates
+                or file_name in candidates or stem in candidates
+                or stem == f"{pid}-{raw}"):
+            return item
+    return None
+
+
+def create_intent(state_dir: Any, project_id: Any, text: Any = "", *,
+                  mission: Optional[dict[str, Any]] = None,
+                  proposal_file: Optional[str] = None,
+                  item_id: Optional[str] = None,
+                  paths: Optional[Sequence[str] | str] = None,
+                  worktree: Optional[str] = None,
+                  source: Optional[dict[str, Any]] = None,
+                  authorized_by: str = "painel",
+                  now: Optional[datetime.datetime] = None
+                  ) -> dict[str, Any]:
+    """Registra uma intenção do mentor em <state>/mentor/intents/.
+
+    A intenção fica pendente para aparecer como decisão humana
+    (kind=mentor_intent); criar não enfileira nem chama o coordenador.
+    Conteúdo de exibição/fonte é sanitizado; segredos e paths absolutos
+    do host não entram na intenção. Dedup por impressão digital evita
+    cartões duplicados para a mesma intenção pendente.
+    """
+    root = resolve_state_root(state_dir)
+    pid = _project_id(project_id)
+    clean_text = _sanitize_string(str(text or "").strip(), QUESTION_LIMIT)
+    clean_mission = None
+    if mission is not None:
+        if not isinstance(mission, dict):
+            raise MentorError("mission da intenção deve ser objeto")
+        try:
+            clean_mission = json.loads(json.dumps(
+                mission, ensure_ascii=False, sort_keys=True))
+        except (TypeError, ValueError) as exc:
+            raise MentorError(f"mission da intenção inválida: {exc}") from exc
+    clean_proposal = None
+    if proposal_file not in (None, ""):
+        clean_proposal = Path(str(proposal_file)).name.strip()
+        if not clean_proposal or clean_proposal in (".", ".."):
+            raise MentorError("proposal_file da intenção inválido")
+    clean_item = None
+    if item_id not in (None, ""):
+        clean_item = str(item_id).strip()
+        if not _INTENT_ITEM_RE.fullmatch(clean_item):
+            raise MentorError(f"item_id da intenção inválido: {item_id!r}")
+    clean_paths: list[str] = []
+    if isinstance(paths, str):
+        raw_paths = [part for part in re.split(r"[\s,;]+", paths) if part]
+    elif isinstance(paths, (list, tuple)):
+        raw_paths = [str(part).strip() for part in paths if str(part).strip()]
+    else:
+        raw_paths = []
+    for raw in raw_paths[:100]:
+        if len(raw) > 200:
+            raise MentorError("path da intenção excessivamente longo")
+        clean_paths.append(_sanitize_string(raw, 200))
+    clean_worktree = str(worktree).strip() if worktree not in (None, "") \
+        else None
+    clean_source = sanitize_context(source) if isinstance(source, dict) \
+        else None
+    if clean_source is not None:
+        # Fonte é só rastro resumido da conversa; não duplica o texto
+        # integral da resposta dentro do arquivo de intenção.
+        clean_source = {
+            "question": _sanitize_string(
+                str(clean_source.get("question") or ""), 500),
+            "answer_excerpt": _sanitize_string(
+                str(clean_source.get("answer")
+                    or clean_source.get("answer_excerpt") or ""), 1000),
+            "asked_at": clean_source.get("asked_at"),
+            "model_ref": clean_source.get("model_ref"),
+            "context_sha256": clean_source.get("context_sha256"),
+        }
+    if not (clean_text or clean_mission or clean_proposal or clean_item):
+        raise MentorError("intenção do mentor vazia")
+    fingerprint_material = {
+        "project_id": pid,
+        "text": clean_text,
+        "mission_id": (clean_mission or {}).get("mission_id")
+        if isinstance(clean_mission, dict) else None,
+        "proposal_file": clean_proposal,
+        "item_id": clean_item,
+        "paths": clean_paths,
+    }
+    fingerprint = hashlib.sha256(json.dumps(
+        fingerprint_material, ensure_ascii=False, sort_keys=True,
+        separators=(",", ":")).encode("utf-8")).hexdigest()
+    intent_id = "mi-" + fingerprint[:16]
+    with project_lock(root, pid):
+        directory = _ensure_intents_dir(root)
+        for existing in read_intents(root, pid):
+            if str(existing.get("fingerprint") or "") == fingerprint:
+                existing["dedup"] = True
+                return existing
+        record = {
+            "intent_id": intent_id,
+            "project_id": pid,
+            "kind": "mentor_intent",
+            "status": "pending",
+            "text": clean_text,
+            "mission": clean_mission,
+            "proposal_file": clean_proposal,
+            "item_id": clean_item,
+            "paths": clean_paths,
+            "worktree": clean_worktree,
+            "source": clean_source,
+            "fingerprint": fingerprint,
+            "created_at": _iso(now),
+            "created_by": authorized_by,
+        }
+        record = {key: value for key, value in record.items()
+                  if value is not None}
+        path = directory / f"{pid}-{intent_id}.json"
+        _write_json_atomic(path, record)
+        view = _intent_view(record, path.name)
+        view["dedup"] = False
+        return view
+
+
+def mark_intent(state_dir: Any, project_id: Any, intent_id: Any,
+                **updates: Any) -> dict[str, Any]:
+    """Atualiza uma intenção existente preservando o arquivo como evidência."""
+    root = resolve_state_root(state_dir)
+    pid = _project_id(project_id)
+    for protected in ("intent_id", "project_id", "kind", "fingerprint"):
+        updates.pop(protected, None)
+    with project_lock(root, pid):
+        view = load_intent(root, pid, intent_id)
+        if view is None:
+            raise MentorError("intenção do mentor não encontrada")
+        file_name = Path(str(view.get("file") or "")).name
+        if not file_name:
+            raise MentorError("arquivo da intenção inválido")
+        path = intents_dir(root) / file_name
+        record = _read_json(path)
+        if not isinstance(record, dict):
+            raise MentorError("arquivo da intenção inválido")
+        record.update(updates)
+        record["updated_at"] = _iso()
+        _write_json_atomic(path, record)
+        return _intent_view(record, file_name)
 
 
 def _append_audit(root: Path, record: dict[str, Any]) -> Optional[str]:

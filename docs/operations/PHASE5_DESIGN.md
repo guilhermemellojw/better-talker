@@ -75,6 +75,23 @@ abrir terminal para a automação andar.
   Desligado aparece como badge `info` (não pendência nem `warn`).
   Nenhum botão do mentor executa ação: ele só explica e sugere opções;
   AUTO-12 permanece desligado e o mentor não ganha autonomia.
+- **Ponte com o coordenador (follow-up)**: o mentor é a ponte entre o
+  usuário e o coordenador, sem ganhar autonomia. `coordinator.explain_state`
+  é somente leitura e explica por que cada proposta existe, o que ainda
+  exige decisão humana e o uso dos ciclos; o contexto do mentor inclui
+  esse `explain_state` sanitizado. Uma ideia nascida da conversa pode ser
+  salva como `mentor_intent` em `<state>/mentor/intents/` (0600, dedup por
+  impressão digital, evidência preservada), aparece na Mesa de Decisões
+  com `kind="mentor_intent"` e `action="forward"` e só é encaminhada com
+  clique humano explícito em `POST /mentor-forward` (com `askConfirm` no
+  painel). O encaminhamento revalida `validate_mission`,
+  `classify_risk=low`, `ESCALATION_KEYWORDS`, D-014, `budget_block`,
+  PAUSED (raiz e `dispatcher/PAUSED`), trava de paths/WIP e dedup; em vez
+  de enfileirar, registra/valida uma proposta do coordenador em
+  `proposals/` para aprovação humana separada, audita `mentor_forward` em
+  `approvals.jsonl` e mantém a intenção arquivada como evidência. A
+  aprovação da proposta continua sendo outro clique humano no cartão
+  existente; nenhuma missão é enfileirada ou executada pelo mentor.
 
 ## Correções que nascem das lições do BL-093
 

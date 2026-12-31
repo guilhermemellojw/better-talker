@@ -16,6 +16,7 @@ import argparse
 import contextlib
 import datetime
 import fcntl
+import hashlib
 import html
 import json
 import os
@@ -670,6 +671,29 @@ def _dirty_worktrees_for_decisions(state_dir: Path | None,
         return []
 
 
+def _mentor_intents_for_project(state_dir: Path | str | None,
+                                project_id: str = "") -> list[dict]:
+    """Intenções pendentes do mentor em <state>/mentor/intents (só leitura)."""
+    if not state_dir:
+        return []
+    try:
+        import coord_mentor
+        rows = coord_mentor.read_intents(Path(state_dir),
+                                         project_id or None,
+                                         status="pending")
+    except Exception:
+        return []
+    out = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        if project_id and row.get("project_id") and \
+                str(row.get("project_id")) != str(project_id):
+            continue
+        out.append(row)
+    return out
+
+
 def _decision_is_attention(decision: dict) -> bool:
     if not isinstance(decision, dict):
         return False
@@ -696,7 +720,8 @@ def _severity_badge_class(severity: object) -> str:
 def _decisions_from_snap(snap: dict, *, allowed: bool = True,
                          config: dict | None = None,
                          dirty: list[dict] | None = None,
-                         project_id: str = "") -> list[dict]:
+                         project_id: str = "",
+                         intents: list[dict] | None = None) -> list[dict]:
     base = {"project_id": project_id} if project_id else {}
     decisions: list[dict] = []
     # 1) propostas aguardando aprovação
@@ -730,6 +755,62 @@ def _decisions_from_snap(snap: dict, *, allowed: bool = True,
             "action": "approve" if allowed else None,
             "target": {"file": filename, "mission_id": mission_id,
                        "item_id": item_id, "stage": stage},
+        })
+    # 1b) intenções do mentor aguardando encaminhamento explícito
+    intent_rows = intents if intents is not None else \
+        (snap.get("mentor_intents") or [])
+    for intent in intent_rows:
+        if not isinstance(intent, dict):
+            continue
+        if str(intent.get("status") or "pending") != "pending":
+            continue
+        intent_id = str(intent.get("intent_id") or intent.get("id") or "")
+        filename = str(intent.get("file") or "")
+        if not intent_id and filename:
+            intent_id = Path(filename).stem
+        if not intent_id:
+            continue
+        text = _shorten(
+            intent.get("text") or intent.get("intent") or
+            intent.get("summary") or intent.get("question") or "", 200)
+        mission = intent.get("mission") if isinstance(
+            intent.get("mission"), dict) else {}
+        proposal_file = str(intent.get("proposal_file") or
+                            intent.get("proposal") or "")
+        item_id = str(intent.get("item_id") or intent.get("item") or "")
+        mission_id = str(mission.get("mission_id")
+                         or intent.get("mission_id") or "")
+        target_bits = []
+        if mission_id:
+            target_bits.append(f"missão {mission_id}")
+        if item_id:
+            target_bits.append(f"item {item_id}")
+        if proposal_file:
+            target_bits.append(f"proposta {Path(proposal_file).name}")
+        target_text = "; ".join(target_bits)
+        summary = text or "Intenção do mentor sem texto."
+        if target_text:
+            summary += f" · alvo: {target_text}"
+        summary += " · aguarda encaminhamento explícito; nada foi enviado."
+        decisions.append({
+            **base,
+            "id": f"mentor_intent:{intent_id}",
+            "kind": "mentor_intent",
+            "kind_label": "Intenção do mentor",
+            "severity": "warn",
+            "title": _shorten(f"Encaminhar ao coordenador? {text}", 120),
+            "summary": _shorten(summary, 220),
+            "mission_id": mission_id,
+            "age_seconds": _age_seconds(intent.get("created_at")),
+            "actions": ["forward"] if allowed else [],
+            "action": "forward" if allowed else None,
+            "target": {
+                "intent_id": intent_id,
+                "file": filename,
+                "mission_id": mission_id,
+                "item_id": item_id,
+                "proposal_file": proposal_file,
+            },
         })
     # 2) perguntas pendentes (question_policy != forbid)
     forbid_ids = {
@@ -935,9 +1016,12 @@ def pending_decisions(state_dir: Path = STATE_DIR, *,
     if not isinstance(cfg, dict):
         cfg = config_status(root, snap=snap)
     dirty = _dirty_worktrees_for_decisions(root, snap)
+    intents = snap.get("mentor_intents")
+    if not isinstance(intents, list):
+        intents = _mentor_intents_for_project(root, project_id)
     return _decisions_from_snap(
         snap, allowed=allowed, config=cfg, dirty=dirty,
-        project_id=project_id)
+        project_id=project_id, intents=intents)
 
 
 def snapshot(state_dir: Path = STATE_DIR,
@@ -1008,6 +1092,8 @@ def snapshot(state_dir: Path = STATE_DIR,
         "proposals": proposals,
         "escalations": escalations,
         "pending_questions": questions,
+        "mentor_intents": _mentor_intents_for_project(state_dir,
+                                                      project_id),
         "open_prs": _open_prs(repo_slug),
         "results": results,
     }
@@ -2412,6 +2498,26 @@ def _decisions_block(snap: dict, decisions: list[dict],
                     f'<input type="hidden" name="file" value="{_esc(file)}">'
                     '<div class="card-actions"><button type="submit" '
                     'class="btn btn-sm">Aprovar</button></div></form>')
+        elif kind == "mentor_intent":
+            target = decision.get("target") or {}
+            intent_id = str(target.get("intent_id") or "")
+            mission_id = str(decision.get("mission_id") or "")
+            if allowed and "forward" in actions and intent_id:
+                target_label = (f" (missão {mission_id})" if mission_id
+                                else "")
+                confirm = (
+                    f"Encaminhar a intenção {intent_id} ao coordenador"
+                    f"{target_label}? O coordenador gerará uma proposta na "
+                    "Mesa de Decisões; nada será enfileirado sem aprovação "
+                    "humana separada.")
+                actions_html = (
+                    f'<form method="post" action="/mentor-forward" '
+                    f'data-confirm="{_esc(confirm)}" data-confirm-kind="">'
+                    f'<input type="hidden" name="intent_id" '
+                    f'value="{_esc(intent_id)}">'
+                    f'<div class="card-actions"><button type="submit" '
+                    'class="btn btn-sm">Encaminhar ao coordenador</button>'
+                    '</div></form>')
         elif kind == "merge_pr":
             target = decision.get("target") or {}
             pr_url = str(target.get("pr_url") or "")
@@ -2557,6 +2663,20 @@ def _mentor_decision_explanation(decision: dict) -> dict:
             "Aprovar no cartão se concordar (ato humano) ou ajustar/"
             "rejeitar mantendo a fila sob controle.",
         ]
+    elif kind == "mentor_intent":
+        what = ("Há uma intenção nascida da conversa com o mentor "
+                "aguardando encaminhamento explícito ao coordenador "
+                f"({title or summary or mission_id or 'sem título'}).")
+        why = ("A conversa só registra a intenção na Mesa de Decisões; "
+               "nada é enfileirado nem encaminhado ao coordenador sem "
+               "clique humano com confirmação.")
+        options = [
+            "Revisar a intenção e o alvo (proposta, missão ou item) no "
+            "cartão antes de encaminhar.",
+            "Encaminhar ao coordenador pelo cartão com confirmação "
+            "(askConfirm); depois a proposta ainda exige aprovação "
+            "humana separada.",
+        ]
     elif kind == "question":
         what = (f"O agente pausou a missão {mission_id or '—'} para "
                 f"uma pergunta: {title or summary or 'sem título'}.")
@@ -2659,11 +2779,68 @@ def _mentor_info_notes(decisions: list[dict]) -> list[dict]:
     return notes
 
 
+def _project_backlog_file(project: dict | None,
+                          repo: Path | str | None = None) -> str | None:
+    repo_path = (project or {}).get("repo_path") or (str(repo) if repo else "")
+    if not repo_path:
+        return None
+    root = Path(str(repo_path))
+    raw = (project or {}).get("backlog_path")
+    candidate = None
+    if isinstance(raw, str) and raw.strip():
+        normalized = raw.strip().replace("\\", "/")
+        if not normalized.startswith("/") and ".." not in Path(normalized).parts:
+            candidate = root / normalized
+    if candidate is None:
+        candidate = root / "docs" / "operations" / "BACKLOG.md"
+    try:
+        return str(candidate) if candidate.is_file() else None
+    except OSError:
+        return None
+
+
+def _mentor_coordinator_explain(project: dict | None,
+                                repo: Path | str | None = None) -> dict:
+    fallback = {
+        "ok": False,
+        "mode": "coordinator_explain_state",
+        "read_only": True,
+        "autonomy": False,
+        "paused": False,
+        "config": {},
+        "counts": {"missions": 0, "active_missions": 0, "queued": 0,
+                   "proposals": 0, "pending_proposals": 0,
+                   "ready_for_pr": 0},
+        "active_missions": [],
+        "proposals": [],
+        "cycles": [],
+        "explanation": [
+            "Sem estado do coordenador no contexto do mentor; nenhuma "
+            "proposta a explicar."],
+    }
+    state_dir = (project or {}).get("state_dir")
+    if not state_dir or not Path(str(state_dir)).is_dir():
+        return fallback
+    try:
+        import coord_coordinator as coordinator
+        data = coordinator.explain_state(
+            state_path=str(Path(str(state_dir)) / "dispatcher" /
+                           "state.json"),
+            backlog_path=_project_backlog_file(project, repo))
+    except Exception as exc:
+        fallback["error"] = str(exc)
+        fallback["explanation"] = [
+            f"Explicação do coordenador indisponível: {exc}"]
+        return fallback
+    return data if isinstance(data, dict) else fallback
+
+
 def mentor_brief(snap: dict, *, project: dict | None = None,
                  result: dict | None = None,
                  decisions: list[dict] | None = None,
                  config: dict | None = None,
-                 ops_counts: dict | None = None) -> dict:
+                 ops_counts: dict | None = None,
+                 coordinator_explain: dict | None = None) -> dict:
     """Construtor de fatos/contexto verificado para o mentor LLM.
 
     Consome result_summary, pending_decisions, config_status e ops_status,
@@ -2801,6 +2978,14 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
         "escalations": int(ops.get("escalations") or 0),
         "dirty": int(ops.get("dirty") or 0),
     }
+    coordinator_data = coordinator_explain if isinstance(
+        coordinator_explain, dict) else _mentor_coordinator_explain(project)
+    for proposal_item in (coordinator_data.get("proposals") or []):
+        if not isinstance(proposal_item, dict):
+            continue
+        why_text = str(proposal_item.get("why") or "").strip()
+        if why_text and why_text not in why_parts:
+            why_parts.append(why_text)
     brief = {
         "headline": headline,
         "what_happened": " ".join(what_parts),
@@ -2811,6 +2996,7 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
         "result": result_data,
         "config": cfg_summary,
         "ops_status": ops_summary,
+        "coordinator": coordinator_data,
     }
     try:
         import coord_mentor
@@ -2964,6 +3150,18 @@ def _mentor_facts_html(brief: dict) -> str:
         if isinstance(note, dict))
     ops = brief.get("ops_status") if isinstance(
         brief.get("ops_status"), dict) else {}
+    coord = brief.get("coordinator") if isinstance(
+        brief.get("coordinator"), dict) else {}
+    coord_lines = "".join(
+        f'<li>{_esc(line)}</li>'
+        for line in (coord.get("explanation") or [])[:20]
+        if isinstance(line, str))
+    coord_block = ""
+    if coord_lines:
+        coord_block = (
+            '<div class="mentor-block" data-mentor-coordinator-facts>'
+            '<h5>Coordenador — explain_state (somente leitura)</h5>'
+            f'<ul class="mentor-options">{coord_lines}</ul></div>')
     return (
         '<details class="mentor-facts" data-mentor-facts>'
         '<summary>Fatos consultados (contexto)</summary>'
@@ -2972,6 +3170,7 @@ def _mentor_facts_html(brief: dict) -> str:
         f'<p><b>{_esc(brief.get("headline") or "")}</b></p>'
         f'<p><b>O que aconteceu:</b> {_esc(brief.get("what_happened") or "")}</p>'
         f'<p><b>Por quê:</b> {_esc(brief.get("why") or "")}</p>'
+        f'{coord_block}'
         f'<div class="mentor-block"><h5>Opções humanas</h5>'
         f'<ul class="mentor-options">{options}</ul></div>'
         + (f'<div class="mentor-info-notes" data-mentor-info-notes>'
@@ -2982,6 +3181,83 @@ def _mentor_facts_html(brief: dict) -> str:
           f'Escalações: {_esc(ops.get("escalations") or 0)} · '
           f'Worktrees sujas: {_esc(ops.get("dirty") or 0)}</p>'
         '</details>')
+
+
+def _mentor_intent_form_html(project: dict | None, snap: dict,
+                             intents_count: int, *, allowed: bool) -> str:
+    if not allowed:
+        return ('<p class="hint" data-mentor-bridge-note>Projeto em modo '
+                'somente leitura: a ponte com o coordenador está '
+                'desabilitada.</p>')
+    proposal_rows = [p for p in (snap.get("pending_proposals") or [])
+                     if isinstance(p, dict)]
+    proposal_options = ['<option value="">Nenhuma</option>']
+    for proposal in proposal_rows:
+        name = str(proposal.get("file") or "")
+        if not name:
+            continue
+        data = proposal.get("data") if isinstance(
+            proposal.get("data"), dict) else {}
+        mission = data.get("mission") if isinstance(
+            data.get("mission"), dict) else {}
+        label = name
+        if mission.get("mission_id"):
+            label += f" · {mission.get('mission_id')}"
+        proposal_options.append(
+            f'<option value="{_esc(name)}">{_esc(label)}</option>')
+    item_options = ['<option value="">Nenhum — usar proposta/missão</option>']
+    repo_path = (project or {}).get("repo_path")
+    if repo_path:
+        try:
+            for item_id, title in backlog_items(Path(repo_path)):
+                item_options.append(
+                    f'<option value="{_esc(item_id)}">'
+                    f'{_esc(item_id)} — {_esc(title)}</option>')
+        except Exception:
+            pass
+    count_html = ""
+    if intents_count:
+        count_html = (
+            f'<p class="meta" data-mentor-intents-count>'
+            f'{intents_count} intenção(ões) aguardando encaminhamento na '
+            'Mesa de Decisões.</p>')
+    return (
+        '<div class="mentor-bridge" data-mentor-bridge="coordinator">'
+        '<h5>Intenção para o coordenador</h5>'
+        '<p class="hint">Da conversa pode nascer uma intenção. Ela vira '
+        'um cartão na Mesa de Decisões; nada é enfileirado nem enviado '
+        'ao coordenador sem outro clique humano com confirmação e as '
+        'validações de segurança (missão, risco, escalação, PAUSED, '
+        'orçamento, trava de paths/WIP e dedup).</p>'
+        f'{count_html}'
+        '<form method="post" action="/mentor-intent" class="mentor-form" '
+        'data-mentor-intent-form>'
+        '<div class="field"><label for="mentor-intent-text">Tema / ideia '
+        'da conversa</label>'
+        '<textarea id="mentor-intent-text" name="text" rows="2" '
+        'maxlength="4000" required placeholder="Ex.: registrar a ideia '
+        'discutida para o coordenador avaliar"></textarea></div>'
+        '<div class="field"><label for="mentor-intent-proposal">Proposta '
+        'existente (opcional)</label>'
+        f'<select id="mentor-intent-proposal" name="proposal_file">'
+        f'{"".join(proposal_options)}</select></div>'
+        '<div class="field"><label for="mentor-intent-item">Item do backlog '
+        '(opcional)</label>'
+        f'<select id="mentor-intent-item" name="item_id">'
+        f'{"".join(item_options)}</select></div>'
+        '<div class="field"><label for="mentor-intent-paths">Escopo opcional '
+        '— arquivos ou diretórios</label>'
+        '<input id="mentor-intent-paths" name="paths" type="text" '
+        'placeholder="ex.: docs/operations/X.md" autocomplete="off"></div>'
+        '<p class="hint">Escolha uma proposta existente ou um item do '
+        'backlog (e escopo, se precisar) para o encaminhamento ser '
+        'validável; sem alvo a intenção fica registrada, mas o '
+        'encaminhamento é recusado. O coordenador só é acionado no '
+        'clique explícito do cartão e a proposta gerada ainda exige '
+        'aprovação humana separada.</p>'
+        '<div class="card-actions"><button type="submit" '
+        'class="btn btn-sm btn-secondary">Salvar intenção na Mesa de '
+        'Decisões</button></div></form></div>')
 
 
 def _mentor_html(snap: dict, project: dict | None = None, *,
@@ -2999,6 +3275,9 @@ def _mentor_html(snap: dict, project: dict | None = None, *,
         status, history = _mentor_runtime(project)
     allowed = True if project is None else bool(
         (project.get("capabilities") or {}).get("actions"))
+    intents = _mentor_intents_for_project(
+        (project or {}).get("state_dir"),
+        str((project or {}).get("id") or ""))
     blocked = str(status.get("blocked_reason") or "")
     disabled_attr = " disabled" if (blocked or not allowed) else ""
     placeholder = ("Ative mentor_enabled=true (opt-in) para conversar"
@@ -3060,6 +3339,7 @@ def _mentor_html(snap: dict, project: dict | None = None, *,
         f'{pending_html}{error_html}'
         f'{_mentor_history_html(history)}'
         f'{form_html}'
+        f'{_mentor_intent_form_html(project, snap, len(intents), allowed=allowed)}'
         f'{_mentor_facts_html(brief)}'
         '</section>')
 
@@ -3962,12 +4242,15 @@ def mentor_api(project_id: str | None = None,
         config=snap.get("config_status"),
         ops_counts=_ops_counts_from_snap(snap))
     status, history = _mentor_runtime(project)
+    intents = _mentor_intents_for_project(project.get("state_dir"),
+                                          project["id"])
     mentor = {
         "mode": "llm_read_only",
         "read_only": True,
         "autonomy": False,
         **status,
         "history": history[-20:],
+        "intents": intents,
         "context": context,
         "context_sha256": context.get("context_sha256"),
     }
@@ -4070,6 +4353,441 @@ def mentor_clear(state_dir: Path = STATE_DIR,
         if warning:
             result["warning"] = f"falha ao auditar em approvals.jsonl: {warning}"
     return result
+
+
+def _panel_repo_default(repo: Path | str | None = None) -> Path:
+    if repo is not None:
+        return Path(repo)
+    return Path(__file__).resolve().parent.parent.parent
+
+
+def mentor_intent_create(*, state_dir: Path = STATE_DIR,
+                         project_id: str = "",
+                         text: str = "",
+                         proposal_file: str = "",
+                         item_id: str = "",
+                         paths: str = "",
+                         mission: dict | None = None,
+                         project: dict | None = None,
+                         repo: Path | str | None = None) -> dict:
+    """Registra intenção do mentor na Mesa de Decisões (não enfileira)."""
+    state_dir = Path(state_dir)
+    project_id = str(project_id or "").strip()
+    if not project_id:
+        return {"ok": False, "error": "projeto inválido"}
+    try:
+        import coord_mentor
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"módulo do mentor indisponível: {exc}"}
+    proposal_name = Path(str(proposal_file or "").strip()).name \
+        if str(proposal_file or "").strip() else ""
+    item_value = str(item_id or "").strip()
+    if proposal_name and item_value:
+        return {"ok": False,
+                "error": "escolha uma proposta existente ou um item do "
+                         "backlog, não ambos"}
+    if proposal_name:
+        proposal_path = state_dir / "proposals" / proposal_name
+        if not proposal_path.is_file():
+            return {"ok": False,
+                    "error": f"proposta {proposal_name} não encontrada"}
+        data = _read_json(proposal_path)
+        if not isinstance(data, dict) or data.get("action") != "propose" \
+                or not isinstance(data.get("mission"), dict):
+            return {"ok": False,
+                    "error": f"proposta {proposal_name} não é uma proposta "
+                             "enfileirável do coordenador"}
+    source = None
+    try:
+        history = coord_mentor.read_history(state_dir, project_id, limit=1)
+        if history and isinstance(history[-1], dict):
+            entry = history[-1]
+            source = {
+                "question": entry.get("question"),
+                "answer": entry.get("answer"),
+                "asked_at": entry.get("asked_at"),
+                "model_ref": entry.get("model_ref"),
+                "context_sha256": entry.get("context_sha256"),
+            }
+    except Exception:
+        source = None
+    repo_path = (project or {}).get("repo_path") or \
+        str(_panel_repo_default(repo))
+    try:
+        view = coord_mentor.create_intent(
+            state_dir, project_id, text,
+            mission=mission,
+            proposal_file=proposal_name or None,
+            item_id=item_value or None,
+            paths=paths or None,
+            worktree=repo_path,
+            source=source,
+            authorized_by="painel")
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    result = dict(view)
+    result["ok"] = True
+    result["message"] = (
+        "Intenção já estava registrada na Mesa de Decisões."
+        if result.get("dedup") else
+        "Intenção registrada na Mesa de Decisões; nada foi enfileirado "
+        "nem enviado ao coordenador ainda.")
+    return result
+
+
+def _resolve_mentor_intent_proposal(intent: dict, *, state_dir: Path,
+                                    state_path: Path, repo: Path,
+                                    backlog_path: str | None
+                                    ) -> tuple[dict, Path | None]:
+    import coord_coordinator as coordinator
+    proposal_name = str(intent.get("proposal_file") or "").strip()
+    proposal_path: Path | None = None
+    if proposal_name:
+        safe_name = Path(proposal_name).name
+        proposal_path = state_dir / "proposals" / safe_name
+        if not proposal_path.is_file():
+            raise ValueError(
+                f"proposta referenciada não encontrada: {safe_name}")
+        data = _read_json(proposal_path)
+        if not isinstance(data, dict) or data.get("action") != "propose" \
+                or not isinstance(data.get("mission"), dict):
+            raise ValueError(
+                f"proposta {safe_name} não é proposta enfileirável do "
+                "coordenador")
+        return data, proposal_path
+    mission = intent.get("mission")
+    if isinstance(mission, dict) and mission:
+        mission_id = str(mission.get("mission_id") or "")
+        proposal_id = hashlib.sha256(json.dumps({
+            "intent_id": intent.get("intent_id"),
+            "mission_id": mission_id,
+            "text": intent.get("text") or "",
+        }, ensure_ascii=False, sort_keys=True).encode(
+            "utf-8")).hexdigest()[:16]
+        return {
+            "action": "propose",
+            "proposal_id": proposal_id,
+            "mission": mission,
+            "reason": (
+                f"intenção do mentor {intent.get('intent_id')}: "
+                f"{intent.get('text') or 'sem texto'}"),
+        }, None
+    item_id = str(intent.get("item_id") or "").strip()
+    if item_id:
+        if not backlog_path or not Path(str(backlog_path)).is_file():
+            raise ValueError(
+                "backlog não encontrado para resolver o item da intenção")
+        worktree = str(intent.get("worktree") or repo)
+        paths = intent.get("paths")
+        if not isinstance(paths, list) or not paths:
+            paths = None
+        try:
+            result = coordinator.propose_next(
+                backlog_path=str(backlog_path),
+                state_path=str(state_path),
+                item_id=item_id,
+                worktree=worktree,
+                paths=paths)
+        except Exception as exc:
+            raise ValueError(f"coordenador não propôs para o item "
+                             f"{item_id}: {exc}") from exc
+        if not isinstance(result, dict) or result.get("action") != "propose" \
+                or not isinstance(result.get("mission"), dict):
+            reason = (result.get("reason") if isinstance(result, dict)
+                      else None) or "ação não gerou proposta"
+            raise ValueError(
+                f"coordenador não gerou proposta para o item {item_id}: "
+                f"{reason}")
+        return result, None
+    raise ValueError(
+        "intenção sem alvo estruturado (proposta, missão ou item do "
+        "backlog); nada encaminhado")
+
+
+def _panel_queued_mission_ids(queue_dir: Path) -> set[str]:
+    ids: set[str] = set()
+    if not queue_dir.is_dir():
+        return ids
+    try:
+        names = sorted(queue_dir.glob("*.json"))
+    except OSError:
+        return ids
+    for path in names:
+        data = _read_json(path)
+        if isinstance(data, dict) and data.get("mission_id"):
+            ids.add(str(data["mission_id"]))
+    return ids
+
+
+def _panel_proposal_mission_ids(proposals_dir: Path) -> set[str]:
+    ids: set[str] = set()
+    if not proposals_dir.is_dir():
+        return ids
+    try:
+        names = sorted(proposals_dir.glob("*.json"))
+    except OSError:
+        return ids
+    for path in names:
+        data = _read_json(path)
+        if not isinstance(data, dict) or data.get("action") != "propose":
+            continue
+        mission = data.get("mission")
+        if isinstance(mission, dict) and mission.get("mission_id"):
+            ids.add(str(mission["mission_id"]))
+    return ids
+
+
+def mentor_forward(state_dir: Path = STATE_DIR, project_id: str = "",
+                   intent_id: str = "", *, repo: Path | str | None = None,
+                   backlog_path: str | None = None) -> dict:
+    """Encaminha uma intenção ao coordenador: valida e gera proposta.
+
+    Clique humano explícito (askConfirm no painel). Somente leitura até
+    aqui: não enfileira nem executa; o coordenador registra uma proposta
+    em proposals/ que ainda exige aprovação humana separada. Valida
+    validate_mission, classify_risk=low, ESCALATION_KEYWORDS, budget_block,
+    PAUSED (raiz e dispatcher), path-lock/WIP, D-014 e dedup; audita
+    mentor_forward em approvals.jsonl e mantém a intenção arquivada.
+    """
+    state_dir = Path(state_dir)
+    project_id = str(project_id or "").strip()
+    intent_id = str(intent_id or "").strip()
+    repo = _panel_repo_default(repo)
+    if not project_id or not intent_id:
+        return {"ok": False,
+                "error": "intenção do mentor inválida (projeto/id ausente)"}
+    state_file = state_dir / "dispatcher" / "state.json"
+    queue_dir = state_dir / "queue"
+    proposals_dir = state_dir / "proposals"
+    if _state_paused(state_dir):
+        return {"ok": False,
+                "error": "fila pausada (PAUSED); retome a fila para "
+                         "encaminhar a intenção ao coordenador"}
+    try:
+        import coord_mentor
+        import coord_dispatcher as disp
+        import coord_coordinator as coordinator
+        import coord_dispatcher_auto as auto
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"módulos da automação indisponíveis: {exc}"}
+    try:
+        current = coord_mentor.load_intent(state_dir, project_id, intent_id)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+    if current is None:
+        return {"ok": False, "error": "intenção do mentor não encontrada"}
+    if str(current.get("status") or "pending") != "pending":
+        return {"ok": False,
+                "error": "intenção já encaminhada ao coordenador (dedup); "
+                         "nada duplicado"}
+    try:
+        with _panel_queue_lock(queue_dir):
+            with _panel_state_lock(state_file):
+                fresh = coord_mentor.load_intent(state_dir, project_id,
+                                                 intent_id)
+                if fresh is None:
+                    return {"ok": False,
+                            "error": "intenção do mentor não encontrada"}
+                if str(fresh.get("status") or "pending") != "pending":
+                    return {"ok": False,
+                            "error": "intenção já encaminhada ao "
+                                     "coordenador (dedup); nada duplicado"}
+                if _state_paused(state_dir):
+                    return {"ok": False,
+                            "error": "fila pausada (PAUSED); retome a fila "
+                                     "para encaminhar a intenção ao "
+                                     "coordenador"}
+                try:
+                    config = auto.load_config(str(state_file))
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+                if not config.get("enabled"):
+                    return {"ok": False,
+                            "error": "Fase 2 desligada (auto.json ausente "
+                                     "ou enabled=false); nada encaminhado"}
+                try:
+                    state = disp.load_state(str(state_file))
+                except Exception as exc:
+                    return {"ok": False,
+                            "error": f"estado ilegível: {exc}"}
+                usage = auto.daily_usage(state)
+                blocked = auto.budget_block(config, usage)
+                if blocked:
+                    return {"ok": False,
+                            "error": f"orçamento diário da Fase 2: "
+                                     f"{blocked}; nada encaminhado"}
+                try:
+                    proposal_data, existing_path = \
+                        _resolve_mentor_intent_proposal(
+                            fresh, state_dir=state_dir,
+                            state_path=state_file, repo=repo,
+                            backlog_path=backlog_path)
+                except Exception as exc:
+                    return {"ok": False, "error": str(exc)}
+                safe_intent_text = coord_mentor.sanitize_context(
+                    str(fresh.get("text") or ""))
+                mission_raw = proposal_data.get("mission")
+                try:
+                    validated = disp.validate_mission(dict(mission_raw))
+                except Exception as exc:
+                    return {"ok": False,
+                            "error": f"validate_mission: {exc}"}
+                paths = validated.get("paths")
+                worktree = validated.get("worktree")
+                if not isinstance(paths, list) or not paths:
+                    return {"ok": False,
+                            "error": "validate_mission: paths vazios"}
+                if not all(_path_inside_worktree(worktree, p)
+                           for p in paths):
+                    return {"ok": False,
+                            "error": "validate_mission: path fora da "
+                                     "worktree"}
+                risk = disp.classify_risk(paths)
+                if validated.get("risk") != "low" or \
+                        risk.get("risk") != "low":
+                    detail = (validated.get("risk_reason")
+                              or risk.get("risk_reason") or "risco alto")
+                    return {"ok": False,
+                            "error": f"classify_risk não é low: {detail}; "
+                                     "exige decisão individual fora da "
+                                     "ponte do mentor"}
+                terms = _batch_escalation_terms(coordinator)
+                blob_proposal = dict(proposal_data)
+                prior_summary = str(blob_proposal.get("summary") or "")
+                extra_text = str(safe_intent_text or "")
+                blob_proposal["summary"] = " ".join(
+                    part for part in (prior_summary, extra_text) if part)
+                blob = _batch_text_blob(blob_proposal,
+                                        mission_raw if isinstance(
+                                            mission_raw, dict) else validated)
+                for term in terms:
+                    if term in blob:
+                        return {"ok": False,
+                                "error": "termo de escalação no texto "
+                                         f"({term}); esta decisão é do "
+                                         "mantenedor e não passa pela "
+                                         "ponte do mentor"}
+                if _batch_is_paid_override(
+                        validated,
+                        mission_raw if isinstance(mission_raw, dict)
+                        else {}):
+                    return {"ok": False,
+                            "error": "modelo pago/override D-014 exige "
+                                     "aprovação individual no painel"}
+                mission_id = validated["mission_id"]
+                if mission_id in (state.get("missions") or {}):
+                    return {"ok": False,
+                            "error": f"missão {mission_id} já registrada no "
+                                     "estado (dedup); nada duplicado"}
+                queued_ids = _panel_queued_mission_ids(queue_dir)
+                if mission_id in queued_ids:
+                    return {"ok": False,
+                            "error": f"missão {mission_id} já está na fila "
+                                     "(dedup); nada duplicado"}
+                if existing_path is None:
+                    existing_ids = _panel_proposal_mission_ids(proposals_dir)
+                    if mission_id in existing_ids:
+                        return {"ok": False,
+                                "error": f"missão {mission_id} já tem "
+                                         "proposta registrada (dedup); "
+                                         "nada duplicado"}
+                conflict = disp.path_lock_conflict(state, validated)
+                if conflict:
+                    return {"ok": False, "error": conflict}
+                wip = disp.wip_conflict(state, validated)
+                if wip:
+                    return {"ok": False, "error": wip}
+                if existing_path is None:
+                    proposal = dict(proposal_data)
+                    proposal["action"] = "propose"
+                    proposal["mission"] = validated
+                    if not proposal.get("proposal_id"):
+                        proposal["proposal_id"] = hashlib.sha256(
+                            json.dumps({
+                                "intent_id": fresh.get("intent_id"),
+                                "mission_id": mission_id,
+                                "text": fresh.get("text") or "",
+                            }, ensure_ascii=False,
+                                sort_keys=True).encode("utf-8")
+                        ).hexdigest()[:16]
+                    if not proposal.get("reason"):
+                        proposal["reason"] = (
+                            f"intenção do mentor {fresh.get('intent_id')}: "
+                            f"{safe_intent_text or ''}")
+                    try:
+                        written = coordinator.write_proposal(
+                            str(state_file), proposal)
+                    except Exception as exc:
+                        return {"ok": False,
+                                "error": f"falha ao registrar proposta no "
+                                         f"coordenador: {exc}"}
+                    if not written:
+                        return {"ok": False,
+                                "error": "coordenador não registrou proposta "
+                                         "para a intenção"}
+                    proposal_path = Path(written)
+                else:
+                    proposal_path = Path(existing_path)
+                forwarded_at = datetime.datetime.now(
+                    datetime.timezone.utc).isoformat(timespec="seconds")
+                try:
+                    updated = coord_mentor.mark_intent(
+                        state_dir, project_id, fresh["intent_id"],
+                        status="forwarded",
+                        forwarded_at=forwarded_at,
+                        forwarded_by="painel",
+                        mission_id=mission_id,
+                        proposal_file=str(proposal_path),
+                        proposal_name=proposal_path.name,
+                        risk="low")
+                except Exception as exc:
+                    return {"ok": False,
+                            "error": f"proposta registrada em "
+                                     f"{proposal_path.name}, mas falhou "
+                                     f"marcar a intenção: {exc}"}
+                record = {
+                    "action": "mentor_forward",
+                    "authorized_by": "painel",
+                    "at": forwarded_at,
+                    "project_id": project_id,
+                    "intent_id": fresh.get("intent_id"),
+                    "intent_text": safe_intent_text,
+                    "mission_id": mission_id,
+                    "item_id": validated.get("coordinator", {}).get(
+                        "item_id") if isinstance(
+                        validated.get("coordinator"), dict) else None,
+                    "proposal_file": str(proposal_path),
+                    "proposal_name": proposal_path.name,
+                    "risk": "low",
+                    "paths": paths,
+                    "enqueued": False,
+                    "state": "PROPOSAL_CREATED",
+                    "source_context_sha256": (
+                        fresh.get("source") or {}).get("context_sha256")
+                    if isinstance(fresh.get("source"), dict) else None,
+                }
+                warning = _audit_append(state_dir, record)
+                result = {
+                    "ok": True,
+                    "intent_id": fresh.get("intent_id"),
+                    "mission_id": mission_id,
+                    "proposal_file": str(proposal_path),
+                    "proposal_name": proposal_path.name,
+                    "risk": "low",
+                    "state": "PROPOSAL_CREATED",
+                    "status": "forwarded",
+                    "proposal_created": True,
+                    "enqueued": False,
+                }
+                if warning:
+                    result["warning"] = (
+                        f"falha ao auditar em approvals.jsonl: {warning}")
+                return result
+    except Exception as exc:
+        return {"ok": False,
+                "error": f"falha ao encaminhar intenção: {exc}"}
 
 
 def building_api(registry: dict | None = None,
@@ -4930,10 +5648,14 @@ dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
 .mentor-question{color:var(--muted)}
 .mentor-answer{color:var(--text)}
 .mentor-form{margin:.45rem 0}
-.mentor-form textarea{width:100%;background:#0c1420;color:var(--text);
+.mentor-form textarea,.mentor-form select,.mentor-form input[type="text"]{
+ width:100%;background:#0c1420;color:var(--text);
  border:1px solid var(--line-strong);border-radius:10px;
- padding:.55rem .7rem;font:inherit;font-size:.88rem;min-height:3.5rem;
- resize:vertical}
+ padding:.55rem .7rem;font:inherit;font-size:.88rem}
+.mentor-form textarea{min-height:3.5rem;resize:vertical}
+.mentor-bridge{margin-top:.6rem;border-top:1px dashed var(--line);
+ padding-top:.5rem}
+.mentor-bridge h5{font-size:.82rem;margin:0 0 .25rem;color:var(--text)}
 .mentor-form .card-actions,.mentor-clear-form{display:inline-flex;
  flex-wrap:wrap;gap:.4rem;align-items:center;margin-top:.35rem}
 .mentor-facts{margin-top:.45rem;border-top:1px dashed var(--line);
@@ -5279,6 +6001,9 @@ PAGE_JS = r"""
       if (ok && form.getAttribute('action') === '/mentor-ask') {
         form.reset();
         setTimeout(() => refreshAll(), 1200);
+      }
+      if (ok && form.getAttribute('action') === '/mentor-intent') {
+        form.reset();
       }
       if (ok && form.getAttribute('action') === '/set-default-model') {
         const picker = form.querySelector('[data-default-picker]');
@@ -8694,6 +9419,17 @@ def action_message(path: str, result, form: dict) -> str:
                     "O histórico atualiza em instantes.")
         if path == "/mentor-clear":
             return "Conversa do mentor arquivada sem apagar evidências."
+        if path == "/mentor-intent":
+            if data.get("dedup"):
+                return "Intenção já estava registrada na Mesa de Decisões."
+            return ("Intenção registrada na Mesa de Decisões; nada foi "
+                    "enfileirado nem enviado ao coordenador ainda.")
+        if path == "/mentor-forward":
+            name = data.get("proposal_name") or Path(str(
+                data.get("proposal_file") or "")).name
+            return ("Intenção encaminhada ao coordenador: proposta "
+                    f"{name or 'registrada'} aguardando aprovação humana "
+                    "(nada enfileirado).")
         return "Ação concluída."
     prefix = {
         "/approve": "Não foi possível aprovar a proposta",
@@ -8712,6 +9448,8 @@ def action_message(path: str, result, form: dict) -> str:
         "/archive-artifacts": "Não foi possível arquivar os artefatos",
         "/mentor-ask": "Não foi possível perguntar ao mentor",
         "/mentor-clear": "Não foi possível limpar a conversa do mentor",
+        "/mentor-intent": "Não foi possível registrar a intenção do mentor",
+        "/mentor-forward": "Não foi possível encaminhar a intenção ao coordenador",
     }.get(path, "Não foi possível concluir a ação")
     detail = _brief(data.get("error") or data.get("output") or "")
     return f"{prefix}: {detail}" if detail else f"{prefix}."
@@ -8755,6 +9493,7 @@ class Handler(BaseHTTPRequestHandler):
             "/reply-question", "/interrupt-question",
             "/start-item", "/close-pr", "/merge",
             "/archive-artifacts", "/mentor-ask", "/mentor-clear",
+            "/mentor-intent", "/mentor-forward",
         }
         if self.path not in allowed_paths:
             self.send_response(404)
@@ -8804,6 +9543,22 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/mentor-clear":
                 result = mentor_clear(
                     state_dir=state_dir, project_id=project["id"])
+            elif self.path == "/mentor-intent":
+                result = mentor_intent_create(
+                    state_dir=state_dir, project_id=project["id"],
+                    text=(form.get("text") or [""])[0],
+                    proposal_file=(form.get("proposal_file") or [""])[0],
+                    item_id=(form.get("item_id") or [""])[0],
+                    paths=(form.get("paths") or [""])[0],
+                    project=project, repo=repo)
+            elif self.path == "/mentor-forward":
+                result = mentor_forward(
+                    state_dir=state_dir, project_id=project["id"],
+                    intent_id=(form.get("intent_id") or
+                               form.get("file") or
+                               form.get("id") or [""])[0],
+                    repo=repo,
+                    backlog_path=_project_backlog_file(project, repo))
             elif self.path == "/pause":
                 result = set_paused(True, state_dir=state_dir)
             elif self.path == "/resume":

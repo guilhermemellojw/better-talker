@@ -1027,6 +1027,343 @@ def approve_proposal(proposal_file: str, *, queue_dir: str,
             "mission_id": proposal["mission"]["mission_id"],
             "queue_file": path, "posts": 0, "enqueued": True}
 
+def _explain_paths(value: Any) -> list[str]:
+    paths = []
+    for item in (value or [])[:50] if isinstance(value, list) else []:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        paths.append(text if not os.path.isabs(text)
+                     else "<caminho-absoluto>")
+    return paths
+
+
+def explain_state(state_path: Optional[str] = None, *,
+                  state_dir: Optional[str] = None,
+                  backlog_path: Optional[str] = None,
+                  queue_dir: Optional[str] = None,
+                  results_dir: Optional[str] = None) -> dict[str, Any]:
+    """Explica o estado do coordenador para o mentor, somente leitura.
+
+    Não cria diretório, não toma lock de escrita, não enfileira, não
+    chama LLM/rede e não altera estado/config. Devolve fatos verificáveis
+    (propostas, por que existem, o que ainda exige decisão humana,
+    missões ativas/fila e uso dos ciclos). Caminhos absolutos do host não
+    entram no payload.
+    """
+    if state_path is None:
+        if state_dir is None:
+            state_dir = os.environ.get("BETTER_TALKER_STATE_DIR") or (
+                os.path.join(os.path.expanduser("~"), ".local", "state",
+                             "better-talker"))
+        state_path = os.path.join(str(state_dir), "dispatcher",
+                                  "state.json")
+    raw_state_path = os.path.abspath(os.path.expanduser(str(state_path)))
+    if os.path.isdir(raw_state_path) or (
+            not raw_state_path.endswith(".json")
+            and not os.path.exists(raw_state_path)
+            and os.path.isdir(os.path.join(raw_state_path, "dispatcher"))):
+        if os.path.basename(raw_state_path) == "dispatcher":
+            raw_state_path = os.path.join(raw_state_path, "state.json")
+        else:
+            raw_state_path = os.path.join(raw_state_path, "dispatcher",
+                                          "state.json")
+    state_path = raw_state_path
+    dispatcher_dir = os.path.dirname(state_path)
+    root = (os.path.dirname(dispatcher_dir)
+            if os.path.basename(dispatcher_dir) == "dispatcher"
+            else dispatcher_dir)
+    proposals_directory = os.path.join(root, "proposals")
+    queue_directory = (os.path.abspath(str(queue_dir)) if queue_dir
+                       else os.path.join(root, "queue"))
+    paused = (os.path.exists(os.path.join(root, "PAUSED"))
+              or os.path.exists(os.path.join(dispatcher_dir, "PAUSED")))
+
+    state_error = None
+    try:
+        state = disp.load_state(state_path)
+    except Exception as exc:
+        state = {"missions": {}, "evaluations": []}
+        state_error = str(exc)
+    config_error = None
+    try:
+        config = load_config(state_path)
+    except Exception as exc:
+        config = {
+            "auto_enqueue": False,
+            "max_missions_per_cycle": DEFAULT_MAX_MISSIONS_PER_CYCLE,
+            "max_tokens_per_cycle": DEFAULT_MAX_TOKENS_PER_CYCLE,
+            "config_present": False,
+        }
+        config_error = str(exc)
+
+    queued: list[dict[str, Any]] = []
+    queued_ids: dict[str, str] = {}
+    if os.path.isdir(queue_directory):
+        try:
+            names = sorted(os.listdir(queue_directory))
+        except OSError:
+            names = []
+        for name in names:
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(queue_directory, name),
+                          encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            mid = str(data.get("mission_id") or "")
+            meta = data.get("coordinator") if isinstance(
+                data.get("coordinator"), dict) else {}
+            entry = {
+                "file": name,
+                "mission_id": mid,
+                "agent": data.get("agent"),
+                "item_id": str(meta.get("item_id") or ""),
+                "stage": str(meta.get("stage") or data.get("task_type")
+                             or ""),
+            }
+            queued.append(entry)
+            if mid:
+                queued_ids[mid] = name
+
+    missions = state.get("missions") or {}
+    if not isinstance(missions, dict):
+        missions = {}
+    active_missions: list[dict[str, Any]] = []
+    for mid in sorted(missions):
+        record = missions.get(mid)
+        if not isinstance(record, dict):
+            continue
+        if record.get("state") not in disp.ACTIVE_STATES:
+            continue
+        meta = record.get("coordinator") if isinstance(
+            record.get("coordinator"), dict) else {}
+        active_missions.append({
+            "mission_id": str(record.get("mission_id") or mid),
+            "state": record.get("state"),
+            "agent": record.get("agent"),
+            "item_id": str(meta.get("item_id") or ""),
+            "stage": str(meta.get("stage") or record.get("task_type") or ""),
+            "cycle_id": str(meta.get("cycle_id") or ""),
+            "attempt": record.get("attempt"),
+        })
+
+    proposals: list[dict[str, Any]] = []
+    seen_proposal_missions: set[str] = set()
+    proposal_files: list[str] = []
+    if os.path.isdir(proposals_directory):
+        try:
+            proposal_names = sorted(os.listdir(proposals_directory))
+        except OSError:
+            proposal_names = []
+        for name in proposal_names:
+            if not name.endswith(".json"):
+                continue
+            try:
+                with open(os.path.join(proposals_directory, name),
+                          encoding="utf-8") as handle:
+                    proposal = json.load(handle)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(proposal, dict):
+                continue
+            action = proposal.get("action")
+            if action not in ("propose", "pronto_para_pr"):
+                continue
+            proposal_files.append(name)
+            if action == "pronto_para_pr":
+                item_id = str(proposal.get("item_id") or "")
+                cycle_id = str(proposal.get("cycle_id") or "")
+                why = (
+                    f"Revisão aprovada para o item {item_id or '—'}"
+                    + (f" (ciclo {cycle_id})" if cycle_id else "")
+                    + "; o coordenador registrou pronto_para_pr em vez de "
+                    "abrir PR/mergear sozinho.")
+                proposals.append({
+                    "file": name,
+                    "action": action,
+                    "status": "ready_for_pr",
+                    "mission_id": "",
+                    "item_id": item_id,
+                    "stage": "revisao",
+                    "agent": "",
+                    "cycle_id": cycle_id,
+                    "source_mission_id": str(
+                        proposal.get("source_mission_id") or ""),
+                    "reason": str(proposal.get("reason") or ""),
+                    "why": why,
+                    "human_decision": (
+                        "Decidir publicação/PR e merge com autorização "
+                        "expressa; nada foi aberto ou mergeado."),
+                })
+                continue
+            mission = proposal.get("mission")
+            if not isinstance(mission, dict):
+                continue
+            mid = str(mission.get("mission_id") or "")
+            meta = mission.get("coordinator") if isinstance(
+                mission.get("coordinator"), dict) else {}
+            item_id = str(meta.get("item_id") or mission.get("item_id")
+                          or proposal.get("item_id") or "")
+            stage = str(meta.get("stage") or mission.get("task_type")
+                        or proposal.get("stage") or "")
+            cycle_id = str(meta.get("cycle_id")
+                           or proposal.get("cycle_id") or "")
+            source_id = str(meta.get("source_mission_id")
+                            or proposal.get("source_mission_id") or "")
+            if mid and mid in missions:
+                status = "already_registered"
+                human = "Nenhuma: a missão já está registrada no estado."
+            elif mid and mid in queued_ids:
+                status = "queued"
+                human = "Nenhuma: a missão já está na fila."
+            elif mid and mid in seen_proposal_missions:
+                status = "duplicate_proposal"
+                human = ("Nenhuma: já existe outra proposta para esta "
+                         "missão; deduplicar.")
+            else:
+                status = "pending_approval"
+                human = ("Aprovar e enfileirar exige clique humano "
+                         "(ou ignorar/rejeitar); o coordenador não "
+                         "enfileira sozinho.")
+                if mid:
+                    seen_proposal_missions.add(mid)
+            if source_id:
+                why = (
+                    f"Proposta gerada pelo coordenador a partir da missão "
+                    f"{source_id} (etapa {stage or '—'}"
+                    + (f", ciclo {cycle_id}" if cycle_id else "")
+                    + "); o coordenador só propõe a próxima etapa da "
+                    "receita e não enfileira sem aprovação.")
+            else:
+                why = (
+                    f"Proposta gerada pelo coordenador para o item "
+                    f"{item_id or '—'} (etapa {stage or '—'}"
+                    + (f", ciclo {cycle_id}" if cycle_id else "")
+                    + "); o coordenador só propõe e não enfileira sem "
+                    "aprovação.")
+            proposals.append({
+                "file": name,
+                "action": action,
+                "status": status,
+                "mission_id": mid,
+                "item_id": item_id,
+                "stage": stage,
+                "agent": str(mission.get("agent") or ""),
+                "cycle_id": cycle_id,
+                "source_mission_id": source_id,
+                "paths": _explain_paths(mission.get("paths")),
+                "risk": str(mission.get("risk") or ""),
+                "reason": str(proposal.get("reason") or ""),
+                "why": why,
+                "human_decision": human,
+            })
+
+    cycle_ids: set[str] = set()
+    for record in missions.values():
+        if isinstance(record, dict):
+            meta = record.get("coordinator") if isinstance(
+                record.get("coordinator"), dict) else {}
+            if meta.get("cycle_id"):
+                cycle_ids.add(str(meta["cycle_id"]))
+    for proposal in proposals:
+        if proposal.get("cycle_id"):
+            cycle_ids.add(str(proposal["cycle_id"]))
+    cycles = []
+    for cid in sorted(cycle_ids):
+        usage = cycle_usage(state, cid)
+        cycles.append({
+            "cycle_id": cid,
+            "missions": int(usage.get("missions") or 0),
+            "tokens": float(usage.get("tokens") or 0),
+            "max_missions": config.get("max_missions_per_cycle"),
+            "max_tokens": config.get("max_tokens_per_cycle"),
+            "missions_exhausted": int(usage.get("missions") or 0) >=
+            int(config.get("max_missions_per_cycle") or 0),
+            "tokens_exhausted": float(usage.get("tokens") or 0) >=
+            float(config.get("max_tokens_per_cycle") or 0),
+        })
+
+    pending = [item for item in proposals
+               if item.get("status") == "pending_approval"]
+    ready = [item for item in proposals
+             if item.get("status") == "ready_for_pr"]
+    explanation: list[str] = []
+    if state_error:
+        explanation.append(
+            f"Estado do despachante ilegível: {state_error}")
+    if config_error:
+        explanation.append(
+            f"Configuração do coordenador ilegível: {config_error}")
+    if config.get("auto_enqueue"):
+        explanation.append(
+            "coordinator.json está com auto_enqueue=true; ainda assim "
+            "propostas novas deste estado não foram enfileiradas por "
+            "explain_state.")
+    else:
+        explanation.append(
+            "O coordenador opera em modo proposta aprovada "
+            "(auto_enqueue desligado): gerar proposta não enfileira; "
+            "enfileirar exige aprovação humana.")
+    if paused:
+        explanation.append(
+            "PAUSED presente: a fila está pausada e nenhuma missão nova "
+            "inicia até retomar.")
+    if active_missions:
+        ids = ", ".join(item["mission_id"]
+                        for item in active_missions[:5])
+        explanation.append(
+            f"Há {len(active_missions)} missão(ões) ativa(s): {ids}.")
+    queued_pending = [item for item in queued
+                      if item.get("mission_id") not in missions]
+    if queued_pending:
+        explanation.append(
+            f"Há {len(queued_pending)} missão(ões) na fila aguardando "
+            "despacho.")
+    for item in pending:
+        explanation.append(
+            f"Proposta {item['file']} ({item['mission_id'] or 'sem id'}): "
+            f"{item['why']} Decisão humana: {item['human_decision']}")
+    for item in ready:
+        explanation.append(
+            f"Registro {item['file']}: {item['why']} Decisão humana: "
+            f"{item['human_decision']}")
+    if not pending and not ready:
+        explanation.append(
+            "Nenhuma proposta aguardando decisão do coordenador agora.")
+
+    return {
+        "ok": True,
+        "mode": "coordinator_explain_state",
+        "read_only": True,
+        "autonomy": False,
+        "paused": paused,
+        "config": {
+            "config_present": bool(config.get("config_present")),
+            "auto_enqueue": bool(config.get("auto_enqueue")),
+            "max_missions_per_cycle": config.get("max_missions_per_cycle"),
+            "max_tokens_per_cycle": config.get("max_tokens_per_cycle"),
+            "error": config_error,
+        },
+        "counts": {
+            "missions": len(missions),
+            "active_missions": len(active_missions),
+            "queued": len(queued),
+            "proposals": len(proposal_files),
+            "pending_proposals": len(pending),
+            "ready_for_pr": len(ready),
+        },
+        "active_missions": active_missions,
+        "proposals": proposals,
+        "cycles": cycles,
+        "explanation": explanation,
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description="Coordenador da Fase 3: propõe a próxima missão "

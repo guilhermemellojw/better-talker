@@ -2689,8 +2689,11 @@ class MentorLlmPanelTest(unittest.TestCase):
                         "dirty": 1})
         for key in ("headline", "what_happened", "why", "options",
                     "decisions", "info_notes", "result", "config",
-                    "ops_status", "context_sha256"):
+                    "ops_status", "coordinator", "context_sha256"):
             self.assertIn(key, brief)
+        self.assertEqual(brief["coordinator"]["mode"],
+                         "coordinator_explain_state")
+        self.assertTrue(brief["coordinator"]["read_only"])
         for old in ("mode", "read_only", "llm", "autonomy"):
             self.assertNotIn(old, brief)
         self.assertEqual(len(brief["context_sha256"]), 64)
@@ -2748,6 +2751,9 @@ class MentorLlmPanelTest(unittest.TestCase):
                     'name="question"', '<label for="mentor-question">',
                     'action="/mentor-clear"', "data-mentor-facts",
                     "Fatos consultados", "context_sha256",
+                    'action="/mentor-intent"',
+                    'data-mentor-bridge="coordinator"',
+                    "Salvar intenção na Mesa de Decisões",
                     "Perguntar ao mentor", "Limpar conversa"):
                 self.assertIn(needle, html, needle)
             self.assertNotIn("<script>alert(1)</script>", html)
@@ -2761,7 +2767,7 @@ class MentorLlmPanelTest(unittest.TestCase):
                               'action="/resume', 'action="/set-',
                               'action="/archive', 'data-result-file'):
                 self.assertNotIn(forbidden, panel_part)
-            self.assertEqual(panel_part.count("<form"), 2)
+            self.assertEqual(panel_part.count("<form"), 3)
             room = coord_panel._agent_scene(
                 snap, project, decisions=self._decisions())
             self.assertIn("data-mentor-panel", room)
@@ -2819,6 +2825,45 @@ class MentorLlmPanelTest(unittest.TestCase):
             self.assertIn("LLM ligado", html)
             self.assertIn("mensagens hoje 0/2", html)
             self.assertIn("tokens 0/20 mil", html)
+
+    def test_mentor_brief_includes_coordinator_explain_state(self):
+        import coord_mentor
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            project = self._project(root)
+            state = pathlib.Path(project["state_dir"])
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {}, "evaluations": []}))
+            (state / "proposals").mkdir(parents=True, exist_ok=True)
+            (state / "proposals" / "p.json").write_text(json.dumps({
+                "action": "propose",
+                "mission": {
+                    "mission_id": "MISS-PROP-001", "agent": "A",
+                    "paths": ["docs/operations/X.md"], "risk": "low",
+                    "task_type": "diagnostico-docs",
+                    "coordinator": {
+                        "item_id": "BL-115", "stage": "diagnostico",
+                        "cycle_id": "BL-115-ciclo-1", "step": 1},
+                },
+                "reason": "proposta de teste",
+            }))
+            brief = coord_panel.mentor_brief(
+                {"pending_decisions": [], "results": []}, project=project,
+                result=None, decisions=[], config=self._config())
+            coord = brief["coordinator"]
+            self.assertTrue(coord["ok"])
+            self.assertEqual(coord["mode"], "coordinator_explain_state")
+            self.assertTrue(coord["read_only"])
+            self.assertEqual(coord["counts"]["pending_proposals"], 1)
+            self.assertEqual(coord["proposals"][0]["mission_id"],
+                             "MISS-PROP-001")
+            self.assertIn("Proposta gerada pelo coordenador",
+                          coord["proposals"][0]["why"])
+            self.assertIn("Proposta gerada pelo coordenador", brief["why"])
+            self.assertEqual(brief["context_sha256"],
+                             coord_mentor.context_sha256(brief))
+            blob = json.dumps(brief, ensure_ascii=False)
+            self.assertNotIn(str(root), blob)
 
     def test_mentor_async_popen_and_clear_helpers(self):
         from unittest import mock
@@ -2879,6 +2924,366 @@ class MentorLlmPanelTest(unittest.TestCase):
                      (state / "approvals.jsonl").read_text().splitlines()]
             self.assertEqual(audit[-1]["action"], "mentor_clear")
 
+
+
+class MentorBridgeTest(unittest.TestCase):
+    def setUp(self):
+        import coord_mentor
+        self.coord_mentor = coord_mentor
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = pathlib.Path(self.tmp.name)
+        self.repo = self.root / "repo"
+        (self.repo / "docs" / "operations").mkdir(parents=True)
+        (self.repo / "docs" / "operations" / "AGENT_KERNEL.md").write_text(
+            "# Kernel\n", encoding="utf-8")
+        (self.repo / "docs" / "operations" / "X.md").write_text(
+            "# X\n", encoding="utf-8")
+        (self.repo / "app" / "src").mkdir(parents=True)
+        (self.repo / "app" / "src" / "Foo.kt").write_text(
+            "class Foo\n", encoding="utf-8")
+        self.state = self.root / "state-bt"
+        (self.state / "dispatcher").mkdir(parents=True)
+        (self.state / "proposals").mkdir()
+        (self.state / "queue").mkdir()
+        self.state_file = self.state / "dispatcher" / "state.json"
+        self.auto_file = self.state / "dispatcher" / "auto.json"
+        self.write_auto()
+        self.state_file.write_text(json.dumps({
+            "missions": {}, "evaluations": [], "model_limits": {}}))
+        self.project = {
+            "id": "bt", "name": "Better Talker", "monogram": "BT",
+            "color": "#3b82f6", "repo_path": str(self.repo),
+            "state_dir": str(self.state), "github": "",
+            "backlog_path": "docs/operations/BACKLOG.md",
+            "capabilities": {"automation": True, "actions": True,
+                             "budget": True},
+        }
+
+    def write_auto(self, **overrides):
+        cfg = {
+            "enabled": True, "workers": 2,
+            "max_missions_per_day": 10,
+            "max_tokens_per_day": 500_000,
+            "max_paid_cost_per_day": 0.5,
+            "mentor_enabled": True,
+        }
+        cfg.update(overrides)
+        self.auto_file.write_text(json.dumps(cfg), encoding="utf-8")
+        return cfg
+
+    def mission(self, mission_id="MISS-INT-001", *,
+                paths=None, agent="A", instructions=None,
+                execution_profile="docs", model_ref=None,
+                paid_criterion=None, paid_justification=None):
+        mission = {
+            "mission_id": mission_id,
+            "agent": agent,
+            "worktree": str(self.repo),
+            "scope": "Atualizar a documentação de teste",
+            "instructions": instructions or (
+                "Atualize docs/operations/X.md com cuidado; sem commit, "
+                "sem push, sem PR, sem merge, sem schema/TRUST/release."),
+            "task_type": "diagnostico-docs",
+            "authorization_reference": "autorizacao-teste",
+            "question_policy": "allow",
+            "question_auto_answer": "off",
+            "execution_profile": execution_profile,
+            "permission_profile": "read_only",
+            "paths": list(paths or ["docs/operations/X.md"]),
+            "coordinator": {
+                "cycle_id": "BL-777-ciclo-1", "item_id": "BL-777",
+                "stage": "diagnostico", "step": 1},
+        }
+        if model_ref:
+            mission["model_ref"] = model_ref
+        if paid_criterion:
+            mission["paid_criterion"] = paid_criterion
+        if paid_justification:
+            mission["paid_justification"] = paid_justification
+        return mission
+
+    def write_proposal(self, mission, name="p-intent.json"):
+        data = {
+            "action": "propose", "proposal_id": "prop-" + mission["mission_id"],
+            "mission": mission, "reason": "proposta de teste",
+            "item_id": "BL-777", "stage": "diagnostico",
+            "cycle_id": "BL-777-ciclo-1",
+        }
+        path = self.state / "proposals" / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return path
+
+    def create_intent(self, mission=None, *, text="Intenção de teste",
+                      proposal_file="", item_id="", paths=""):
+        result = coord_panel.mentor_intent_create(
+            state_dir=self.state, project_id="bt", text=text,
+            proposal_file=proposal_file, item_id=item_id, paths=paths,
+            mission=mission, project=self.project, repo=self.repo)
+        self.assertTrue(result.get("ok"), result)
+        return result
+
+    def test_intent_decision_forward_proposal_dedup_and_audit(self):
+        import hashlib
+        mission = self.mission()
+        intent = self.create_intent(mission)
+        intent_file = (self.coord_mentor.intents_dir(self.state) /
+                       intent["file"])
+        self.assertTrue(intent_file.is_file())
+        self.assertEqual(intent_file.stat().st_mode & 0o777, 0o600)
+        decisions = coord_panel.pending_decisions(
+            self.state, allowed=True, project_id="bt")
+        cards = [d for d in decisions if d.get("kind") == "mentor_intent"]
+        self.assertEqual(len(cards), 1)
+        card = cards[0]
+        self.assertEqual(card["action"], "forward")
+        self.assertIn("forward", card["actions"])
+        self.assertEqual(card["target"]["intent_id"], intent["intent_id"])
+        self.assertEqual(card["severity"], "warn")
+        html = coord_panel._decisions_block(
+            {"paused": False}, decisions, allowed=True)
+        self.assertIn('action="/mentor-forward"', html)
+        self.assertIn('data-confirm="', html)
+        self.assertIn("Encaminhar ao coordenador", html)
+        self.assertIn(intent["intent_id"], html)
+        self.assertIn("askConfirm", coord_panel.PAGE_JS)
+        # não muta state.json; nada na fila
+        state_before = hashlib.sha256(self.state_file.read_bytes()).hexdigest()
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["state"], "PROPOSAL_CREATED")
+        self.assertFalse(result["enqueued"])
+        self.assertEqual(result["mission_id"], "MISS-INT-001")
+        proposal_path = pathlib.Path(result["proposal_file"])
+        self.assertTrue(proposal_path.is_file())
+        self.assertEqual(proposal_path.parent, self.state / "proposals")
+        proposal = json.loads(proposal_path.read_text())
+        self.assertEqual(proposal["action"], "propose")
+        self.assertEqual(proposal["mission"]["mission_id"], "MISS-INT-001")
+        self.assertEqual(proposal["mission"]["risk"], "low")
+        self.assertEqual(list((self.state / "queue").glob("*.json")), [])
+        self.assertEqual(
+            hashlib.sha256(self.state_file.read_bytes()).hexdigest(),
+            state_before)
+        stored_intent = json.loads(intent_file.read_text())
+        self.assertEqual(stored_intent["status"], "forwarded")
+        self.assertEqual(stored_intent["mission_id"], "MISS-INT-001")
+        self.assertEqual(stored_intent["proposal_name"],
+                         proposal_path.name)
+        self.assertEqual(coord_panel._mentor_intents_for_project(
+            self.state, "bt"), [])
+        decisions = coord_panel.pending_decisions(
+            self.state, allowed=True, project_id="bt")
+        self.assertFalse(any(d.get("kind") == "mentor_intent"
+                             for d in decisions))
+        self.assertTrue(any(d.get("kind") == "proposal"
+                            for d in decisions))
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        records = [row for row in audit
+                   if row.get("action") == "mentor_forward"]
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual(record["authorized_by"], "painel")
+        self.assertEqual(record["intent_id"], intent["intent_id"])
+        self.assertEqual(record["mission_id"], "MISS-INT-001")
+        self.assertEqual(record["proposal_name"], proposal_path.name)
+        self.assertFalse(record["enqueued"])
+        self.assertEqual(record["risk"], "low")
+        # reencaminhar dedup: não cria segunda proposta nem auditoria
+        again = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertFalse(again["ok"])
+        self.assertIn("dedup", again["error"])
+        self.assertEqual(len(list((self.state / "proposals").glob("*.json"))),
+                         1)
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        self.assertEqual(len([r for r in audit
+                              if r.get("action") == "mentor_forward"]), 1)
+        # nova intenção para a mesma missão também deduplica
+        second = self.create_intent(mission, text="Outra redação")
+        dedup = coord_panel.mentor_forward(
+            self.state, "bt", second["intent_id"], repo=self.repo)
+        self.assertFalse(dedup["ok"])
+        self.assertIn("dedup", dedup["error"])
+        self.assertEqual(len(list((self.state / "proposals").glob("*.json"))),
+                         1)
+        # intenção existente (proposta já registrada) é validada e marcada
+        mission2 = self.mission("MISS-INT-002")
+        proposal_file = self.write_proposal(mission2, "p-intent2.json")
+        third = self.create_intent(text="Encaminhar proposta existente",
+                                   proposal_file=proposal_file.name)
+        before_files = sorted(p.name for p in (self.state / "proposals")
+                              .glob("*.json"))
+        forwarded3 = coord_panel.mentor_forward(
+            self.state, "bt", third["intent_id"], repo=self.repo)
+        self.assertTrue(forwarded3["ok"], forwarded3)
+        self.assertEqual(forwarded3["proposal_name"], proposal_file.name)
+        self.assertEqual(sorted(p.name for p in (self.state / "proposals")
+                                .glob("*.json")), before_files)
+        self.assertEqual(list((self.state / "queue").glob("*.json")), [])
+
+    def test_forward_validations_gates_leave_intent_pending(self):
+        import hashlib
+        self.write_auto()
+        intent = self.create_intent(self.mission("MISS-GATE-001"))
+        # PAUSED raiz e dispatcher
+        (self.state / "PAUSED").write_text("pausado\n")
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("PAUSED", result["error"])
+        (self.state / "PAUSED").unlink()
+        (self.state / "dispatcher" / "PAUSED").write_text("pausado\n")
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("PAUSED", result["error"])
+        (self.state / "dispatcher" / "PAUSED").unlink()
+        # Fase 2 desligada e orçamento diário
+        self.write_auto(enabled=False)
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("Fase 2 desligada", result["error"])
+        self.write_auto(max_missions_per_day=0)
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("orçamento diário", result["error"])
+        self.write_auto()
+        # validate_mission
+        bad = self.create_intent({"mission_id": "MISS-BAD-001"},
+                                 text="missão inválida")
+        result = coord_panel.mentor_forward(
+            self.state, "bt", bad["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("validate_mission", result["error"])
+        # classify_risk high
+        high = self.create_intent(
+            self.mission("MISS-HIGH-001", paths=["app/src/Foo.kt"],
+                         execution_profile="code"), text="risco alto")
+        result = coord_panel.mentor_forward(
+            self.state, "bt", high["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("classify_risk", result["error"])
+        # ESCALATION_KEYWORDS no texto da intenção
+        escalation = self.create_intent(
+            self.mission("MISS-ESC-001"), text="Quero decidir o merge")
+        result = coord_panel.mentor_forward(
+            self.state, "bt", escalation["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("escalação", result["error"])
+        # D-014 modelo pago
+        paid = self.create_intent(
+            self.mission("MISS-PAID-001",
+                         model_ref="opencode-go/deepseek-v4.1-flash#high",
+                         paid_criterion="qualidade",
+                         paid_justification="teste"),
+            text="modelo pago")
+        result = coord_panel.mentor_forward(
+            self.state, "bt", paid["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("pago/override D-014", result["error"])
+        # WIP: agente ativo igual em outra missão
+        (self.state_file).write_text(json.dumps({
+            "missions": {
+                "MISS-ACT-001": {
+                    "mission_id": "MISS-ACT-001", "state": "RUNNING",
+                    "agent": "A", "paths": ["docs/operations/OTHER.md"],
+                    "worktree": str(self.repo / "worktrees" / "worker-1"),
+                },
+            },
+            "evaluations": [], "model_limits": {}}))
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("WIP", result["error"])
+        # trava por paths: missão ativa escritora no mesmo path
+        (self.state_file).write_text(json.dumps({
+            "missions": {
+                "MISS-ACT-002": {
+                    "mission_id": "MISS-ACT-002", "state": "RUNNING",
+                    "agent": "B", "permission_profile": "declared",
+                    "permissions": [
+                        {"action": "*", "resource": "*",
+                         "effect": "deny"},
+                        {"action": "edit",
+                         "resource": "docs/operations/X.md",
+                         "effect": "allow"}],
+                    "paths": ["docs/operations/X.md"],
+                    "worktree": str(self.repo / "worktrees" / "worker-2"),
+                },
+            },
+            "evaluations": [], "model_limits": {}}))
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertFalse(result["ok"])
+        self.assertIn("trava por paths", result["error"])
+        # todas as recusas preservam a intenção pendente, sem proposta,
+        # sem fila e sem auditoria mentor_forward
+        pending = coord_panel._mentor_intents_for_project(self.state, "bt")
+        ids = {item["intent_id"] for item in pending}
+        for item in (intent, bad, high, escalation, paid):
+            self.assertIn(item["intent_id"], ids)
+        self.assertEqual(list((self.state / "proposals").glob("*.json")), [])
+        self.assertEqual(list((self.state / "queue").glob("*.json")), [])
+        self.assertFalse((self.state / "approvals.jsonl").exists())
+        # limpa o estado ativo; agora o caminho feliz funciona
+        self.state_file.write_text(json.dumps({
+            "missions": {}, "evaluations": [], "model_limits": {}}))
+        before_success = hashlib.sha256(
+            self.state_file.read_bytes()).hexdigest()
+        ok = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo)
+        self.assertTrue(ok["ok"], ok)
+        self.assertEqual(len(list((self.state / "proposals").glob("*.json"))),
+                         1)
+        self.assertEqual(list((self.state / "queue").glob("*.json")), [])
+        self.assertEqual(
+            hashlib.sha256(self.state_file.read_bytes()).hexdigest(),
+            before_success)
+
+
+    def test_forward_by_backlog_item_uses_coordinator_proposal(self):
+        backlog = self.repo / "docs" / "operations" / "BACKLOG.md"
+        backlog.write_text(
+            "# BACKLOG\n\n"
+            "### BL-777 — Guia de operação\n\n"
+            "- **Tipo/prioridade:** docs · P2\n"
+            "- **Paths prováveis:** `docs/operations/X.md`\n"
+            "- **Critério de aceite:** guia atualizado.\n"
+            "- **Estado/próxima ação:** `pronto` — diagnóstico.\n"
+            "- **Decisão de Guilherme:** só o merge.\n",
+            encoding="utf-8")
+        intent = self.create_intent(
+            text="Quero que o coordenador proponha a próxima etapa do "
+                 "guia de operação",
+            item_id="BL-777")
+        result = coord_panel.mentor_forward(
+            self.state, "bt", intent["intent_id"], repo=self.repo,
+            backlog_path=str(backlog))
+        self.assertTrue(result["ok"], result)
+        proposal_path = pathlib.Path(result["proposal_file"])
+        self.assertTrue(proposal_path.is_file())
+        proposal = json.loads(proposal_path.read_text())
+        self.assertEqual(proposal["action"], "propose")
+        self.assertEqual(proposal["mission"]["coordinator"]["item_id"],
+                         "BL-777")
+        self.assertEqual(proposal["mission"]["execution_profile"], "docs")
+        self.assertEqual(proposal["mission"]["risk"], "low")
+        self.assertEqual(proposal["mission"]["paths"],
+                         ["docs/operations/X.md"])
+        self.assertEqual(list((self.state / "queue").glob("*.json")), [])
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        record = [r for r in audit
+                  if r.get("action") == "mentor_forward"][-1]
+        self.assertEqual(record["item_id"], "BL-777")
+        self.assertEqual(record["mission_id"], result["mission_id"])
+        self.assertFalse(record["enqueued"])
 
 
 class HandlerHttpTest(unittest.TestCase):
@@ -3534,6 +3939,111 @@ class HandlerHttpTest(unittest.TestCase):
         status, data = self.post_json("/mentor-clear", {"project": "ha"})
         self.assertFalse(data["ok"])
         self.assertIn("somente leitura", data["message"])
+
+
+    def test_mentor_intent_and_forward_endpoints_and_readonly_project(self):
+        import hashlib
+        repo_bt = self.root / "repo-bt"
+        (repo_bt / "docs" / "operations").mkdir(parents=True, exist_ok=True)
+        (repo_bt / "docs" / "operations" / "AGENT_KERNEL.md").write_text(
+            "# Kernel\n", encoding="utf-8")
+        (repo_bt / "docs" / "operations" / "X.md").write_text(
+            "# X\n", encoding="utf-8")
+        mission = {
+            "mission_id": "MISS-HTTP-PROP-001", "agent": "C",
+            "worktree": str(repo_bt),
+            "scope": "Atualizar documentação de teste",
+            "instructions": (
+                "Atualize docs/operations/X.md; sem commit, sem push, "
+                "sem PR, sem merge, sem schema/TRUST/release."),
+            "task_type": "diagnostico-docs",
+            "authorization_reference": "autorizacao-teste",
+            "question_policy": "allow", "question_auto_answer": "off",
+            "execution_profile": "docs", "permission_profile": "read_only",
+            "paths": ["docs/operations/X.md"],
+            "coordinator": {"item_id": "BL-777", "stage": "diagnostico",
+                            "cycle_id": "BL-777-ciclo-1", "step": 1},
+        }
+        proposal_file = self.state / "proposals" / "p-http.json"
+        proposal_file.write_text(json.dumps({
+            "action": "propose", "proposal_id": "prop-http",
+            "mission": mission, "reason": "proposta de teste",
+        }), encoding="utf-8")
+        state_before = hashlib.sha256(
+            (self.state / "dispatcher" / "state.json").read_bytes()).hexdigest()
+        status, data = self.post_json("/mentor-intent", {
+            "project": "bt", "text": "Encaminhar a decisão do mentor",
+            "proposal_file": "p-http.json"})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertIn("Intenção registrada", data["message"])
+        import coord_mentor
+        intents = coord_mentor.read_intents(self.state, "bt",
+                                            status="pending")
+        self.assertEqual(len(intents), 1)
+        intent_id = intents[0]["intent_id"]
+        status, body = self.get("/api/decisions?project=bt")
+        decisions = json.loads(body)
+        card = [item for item in decisions["items"]
+                if item.get("kind") == "mentor_intent"]
+        self.assertEqual(len(card), 1)
+        self.assertEqual(card[0]["target"]["intent_id"], intent_id)
+        self.assertEqual(card[0]["action"], "forward")
+        self.assertGreaterEqual(decisions["attention_count"], 1)
+        status, body = self.get("/api/mentor?project=bt")
+        payload = json.loads(body)
+        self.assertEqual(len(payload["mentor"]["intents"]), 1)
+        self.assertEqual(
+            payload["mentor"]["intents"][0]["intent_id"], intent_id)
+        coord = payload["mentor"]["context"]["coordinator"]
+        self.assertEqual(coord["mode"], "coordinator_explain_state")
+        self.assertTrue(coord["read_only"])
+        self.assertGreaterEqual(coord["counts"]["pending_proposals"], 1)
+        status, body = self.get("/?project=bt")
+        self.assertIn('action="/mentor-intent"', body)
+        self.assertIn("data-mentor-bridge", body)
+        self.assertIn('action="/mentor-forward"', body)
+        self.assertIn("Encaminhar ao coordenador", body)
+        self.assertIn("data-confirm=", body)
+        self.assertIn("askConfirm", coord_panel.PAGE_JS)
+        # encaminhar cria/valida proposta, não enfileira e audita
+        status, data = self.post_json("/mentor-forward", {
+            "project": "bt", "intent_id": intent_id})
+        self.assertEqual(status, 200)
+        self.assertTrue(data["ok"])
+        self.assertIn("Intenção encaminhada ao coordenador", data["message"])
+        self.assertIn("p-http.json", data["message"])
+        self.assertIn("nada enfileirado", data["message"])
+        self.assertEqual(
+            hashlib.sha256((self.state / "dispatcher" / "state.json")
+                           .read_bytes()).hexdigest(),
+            state_before)
+        self.assertEqual(list((self.state / "queue").glob("*.json")), [])
+        audit = [json.loads(line) for line in
+                 (self.state / "approvals.jsonl").read_text().splitlines()]
+        self.assertEqual(audit[-1]["action"], "mentor_forward")
+        self.assertEqual(audit[-1]["intent_id"], intent_id)
+        self.assertFalse(audit[-1]["enqueued"])
+        stored = coord_mentor.load_intent(self.state, "bt", intent_id)
+        self.assertEqual(stored["status"], "forwarded")
+        # dedup no segundo clique
+        status, data = self.post_json("/mentor-forward", {
+            "project": "bt", "intent_id": intent_id})
+        self.assertFalse(data["ok"])
+        self.assertIn("dedup", data["message"])
+        # projeto somente leitura e intenção inexistente
+        status, data = self.post_json("/mentor-intent", {
+            "project": "ha", "text": "oi"})
+        self.assertFalse(data["ok"])
+        self.assertIn("somente leitura", data["message"])
+        status, data = self.post_json("/mentor-forward", {
+            "project": "ha", "intent_id": intent_id})
+        self.assertFalse(data["ok"])
+        self.assertIn("somente leitura", data["message"])
+        status, data = self.post_json("/mentor-forward", {
+            "project": "bt", "intent_id": "mi-nao-existe"})
+        self.assertFalse(data["ok"])
+        self.assertIn("não encontrada", data["message"])
 
 
 class BackgroundAndActionsTest(unittest.TestCase):

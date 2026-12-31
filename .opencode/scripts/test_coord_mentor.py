@@ -522,5 +522,94 @@ class AskTest(MentorTestBase):
         self.assertFalse(mentor.session_path(self.root, "bt").exists())
 
 
+class IntentTest(MentorTestBase):
+    def test_create_intent_sanitized_0600_dedup_and_read_non_mutating(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh = pathlib.Path(tmp) / "state"
+            self.assertEqual(mentor.read_intents(fresh, "bt"), [])
+            self.assertFalse((fresh / "mentor").exists())
+            self.assertIsNone(mentor.load_intent(fresh, "bt", "mi-inexistente"))
+            self.assertFalse((fresh / "mentor").exists())
+        state_before = hashlib.sha256(self.state_file.read_bytes()).hexdigest()
+        view = mentor.create_intent(
+            self.root, "bt",
+            "Quero avaliar a proposta password=hunter2 em /home/alguem/x",
+            item_id="BL-115",
+            paths="docs/operations/X.md /tmp/state/worktree/y.kt",
+            worktree=str(self.worktree),
+            source={"question": "token=tok-123 /home/alguem/q",
+                    "answer": "Bearer abc123 resposta",
+                    "asked_at": "2026-12-31T10:00:00Z",
+                    "model_ref": "opencode/muse-ember-1.1-free#high",
+                    "context_sha256": "c" * 64,
+                    "password": "drop"})
+        self.assertEqual(view["kind"], "mentor_intent")
+        self.assertEqual(view["status"], "pending")
+        self.assertEqual(view["project_id"], "bt")
+        self.assertEqual(view["item_id"], "BL-115")
+        self.assertFalse(view["dedup"])
+        path = mentor.intents_dir(self.root) / view["file"]
+        self.assertTrue(path.is_file())
+        self.assertEqual(path.parent, self.root / "mentor" / "intents")
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        blob = path.read_text()
+        self.assertNotIn("hunter2", blob)
+        self.assertNotIn("tok-123", blob)
+        self.assertNotIn("abc123", blob)
+        self.assertNotIn("/home/alguem", blob)
+        self.assertNotIn("/tmp/state", blob)
+        self.assertNotIn("password", blob)
+        loaded = mentor.load_intent(self.root, "bt", view["intent_id"])
+        self.assertEqual(loaded["intent_id"], view["intent_id"])
+        by_file = mentor.load_intent(self.root, "bt", view["file"])
+        self.assertEqual(by_file["intent_id"], view["intent_id"])
+        rows = mentor.read_intents(self.root, "bt", status="pending")
+        self.assertEqual(len(rows), 1)
+        # dedup: mesma intenção pendente não cria segundo arquivo
+        again = mentor.create_intent(
+            self.root, "bt",
+            "Quero avaliar a proposta password=hunter2 em /home/alguem/x",
+            item_id="BL-115",
+            paths="docs/operations/X.md /tmp/state/worktree/y.kt",
+            worktree=str(self.worktree))
+        self.assertTrue(again["dedup"])
+        self.assertEqual(again["intent_id"], view["intent_id"])
+        self.assertEqual(len(list((self.root / "mentor" / "intents")
+                                  .glob("*.json"))), 1)
+        self.assertEqual(
+            hashlib.sha256(self.state_file.read_bytes()).hexdigest(),
+            state_before)
+        # arquivo de estado/usage não são tocados ao criar intenção
+        self.assertFalse((self.root / "mentor" / "usage.json").exists())
+
+    def test_mark_intent_preserves_evidence_and_rejects_bad_ids(self):
+        view = mentor.create_intent(
+            self.root, "bt", "Encaminhar ideia", item_id="BL-115")
+        updated = mentor.mark_intent(
+            self.root, "bt", view["intent_id"], status="forwarded",
+            mission_id="MISS-X-001", proposal_file="proposal.json")
+        self.assertEqual(updated["status"], "forwarded")
+        self.assertEqual(updated["mission_id"], "MISS-X-001")
+        self.assertTrue((mentor.intents_dir(self.root) / view["file"]).is_file())
+        self.assertEqual(mentor.read_intents(self.root, "bt",
+                                             status="pending"), [])
+        all_rows = mentor.read_intents(self.root, "bt")
+        self.assertEqual(len(all_rows), 1)
+        self.assertEqual(all_rows[0]["status"], "forwarded")
+        with self.assertRaises(mentor.MentorError):
+            mentor.create_intent(self.root, "../fora", "x")
+        with self.assertRaises(mentor.MentorError):
+            mentor.create_intent(self.root, "bt", "x", item_id="../ruim")
+        with self.assertRaises(mentor.MentorError):
+            mentor.create_intent(self.root, "bt", "   ")
+        with self.assertRaises(mentor.MentorError):
+            mentor.mark_intent(self.root, "bt", "mi-nao-existe",
+                               status="forwarded")
+        # clear_session não apaga intenções (evidência permanece)
+        archived = mentor.clear_session(self.root, "bt")
+        self.assertTrue(archived["ok"])
+        self.assertTrue((mentor.intents_dir(self.root) / view["file"]).is_file())
+
+
 if __name__ == "__main__":
     unittest.main()

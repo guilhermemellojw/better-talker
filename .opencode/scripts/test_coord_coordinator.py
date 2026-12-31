@@ -578,5 +578,154 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(queued["execution_profile"], "code")
 
 
+class ExplainStateTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.worktree = os.path.join(self.tmp.name, "wt")
+        os.makedirs(os.path.join(self.worktree, "docs", "operations"))
+        os.makedirs(os.path.join(self.worktree, "src"))
+        with open(os.path.join(self.worktree, disp.KERNEL_REL), "w") as fh:
+            fh.write("# Kernel\n")
+        with open(os.path.join(self.worktree, "src", "Leitura.kt"),
+                  "w") as fh:
+            fh.write("class Leitura\n")
+        self.backlog = os.path.join(
+            self.worktree, "docs", "operations", "BACKLOG.md")
+        with open(self.backlog, "w", encoding="utf-8") as fh:
+            fh.write(BACKLOG)
+        self.queue = os.path.join(self.tmp.name, "queue")
+        os.makedirs(self.queue)
+        self.state_dir = os.path.join(self.tmp.name, "dispatcher")
+        os.makedirs(self.state_dir)
+        self.state = os.path.join(self.state_dir, "state.json")
+        self.results = os.path.join(self.tmp.name, "results")
+
+    def enable_phase2(self):
+        with open(os.path.join(self.state_dir, "auto.json"), "w") as fh:
+            json.dump({"enabled": True, "max_missions_per_day": 6,
+                       "max_tokens_per_day": 500000,
+                       "max_paid_cost_per_day": 0}, fh)
+
+    def propose(self, **kw):
+        return coord.propose_next(
+            backlog_path=self.backlog, state_path=self.state,
+            queue_dir=self.queue, **kw)
+
+    def record(self, mission_id, *, stage, agent="A", state="COMPLETED",
+               text=None, step=1, author=None):
+        coordinator = {"cycle_id": "BL-098-ciclo-1", "item_id": "BL-098",
+                       "stage": stage, "step": step}
+        if author:
+            coordinator["author_agent"] = author
+        record = {
+            "mission_id": mission_id, "agent": agent,
+            "worktree": self.worktree, "task_type": f"{stage}-produto",
+            "state": state, "attempt": 1, "paths": ["src/Leitura.kt"],
+            "coordinator": coordinator,
+            "result": {"message_id": "msg_1",
+                       "text": text or f"RESULTADO {mission_id}\nok"},
+            "model": {"ref": "opencode/hy4-flash-free"},
+            "session_id": "ses_1",
+        }
+        current = disp.load_state(self.state) \
+            if os.path.exists(self.state) else {
+                "missions": {}, "evaluations": [], "model_limits": {}}
+        current["missions"][mission_id] = record
+        disp._write_state(self.state, current)
+        return record
+
+    def test_explain_state_is_read_only_and_explains_pending_proposals(self):
+        proposal = self.propose()
+        self.assertEqual(proposal["action"], "propose", proposal)
+        proposal_file = coord.write_proposal(self.state, proposal)
+        ready_file = os.path.join(self.tmp.name, "proposals",
+                                  "pronto-para-pr-BL-098.json")
+        with open(ready_file, "w", encoding="utf-8") as fh:
+            json.dump({"action": "pronto_para_pr", "item_id": "BL-098",
+                       "cycle_id": "BL-098-ciclo-1",
+                       "reason": "revisão aprovada"}, fh)
+        state_before = open(self.state, "rb").read() if \
+            os.path.exists(self.state) else b""
+        entries_before = sorted(os.path.relpath(os.path.join(dp, fn),
+                                                 self.tmp.name)
+                                for dp, _dn, fns in os.walk(self.tmp.name)
+                                for fn in fns)
+        out = coord.explain_state(self.state, backlog_path=self.backlog)
+        self.assertTrue(out["ok"])
+        self.assertEqual(out["mode"], "coordinator_explain_state")
+        self.assertTrue(out["read_only"])
+        self.assertFalse(out["autonomy"])
+        self.assertFalse(out["config"]["auto_enqueue"])
+        self.assertEqual(out["counts"]["pending_proposals"], 1)
+        self.assertEqual(out["counts"]["ready_for_pr"], 1)
+        pending = [item for item in out["proposals"]
+                   if item["status"] == "pending_approval"]
+        self.assertEqual(len(pending), 1)
+        self.assertEqual(pending[0]["mission_id"],
+                         proposal["mission"]["mission_id"])
+        self.assertEqual(pending[0]["item_id"], "BL-098")
+        self.assertIn("Proposta gerada pelo coordenador",
+                      pending[0]["why"])
+        self.assertIn("Aprovar", pending[0]["human_decision"])
+        ready = [item for item in out["proposals"]
+                 if item["status"] == "ready_for_pr"]
+        self.assertEqual(len(ready), 1)
+        self.assertIn("pronto_para_pr", ready[0]["why"])
+        joined = " ".join(out["explanation"])
+        self.assertIn("proposta aprovada", joined)
+        self.assertIn("auto_enqueue desligado", joined)
+        self.assertIn("Decisão humana", joined)
+        # somente leitura: nenhum arquivo/dir novo e state.json intacto
+        entries_after = sorted(os.path.relpath(os.path.join(dp, fn),
+                                               self.tmp.name)
+                               for dp, _dn, fns in os.walk(self.tmp.name)
+                               for fn in fns)
+        self.assertEqual(entries_after, entries_before)
+        if os.path.exists(self.state):
+            self.assertEqual(open(self.state, "rb").read(), state_before)
+        self.assertEqual(os.path.basename(proposal_file),
+                         pending[0]["file"])
+        # caminho absoluto do host não vaza no payload
+        blob = json.dumps(out, ensure_ascii=False)
+        self.assertNotIn(self.tmp.name, blob)
+        # depois de aprovada/enfileirada, explain_state mostra queued
+        self.enable_phase2()
+        coord.approve_proposal(proposal_file, queue_dir=self.queue,
+                               state_path=self.state)
+        out2 = coord.explain_state(self.state, backlog_path=self.backlog)
+        queued = [item for item in out2["proposals"]
+                  if item["mission_id"] ==
+                  proposal["mission"]["mission_id"]]
+        self.assertEqual(queued[0]["status"], "queued")
+        self.assertEqual(out2["counts"]["pending_proposals"], 0)
+        self.assertEqual(out2["counts"]["queued"], 1)
+        self.assertIn("já está na fila", queued[0]["human_decision"])
+
+    def test_explain_state_paused_active_cycles_and_no_dir_creation(self):
+        self.enable_phase2()
+        record = self.record("MISS-RUN-001", stage="diagnostico",
+                             state="RUNNING")
+        with open(os.path.join(self.state_dir, "PAUSED"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("pausado\n")
+        out = coord.explain_state(self.state, backlog_path=self.backlog)
+        self.assertTrue(out["paused"])
+        self.assertEqual(out["counts"]["active_missions"], 1)
+        self.assertEqual(out["active_missions"][0]["mission_id"],
+                         "MISS-RUN-001")
+        self.assertIn("PAUSED presente", " ".join(out["explanation"]))
+        self.assertEqual(len(out["cycles"]), 1)
+        self.assertEqual(out["cycles"][0]["cycle_id"],
+                         "BL-098-ciclo-1")
+        self.assertIn("max_missions", out["cycles"][0])
+        missing = os.path.join(self.tmp.name, "nao-existe", "dispatcher",
+                               "state.json")
+        empty = coord.explain_state(missing)
+        self.assertTrue(empty["ok"])
+        self.assertEqual(empty["counts"]["missions"], 0)
+        self.assertFalse(os.path.exists(os.path.dirname(missing)))
+
+
 if __name__ == "__main__":
     unittest.main()
