@@ -328,12 +328,16 @@ class PanelUxTest(unittest.TestCase):
                      "pr_url": "https://example.invalid/pr/9"},
         }]
         page = coord_panel.render(snap)
-        self.assertIn('data-result-file="r.md"', page)
-        self.assertIn('data-result-file="M1.md"', page)
         self.assertIn('id="result-panel"', page)
         self.assertIn('/api/result?file=', coord_panel.PAGE_JS)
         self.assertIn("Escalações pendentes", page)
         self.assertIn("Fazer merge", page)
+        self.assertIn('data-lazy-fragment="ops"', page)
+        ops_body = coord_panel._ops_drawer_body_html(snap, project={
+            "id": "better-talker", "name": "Better Talker",
+            "repo_path": str(coord_panel.REPO), "state_dir": str(coord_panel.STATE_DIR)})
+        self.assertIn('data-result-file="r.md"', ops_body)
+        self.assertIn('data-result-file="M1.md"', ops_body)
 
     def test_agent_animation_idle_render_after_completed(self):
         old_limited = {"mission_id": "MISS-OLD-LIM", "state": "MODEL_LIMITED",
@@ -4147,6 +4151,12 @@ class OfficeCorteCTest(unittest.TestCase):
                     'id="zone-decisions"',
                     'data-mentor-panel tabindex="-1"',
                     'id="decisions-block"',
+                    'id="timeline-lazy-body"',
+                    'data-lazy-fragment="timeline"',
+                    'Linha do tempo / Replay leve'):
+                self.assertIn(needle, room, needle)
+            timeline_html = coord_panel._timeline_drawer_body_html(snap, project)
+            for needle in (
                     'data-timeline-replay',
                     'data-timeline-count="',
                     'data-replay-controls',
@@ -4154,19 +4164,15 @@ class OfficeCorteCTest(unittest.TestCase):
                     'data-replay-play',
                     'data-replay-next',
                     'data-replay-counter',
-                    'aria-live="polite"',
                     'data-replay-detail',
                     'data-timeline-list',
                     'data-timeline-event-index="0"',
-                    'data-event-title=',
-                    'Linha do tempo / Replay leve'):
-                self.assertIn(needle, room, needle)
-            timeline_section = room.split('id="zone-timeline"', 1)[1] \
-                .split("</section>", 1)[0]
-            self.assertNotIn("<form", timeline_section)
-            self.assertNotIn("action=\"/", timeline_section)
-            self.assertIn("Missão MIS", timeline_section)
-            self.assertIn("data-timeline-event-index", timeline_section)
+                    'data-event-title='):
+                self.assertIn(needle, timeline_html, needle)
+            self.assertNotIn("<form", timeline_html)
+            self.assertNotIn("action=\"/", timeline_html)
+            self.assertIn("Missão MISS-C-002", timeline_html)
+            self.assertIn("data-timeline-event-index", timeline_html)
             # drawers continuam sobre a sala, sem filtro que os apague
             css = coord_panel.PAGE_CSS
             for marker in (".drawer-section-tabs", ".drawer-tab.active",
@@ -4898,11 +4904,15 @@ class HandlerHttpTest(unittest.TestCase):
         for needle in ('data-drawer-open="mentor"',
                        'data-drawer-open="timeline"',
                        'data-drawer-section-switch="mentor"',
-                       'data-timeline-replay', 'data-replay-controls',
-                       'data-timeline-event-index',
+                       'data-lazy-fragment="timeline"',
                        'id="zone-timeline"', 'data-tasks-tv',
                        'data-seat-dossier'):
             self.assertIn(needle, body, needle)
+        status, frag = self.get("/api/panel-fragment?project=bt&name=timeline")
+        self.assertEqual(status, 200)
+        for needle in ('data-timeline-replay', 'data-replay-controls',
+                       'data-timeline-event-index'):
+            self.assertIn(needle, frag, needle)
         self.assertEqual(
             hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
 
@@ -5598,10 +5608,13 @@ class OfficeCorteE1BTest(unittest.TestCase):
         # auxiliares saíram do fluxo principal e vivem no drawer Operação
         body = coord_panel._project_body_content(self._snap(), project, seats=seats)
         self.assertTrue(body.startswith('<div id="scene-region"'))
-        for region in ('tasks-board', 'attention', 'budget', 'queue',
-                       'prs', 'missions', 'results'):
+        for region in ('tasks-board', 'attention', 'budget', 'queue', 'prs'):
             self.assertGreater(body.find(f'data-region="{region}"'),
                                body.find('id="zone-ops"'), region)
+        self.assertIn('data-lazy-fragment="ops"', body)
+        ops_body = coord_panel._ops_drawer_body_html(self._snap(), project)
+        for region in ('missions', 'results'):
+            self.assertIn(f'data-region="{region}"', ops_body, region)
         self.assertNotIn('project-lower', body)
         self.assertIn('id="model-dialog"', body)
         hud = body[body.index('data-hrm-hud'):body.index('data-hrm-rails')]

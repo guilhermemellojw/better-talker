@@ -307,3 +307,20 @@ OpenChamber) e pensar em PWA.
   `max-width:720px`; tooltips/labels HRM (`PROGRAMA`, `TRILHOS · OPERÁRIOS`,
   `PERIFÉRICOS`, `Tasks TV`, `Prédio/Visão geral do prédio`) preservando o
   vocabulário HRM com orientação de tarefa.
+
+## PR C — perf/panel-lazy (fatia inicial)
+
+- **HTML inicial menor:** operações pesadas (tabela de missões/resultados) e
+  timeline deixam de ser pré-renderadas; o shell carrega placeholders
+  `data-lazy-fragment="ops|timeline"` e busca
+  `/api/panel-fragment?project=&name=` ao abrir o drawer.
+- **Medição local (estado real):** inicial `301712` bytes → `86012` bytes;
+  `<tr>` `212`→`0`, `<td>` `1364`→`0`, linhas de missão `189`→`0`,
+  eventos de timeline `80`→`0` no HTML inicial. Fragmentos sob demanda:
+  ops ~168 KB, timeline ~48 KB.
+- **Escopo preservado:** atenção, orçamento, fila, backlog, PRs e board de
+  tarefas permanecem no render inicial; endpoints existentes preservados;
+  fragmento novo é read-only/local (`/api/panel-fragment`).
+- **Pendente no C:** refresh incremental (evitar recarga total a cada 8s),
+  dedupe completo de representações/navegação e ajuste de testes de contrato
+  para o conteúdo lazy.

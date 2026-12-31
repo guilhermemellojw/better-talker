@@ -2535,7 +2535,6 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     tv_data = _tasks_tv_data(seats, today_data, coord_state)
     tv_html = _tasks_tv_html(tv_data)
     timeline_data = _timeline_events_for_page(snap, project)
-    timeline_html = _timeline_drawer_html(timeline_data)
     timeline_count = len(timeline_data.get("events") or [])
     for seat_index, seat in enumerate(seats):
         seat_id = str(seat.get("id") or "")
@@ -2775,9 +2774,7 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     backlog = _backlog_html(Path(repo_path)) if repo_path else ""
     attention = _attention_html(snap, project, include_decisions=False)
     prs = _prs_html(snap)
-    missions = _missions_html(snap)
-    missions_tools = _missions_tools(snap)
-    results = _results_html(snap, project_id)
+    # missões/resultados pesados: lazy-load via /api/panel-fragment?name=ops
     mission_count = len(snap.get("missions") or [])
     results_count = len(snap.get("results") or [])
     today_counts = today_data.get("counts") if isinstance(
@@ -3001,10 +2998,12 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   data-lighting="{area_lighting['archive']}" role="dialog"
   aria-modal="true" aria-labelledby="area-timeline-title" hidden>
   <div class="zone-head"><h3 id="area-timeline-title">Linha do tempo / Replay leve</h3>
-   <div class="zone-head-actions"><span class="pill">{timeline_count} evento(s)</span>
+   <div class="zone-head-actions"><span class="pill" id="timeline-count-pill">{timeline_count} evento(s)</span>
     <button type="button" class="btn-icon zone-drawer-close"
      data-drawer-close aria-label="Fechar Linha do tempo">✕</button></div></div>
-  {timeline_html}
+  <div id="timeline-lazy-body" data-lazy-fragment="timeline" data-project-id="{_esc(project_id)}">
+   <p class="empty">Carregando linha do tempo…</p>
+  </div>
  </section>
  <section class="room-zone zone-drawer area-ops" id="zone-ops"
   data-zone-drawer="ops" role="dialog" aria-modal="true"
@@ -3024,19 +3023,9 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   <div id="queue-region" data-region="queue">{queue_block}</div>
   {backlog}
   <div id="prs-region" data-region="prs">{prs}</div>
-  <section class="panel history-panel">
-   <details data-persist-key="missions">
-    <summary>Missões <span class="pill" id="missions-count">{mission_count}</span></summary>
-    {missions_tools}
-    <div id="missions-region" data-region="missions">{missions}</div>
-   </details>
-  </section>
-  <section class="panel history-panel">
-   <details data-persist-key="results">
-    <summary>Resultados recentes <span class="pill" id="results-count">{results_count}</span></summary>
-    <div id="results-region" data-region="results">{results}</div>
-   </details>
-  </section>
+  <div id="ops-lazy-body" data-lazy-fragment="ops" data-project-id="{_esc(project_id)}">
+   <p class="empty">Carregando missões e resultados…</p>
+  </div>
  </section>
 </section>"""
 
@@ -4576,6 +4565,36 @@ def _mentor_html(snap: dict, project: dict | None = None, *,
         '</section>')
 
 
+
+
+def _ops_drawer_body_html(snap: dict, project: dict | None = None) -> str:
+    """Parte pesada do drawer Operação (lazy-load): missões e resultados."""
+    project = project if isinstance(project, dict) else {}
+    project_id = str(project.get("id") or "")
+    missions = _missions_html(snap)
+    missions_tools = _missions_tools(snap)
+    results = _results_html(snap, project_id)
+    mission_count = len(snap.get("missions") or [])
+    results_count = len(snap.get("results") or [])
+    return f"""
+  <section class="panel history-panel">
+   <details data-persist-key="missions">
+    <summary>Missões <span class="pill" id="missions-count">{mission_count}</span></summary>
+    {missions_tools}
+    <div id="missions-region" data-region="missions">{missions}</div>
+   </details>
+  </section>
+  <section class="panel history-panel">
+   <details data-persist-key="results">
+    <summary>Resultados recentes <span class="pill" id="results-count">{results_count}</span></summary>
+    <div id="results-region" data-region="results">{results}</div>
+   </details>
+  </section>"""
+
+
+def _timeline_drawer_body_html(snap: dict, project: dict | None = None) -> str:
+    timeline_data = _timeline_events_for_page(snap, project)
+    return _timeline_drawer_html(timeline_data)
 
 def _attention_html(snap: dict, project: dict | None = None, *,
                     include_decisions: bool = True) -> str:
@@ -9498,6 +9517,29 @@ PAGE_JS = r"""
       btn.removeAttribute('aria-selected');
     });
   }
+  async function loadLazyFragment(name, projectId) {
+    const host = document.querySelector('[data-lazy-fragment="' + name + '"]');
+    if (!host || host.dataset.loaded === '1' || host.dataset.loading === '1') return;
+    host.dataset.loading = '1';
+    try {
+      const params = new URLSearchParams();
+      if (projectId) params.set('project', projectId);
+      params.set('name', name);
+      const r = await fetch('/api/panel-fragment?' + params.toString(), {cache:'no-store'});
+      if (!r.ok) throw new Error('http ' + r.status);
+      host.innerHTML = await r.text();
+      host.dataset.loaded = '1';
+      if (name === 'timeline' && typeof initTimelineReplay === 'function') initTimelineReplay();
+      if (name === 'ops') {
+        if (typeof restoreDetails === 'function') restoreDetails(host);
+        if (typeof applyMissionFilters === 'function') applyMissionFilters();
+      }
+    } catch (_) {
+      host.innerHTML = '<p class="empty">Não foi possível carregar. Tente abrir novamente.</p>';
+    } finally {
+      host.dataset.loading = '0';
+    }
+  }
   function syncZoneDrawer() {
     if (openZoneDrawer && !document.querySelector('[data-zone-drawer="' + openZoneDrawer + '"]')) {
       openZoneDrawer = null;
@@ -9904,16 +9946,21 @@ PAGE_JS = r"""
     const drawerOpen = event.target.closest('[data-drawer-open]');
     if (drawerOpen) {
       event.preventDefault();
-      openZoneDrawerByName(drawerOpen.dataset.drawerOpen || '', drawerOpen);
+      const name = drawerOpen.dataset.drawerOpen || '';
+      openZoneDrawerByName(name, drawerOpen);
+      const projectId = document.body.dataset.project || '';
+      const maybeLoad = (name === 'ops' || name === 'timeline') ? loadLazyFragment(name, projectId) : Promise.resolve();
       const focusTarget = drawerOpen.dataset.focusTarget || '';
       if (focusTarget) {
-        const target = document.querySelector(focusTarget);
-        if (target) {
-          if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
-          const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-          try { target.scrollIntoView({block: 'start', behavior: reduce ? 'auto' : 'smooth'}); } catch (_) {}
-          target.focus({preventScroll: true});
-        }
+        Promise.resolve(maybeLoad).then(() => {
+          const target = document.querySelector(focusTarget);
+          if (target) {
+            if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+            const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            try { target.scrollIntoView({block: 'start', behavior: reduce ? 'auto' : 'smooth'}); } catch (_) {}
+            target.focus({preventScroll: true});
+          }
+        });
       }
       return;
     }
@@ -14073,6 +14120,33 @@ class Handler(BaseHTTPRequestHandler):
                 return
             payload = timeline_events_api(project_id, registry)
             self._json(payload, 200)
+            return
+        if path == "/api/panel-fragment":
+            registry = safe_load_projects()
+            project_id = (query.get("project") or [""])[0] or None
+            name = (query.get("name") or [""])[0]
+            project = get_project(registry, project_id)
+            if project is None:
+                self._json({"ok": False, "error": "projeto não encontrado"}, 404)
+                return
+            snap = _project_snapshot(project)
+            if not isinstance(snap, dict):
+                self._json({"ok": False, "error": "snapshot indisponível"}, 404)
+                return
+            if name == "ops":
+                body = _ops_drawer_body_html(snap, project)
+            elif name == "timeline":
+                body = _timeline_drawer_body_html(snap, project)
+            else:
+                self._json({"ok": False, "error": "fragmento inválido"}, 400)
+                return
+            payload = body.encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(payload)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(payload)
             return
         if path == "/api/attention":
             self._json(attention_api())
