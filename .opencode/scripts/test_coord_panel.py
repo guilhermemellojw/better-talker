@@ -2333,6 +2333,272 @@ class ResultSummaryTest(unittest.TestCase):
         self.assertIn("risco alto", approved_high["decision_hint"])
 
 
+class PolishObservabilityTest(unittest.TestCase):
+    def _snap(self, **overrides):
+        snap = {
+            "paused": False,
+            "usage": {"missions": 5, "tokens": 2500, "paid_cost": 0.0},
+            "auto_config": {"workers": 1,
+                            "max_missions_per_day": 10,
+                            "max_tokens_per_day": 5000,
+                            "max_paid_cost_per_day": 0.5},
+            "coordinator_config": {},
+            "pending_queue": [], "pending_proposals": [],
+            "pending_decisions": [], "escalations": [], "results": [],
+            "missions": [],
+        }
+        snap.update(overrides)
+        return snap
+
+    def test_default_model_ref_is_info_not_warn(self):
+        cfg = coord_panel.config_status(None, snap=self._snap(
+            auto_config={"workers": 1,
+                         "default_model_ref": "opencode/hy4-flash-free",
+                         "max_missions_per_day": 10,
+                         "max_tokens_per_day": 5000,
+                         "max_paid_cost_per_day": 0.5}))
+        decisions = coord_panel._decisions_from_snap(
+            self._snap(auto_config={"workers": 1,
+                                    "default_model_ref": "opencode/hy4-flash-free"}),
+            allowed=True, config=cfg, dirty=[])
+        alert = next(d for d in decisions
+                     if d.get("config_key") == "default_model_ref")
+        self.assertEqual(alert["severity"], "info")
+        self.assertEqual(coord_panel._decision_attention_count(decisions), 0)
+        self.assertTrue(coord_panel._decision_is_attention({
+            "severity": "warn"}))
+        self.assertFalse(coord_panel._decision_is_attention({
+            "severity": "info"}))
+        levels = coord_panel._lighting_levels(
+            seats=[{"id": "worker-1", "state": "idle"}],
+            decisions_count=coord_panel._decision_attention_count(decisions),
+            config=cfg, ops_counts={}, paused=False)
+        self.assertEqual(levels["areas"]["infra"], "on")
+        self.assertEqual(levels["areas"]["decisions"], "dim")
+        self.assertNotIn("warn", levels["areas"].values())
+        self.assertEqual(levels["overall"], "on")
+        badges = coord_panel._config_badges_html({"config_status": cfg})
+        self.assertIn('class="badge info"', badges)
+        self.assertIn("informativo", badges)
+        block = coord_panel._decisions_block(
+            self._snap(), decisions, allowed=True)
+        self.assertIn("severity-info", block)
+        self.assertIn("badge info", block)
+        self.assertIn("aviso(s)", block)
+        self.assertNotIn("decision(ões)", block.replace("decisão(ões)", ""))
+        # prédio não fica em warn por causa apenas desse aviso
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            state = root / "state"
+            (state / "dispatcher").mkdir(parents=True)
+            (state / "dispatcher" / "auto.json").write_text(json.dumps({
+                "enabled": True, "workers": 1,
+                "default_model_ref": "opencode/hy4-flash-free",
+                "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+                "max_paid_cost_per_day": 0.5,
+            }))
+            (state / "dispatcher" / "state.json").write_text(json.dumps({
+                "missions": {}, "evaluations": [],
+            }))
+            config = root / "projects.json"
+            config.write_text(json.dumps({
+                "version": 1, "default_project": "bt",
+                "projects": [{
+                    "id": "bt", "name": "Better Talker",
+                    "monogram": "BT", "color": "#3b82f6",
+                    "repo_path": str(repo), "github": "",
+                    "state_dir": str(state),
+                    "capabilities": {"automation": True, "actions": True,
+                                     "budget": True},
+                }],
+            }))
+            registry = coord_panel.load_projects(config)
+            overview = coord_panel.collect_overview(
+                registry, include_github=False)
+            data = coord_panel._building_data(registry, overview)
+            room = data["projects"][0]
+            self.assertNotEqual(room["lighting"], "warn")
+            self.assertEqual(room["pending"], 0)
+            self.assertEqual(data["lobby"]["pending"], 0)
+
+    def test_dialog_a11y_contrast_and_pt_br(self):
+        snap = self._snap(
+            pending_proposals=[{
+                "file": "p.json",
+                "data": {"action": "propose",
+                         "mission": {"mission_id": "MISS-1",
+                                     "worktree": "/tmp/state/worktrees/worker-1"}},
+            }],
+            missions=[{
+                "mission_id": "MISS-RUN", "state": "RUNNING",
+                "agent": "A", "attempt": 1, "model": "m",
+                "worktree": "/tmp/state/worktrees/worker-1",
+            }],
+        )
+        dialog = coord_panel._model_dialog_html(snap)
+        self.assertIn('aria-modal="true"', dialog)
+        self.assertIn("Padrão global", dialog)
+        self.assertNotIn("Nível 2", dialog)
+        self.assertIn("Modelo do assento", dialog)
+        drawers = coord_panel._drawers_html()
+        self.assertIn('id="confirm-dialog" aria-modal="true"', drawers)
+        self.assertIn('aria-describedby="confirm-text"', drawers)
+        self.assertIn('id="result-panel" role="dialog" aria-modal="true"',
+                      drawers)
+        js = coord_panel.PAGE_JS
+        self.assertIn("const opener = document.activeElement", js)
+        self.assertIn("opener.focus()", js)
+        self.assertIn("Abrir sessão ao vivo", dialog)
+        css = coord_panel.PAGE_CSS
+        self.assertIn(":focus-visible", css)
+        self.assertIn("prefers-contrast:more", css)
+        self.assertIn(".badge.info", css)
+        self.assertIn(".pill.info", css)
+        self.assertIn(".decision-card.severity-info", css)
+        self.assertIn("--muted:#b8c6d6", css)
+        room = coord_panel._agent_scene(snap, {
+            "id": "bt", "name": "BT", "monogram": "BT", "color": "#3b82f6",
+            "capabilities": {"automation": True, "actions": True}})
+        self.assertIn("Espaço do build gate", room)
+        self.assertIn("Ver status de operações", room)
+        self.assertNotIn("Slot do build gate", room)
+        self.assertNotIn("Ver ops status", room)
+
+    def test_per_seat_timeline_in_seats_room_and_scene_api(self):
+        missions = [
+            {"mission_id": "MISS-A", "state": "COMPLETED", "agent": "A",
+             "attempt": 2, "model": {"ref": "opencode/a"},
+             "worktree": "/tmp/state/worktrees/worker-1",
+             "dispatched_at": "2026-12-30T10:00:00+00:00",
+             "finished_at": "2026-12-30T10:05:00+00:00",
+             "result_file": "/tmp/results/MISS-A.md"},
+            {"mission_id": "MISS-B", "state": "MODEL_LIMITED", "agent": "A",
+             "attempt": 1, "model": {"ref": "opencode/b"},
+             "worktree": "/tmp/state/worktrees/worker-1",
+             "dispatched_at": "2026-12-29T10:00:00+00:00"},
+            {"mission_id": "MISS-C", "state": "RUNNING", "agent": "B",
+             "attempt": 1, "model": {"ref": "opencode/c"},
+             "worktree": "/tmp/state/worktrees/worker-2",
+             "dispatched_at": "2026-12-31T10:00:00+00:00"},
+        ]
+        snap = self._snap(missions=missions, auto_config={"workers": 2})
+        project = {"id": "bt", "name": "BT", "monogram": "BT",
+                   "color": "#3b82f6",
+                   "capabilities": {"automation": True, "actions": True}}
+        seats = coord_panel._scene_seats_from_snap(snap, project)
+        by_id = {seat["id"]: seat for seat in seats}
+        self.assertEqual([e["mission_id"] for e in
+                          by_id["worker-1"]["timeline"]],
+                         ["MISS-A", "MISS-B"])
+        self.assertEqual(by_id["worker-1"]["timeline"][0]["state"],
+                         "COMPLETED")
+        self.assertEqual(by_id["worker-2"]["timeline"][0]["mission_id"],
+                         "MISS-C")
+        entries = coord_panel._timeline_entries(
+            [{"mission_id": f"M{i}", "state": "COMPLETED"}
+             for i in range(20)])
+        self.assertEqual(len(entries), 8)
+        room = coord_panel._agent_scene(snap, project)
+        self.assertIn('data-seat-timeline="worker-1"', room)
+        self.assertIn('data-seat-timeline="worker-2"', room)
+        self.assertIn("Linha do tempo · Assento 1", room)
+        self.assertIn("MISS-A", room)
+        self.assertIn('data-result-file="MISS-A.md"', room)
+        self.assertIn("data-timeline-event", room)
+        # timeline com mission_id malicioso é escapada
+        bad = self._snap(missions=[{
+            "mission_id": "<script>x</script>", "state": "COMPLETED",
+            "worktree": "/tmp/state/worktrees/worker-1",
+            "dispatched_at": "2026-12-30T10:00:00+00:00",
+        }], auto_config={"workers": 1})
+        bad_room = coord_panel._agent_scene(bad, project)
+        self.assertNotIn("<script>x</script>", bad_room)
+        self.assertIn("&lt;script&gt;x&lt;/script&gt;", bad_room)
+        # /api/scene expõe timeline nos assentos
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            state = root / "dispatcher"
+            state.mkdir(parents=True)
+            (state / "auto.json").write_text(json.dumps({
+                "enabled": True, "workers": 1,
+                "max_missions_per_day": 10, "max_tokens_per_day": 5000,
+                "max_paid_cost_per_day": 0,
+            }))
+            (state / "state.json").write_text(json.dumps({
+                "missions": {
+                    "MISS-TL": {
+                        "mission_id": "MISS-TL", "state": "COMPLETED",
+                        "agent": "A", "attempt": 1,
+                        "worktree": str(root / "worktrees" / "worker-1"),
+                        "dispatched_at": "2026-12-30T10:00:00+00:00",
+                        "finished_at": "2026-12-30T10:01:00+00:00",
+                        "model": {"ref": "opencode/x"},
+                    },
+                },
+                "evaluations": [],
+            }))
+            project_cfg = {
+                "id": "bt", "name": "BT", "monogram": "BT",
+                "color": "#3b82f6", "state_dir": str(root),
+                "capabilities": {"automation": True, "actions": True},
+            }
+            registry = {
+                "version": 1, "default_project": "bt",
+                "projects": [project_cfg], "source": "test",
+            }
+            scene = coord_panel.scene_api("bt", registry)
+            self.assertTrue(scene["ok"])
+            timeline = scene["seats"][0]["timeline"]
+            self.assertEqual(timeline[0]["mission_id"], "MISS-TL")
+            self.assertEqual(timeline[0]["state"], "COMPLETED")
+
+    def test_daily_usage_bar_and_summary_thresholds(self):
+        normal = coord_panel._daily_usage_summary(
+            {"missions": 5, "tokens": 2500, "paid_cost": 0.0},
+            {"missions": 10, "tokens": 5000, "paid_cost": 0.5})
+        self.assertEqual(normal["percent"], 50.0)
+        self.assertEqual(normal["level"], "normal")
+        warn = coord_panel._daily_usage_summary(
+            {"missions": 9, "tokens": 100, "paid_cost": 0.0},
+            {"missions": 10, "tokens": 5000, "paid_cost": 0.5})
+        self.assertEqual(warn["level"], "warn")
+        over = coord_panel._daily_usage_summary(
+            {"missions": 11, "tokens": 100, "paid_cost": 0.0},
+            {"missions": 10, "tokens": 5000, "paid_cost": 0.5})
+        self.assertEqual(over["percent"], 100.0)
+        self.assertEqual(over["level"], "over")
+        zero = coord_panel._daily_usage_summary(
+            {"missions": 0, "tokens": 0, "paid_cost": 0.0},
+            {"missions": 0, "tokens": 0, "paid_cost": 0})
+        self.assertEqual(zero["percent"], 0.0)
+        zero_used = coord_panel._daily_usage_summary(
+            {"missions": 1, "tokens": 0, "paid_cost": 0.0},
+            {"missions": 0, "tokens": 5000, "paid_cost": 0})
+        self.assertEqual(zero_used["percent"], 100.0)
+        snap = self._snap(auto_config={
+            "workers": 1, "max_missions_per_day": 10,
+            "max_tokens_per_day": 5000, "max_paid_cost_per_day": 0.5})
+        bar = coord_panel._daily_usage_bar_html(snap)
+        self.assertIn('data-daily-usage-bar', bar)
+        self.assertIn('data-usage-percent="50.0"', bar)
+        self.assertIn('data-usage-level="normal"', bar)
+        self.assertIn('role="progressbar"', bar)
+        self.assertIn('aria-valuenow="50"', bar)
+        self.assertIn('width:50.0%', bar)
+        self.assertIn("Uso do dia", bar)
+        self.assertIn("5 / 10 missões", bar)
+        cfg = coord_panel.config_status(None, snap=snap)
+        self.assertEqual(cfg["daily_usage"]["percent"], 50.0)
+        page = coord_panel.render(snap)
+        self.assertIn('id="usage-region" data-region="usage"', page)
+        self.assertIn('data-daily-usage-bar', page)
+        self.assertIn('/api/result-summary', coord_panel.PAGE_JS)
+        self.assertNotIn("agentsUrl()", coord_panel.PAGE_JS)
+        self.assertGreaterEqual(coord_panel.PAGE_JS.count("fetch(sceneUrl()"), 2)
+
+
 class HandlerHttpTest(unittest.TestCase):
     def setUp(self):
         import os, socketserver, threading
@@ -2525,6 +2791,10 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(data["project_id"], "bt")
         self.assertEqual({s["id"]: s["state"] for s in data["seats"]},
                          {"worker-1": "working", "worker-2": "limited"})
+        for seat in data["seats"]:
+            self.assertIn("timeline", seat)
+        self.assertEqual(data["seats"][0]["timeline"][0]["mission_id"],
+                         "MISS-RUN")
         self.assertEqual([a["id"] for a in data["areas"]],
                          ["stations", "decisions", "infra", "archive"])
         self.assertIn(data["lighting"], ("on", "dim", "warn", "locked", "off"))
@@ -2740,6 +3010,9 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertTrue(data["status"]["rotation_active"])
         self.assertEqual(data["status"]["question_timeout_seconds"], 900)
+        self.assertIn("daily_usage", data["status"])
+        self.assertIn(data["status"]["daily_usage"]["level"],
+                      ("normal", "warn", "over"))
         self.assertFalse(json.loads(
             self.get("/api/config-status?project=ha")[1])["ok"])
         self.assertEqual(

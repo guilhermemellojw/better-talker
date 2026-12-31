@@ -444,6 +444,50 @@ def _remaining(limit, used):
     return max(0, limit - used)
 
 
+def _usage_ratio(used, limit) -> float | None:
+    if limit is None:
+        return None
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)):
+        return None
+    if isinstance(used, bool) or not isinstance(used, (int, float)):
+        used = 0
+    if limit <= 0:
+        return 100.0 if used > 0 else 0.0
+    return max(0.0, min(100.0, float(used) / float(limit) * 100.0))
+
+
+def _daily_usage_summary(usage: dict | None,
+                         limits: dict | None) -> dict:
+    usage = usage if isinstance(usage, dict) else {}
+    limits = limits if isinstance(limits, dict) else {}
+    ratios = []
+    for key in ("missions", "tokens", "paid_cost"):
+        ratio = _usage_ratio(usage.get(key), limits.get(key))
+        if ratio is not None:
+            ratios.append(ratio)
+    percent = max(ratios) if ratios else 0.0
+    if percent >= 100.0:
+        level = "over"
+    elif percent >= 80.0:
+        level = "warn"
+    else:
+        level = "normal"
+    return {
+        "percent": round(percent, 1),
+        "level": level,
+        "usage": {
+            "missions": usage.get("missions") or 0,
+            "tokens": usage.get("tokens") or 0,
+            "paid_cost": usage.get("paid_cost") or 0,
+        },
+        "limits": {
+            "missions": limits.get("missions"),
+            "tokens": limits.get("tokens"),
+            "paid_cost": limits.get("paid_cost"),
+        },
+    }
+
+
 def _usage_from_state(state: dict, *, today: str | None = None) -> dict:
     today = today or datetime.datetime.now(
         datetime.timezone.utc).date().isoformat()
@@ -571,6 +615,7 @@ def config_status(state_dir: Path | None = None, *,
             "limits": limits,
             "remaining": remaining,
         },
+        "daily_usage": _daily_usage_summary(usage_clean, limits),
         "config_error": config_error,
         "warnings": warnings,
     }
@@ -591,6 +636,29 @@ def _dirty_worktrees_for_decisions(state_dir: Path | None,
         return coord_ops.dirty_worktrees(Path(state_dir))
     except Exception:
         return []
+
+
+def _decision_is_attention(decision: dict) -> bool:
+    if not isinstance(decision, dict):
+        return False
+    severity = str(decision.get("severity") or "warn").lower()
+    if severity == "info":
+        return False
+    return True
+
+
+def _decision_attention_count(decisions: list[dict] | None) -> int:
+    return sum(1 for item in (decisions or [])
+               if _decision_is_attention(item))
+
+
+def _severity_badge_class(severity: object) -> str:
+    value = str(severity or "warn").lower()
+    if value == "info":
+        return "info"
+    if value == "danger":
+        return "danger"
+    return "warn"
 
 
 def _decisions_from_snap(snap: dict, *, allowed: bool = True,
@@ -753,11 +821,11 @@ def _decisions_from_snap(snap: dict, *, allowed: bool = True,
             "id": "config:default_model_ref",
             "kind": "config_alert",
             "config_key": "default_model_ref",
-            "kind_label": "Configuração",
-            "severity": "warn",
-            "title": "Modelo fixo ativo",
+            "kind_label": "Aviso informativo",
+            "severity": "info",
+            "title": "Modelo padrão fixo (informativo)",
             "summary": f"default_model_ref={ref}; rotação AUTO-9 "
-                       "desligada — use o automático para rotacionar.",
+                       "desligada — aviso informativo, não bloqueia.",
             "mission_id": "",
             "age_seconds": None,
             "actions": [],
@@ -1128,6 +1196,33 @@ def _seat_model_label(seat: dict) -> str:
     return str(model or "—")
 
 
+def _timeline_entries(missions: list[dict], limit: int = 8) -> list[dict]:
+    entries = []
+    for mission in missions or []:
+        if not isinstance(mission, dict):
+            continue
+        model = mission.get("model")
+        if isinstance(model, dict):
+            model = model.get("ref") or model.get("model_id") or ""
+        result_file = mission.get("result_file")
+        if result_file:
+            result_file = Path(str(result_file)).name
+        when = (mission.get("finished_at") or mission.get("dispatched_at")
+                or mission.get("updated_at") or mission.get("when") or "")
+        entries.append({
+            "mission_id": str(mission.get("mission_id") or ""),
+            "state": str(mission.get("state") or ""),
+            "agent": mission.get("agent"),
+            "attempt": mission.get("attempt"),
+            "model": str(model or ""),
+            "when": str(when),
+            "result_file": result_file,
+        })
+        if len(entries) >= limit:
+            break
+    return entries
+
+
 def _scene_seats_from_snap(snap: dict,
                            project: dict | None = None) -> list[dict]:
     missions = snap.get("missions") or []
@@ -1141,6 +1236,9 @@ def _scene_seats_from_snap(snap: dict,
         seat_id = f"worker-{index}"
         status = _seat_status_from_missions(seat_id, missions)
         mission = status.get("mission") or {}
+        own = [m for m in missions
+               if isinstance(m, dict) and _mission_seat_id(m) == seat_id]
+        timeline = _timeline_entries(own)
         seats.append({
             "id": seat_id,
             "label": f"Assento {index}",
@@ -1163,6 +1261,7 @@ def _scene_seats_from_snap(snap: dict,
             "dirty": False,
             "dirty_files": [],
             "inactive": False,
+            "timeline": _timeline_entries(own),
         })
     return seats
 
@@ -1229,8 +1328,8 @@ def _lighting_levels(*, seats: list[dict], decisions_count: int,
         cfg.get("dev_window"), dict) else {}
     if cfg.get("config_error") or exhausted:
         areas["infra"] = "locked"
-    elif cfg.get("default_model_ref") or dev_window.get("active") \
-            or cfg.get("coordinator_auto_answer") or cfg.get("paused"):
+    elif dev_window.get("active") or cfg.get("coordinator_auto_answer") \
+            or cfg.get("paused"):
         areas["infra"] = "warn"
     elif cfg:
         areas["infra"] = "on"
@@ -1329,7 +1428,7 @@ def _infra_zone_html(snap: dict, cfg: dict, lighting: str) -> str:
         cfg.get("dev_window"), dict) else {}
     rotation = ("Rotação AUTO-9 ativa" if cfg.get("rotation_active")
                 else f"Modelo fixo: {cfg.get('default_model_ref') or '?'} "
-                     "(rotação AUTO-9 desligada)")
+                     "(rotação AUTO-9 desligada · informativo)")
     dev_text = (f"DEV-WINDOW ativa até {dev.get('until') or '?'}"
                 if dev.get("active") else "DEV-WINDOW inativa")
     auto12 = ("AUTO-12 ligado" if cfg.get("coordinator_auto_answer")
@@ -1354,7 +1453,7 @@ def _infra_zone_html(snap: dict, cfg: dict, lighting: str) -> str:
         f'<div class="build-slot" data-build-slot '
         f'data-build-gate="coord_build_gate.py" '
         f'data-state="{_esc(slot["state"])}" data-lighting="{_esc(slot["lighting"])}">'
-        '<b>Slot do build gate</b> · <span class="mono">'
+        '<b>Espaço do build gate</b> · <span class="mono">'
         'coord_build_gate.py</span>'
         f'<p class="meta">{_esc(slot["label"])}</p></div>'
         '</div>')
@@ -1374,7 +1473,7 @@ def _archive_zone_html(snap: dict, ops: dict, project: dict | None) -> str:
         f'<p class="meta">Higiene por <code class="mono">coord_ops.py '
         'status | archive --dry-run</code></p>'
         f'<a class="btn btn-sm btn-secondary" href="{_esc(link)}" '
-        'target="_blank" rel="noopener">Ver ops status</a></div>')
+        'target="_blank" rel="noopener">Ver status de operações</a></div>')
 
 
 def _agent_scene(snap: dict, project: dict | None = None, *,
@@ -1399,8 +1498,8 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     ops = _ops_counts_from_snap(snap)
     paused = bool(snap.get("paused"))
     levels = _lighting_levels(
-        seats=seats, decisions_count=len(decisions), config=cfg,
-        ops_counts=ops, paused=paused)
+        seats=seats, decisions_count=_decision_attention_count(decisions),
+        config=cfg, ops_counts=ops, paused=paused)
     area_lighting = levels["areas"]
     overall = levels["overall"]
     avatars = []
@@ -1448,16 +1547,60 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
             f'{_esc((project or {}).get("color") or "#5b7fa6")}">'
             f'{_esc(body_label)}</span>'
             '<span class="legs"></span></button>')
-    status_items = "".join(
-        f'<li data-seat-row="{_esc(seat.get("id"))}">'
-        f'<span class="status-dot {_esc(seat.get("state"))}" '
-        f'data-seat-dot="{_esc(seat.get("id"))}" aria-hidden="true"></span>'
-        f'<b>{_esc(seat.get("label") or seat.get("id"))}</b>'
-        f'<span class="mono">{_esc(seat.get("id"))}</span>'
-        f'<span data-seat-status="{_esc(seat.get("id"))}">'
-        f'{_esc(seat.get("text") or _SEAT_STATE_LABELS.get(str(seat.get("state")), "Ocioso"))}'
-        '</span></li>'
-        for seat in seats)
+    status_items = []
+    timeline_blocks = []
+    project_id = str((project or {}).get("id") or "")
+    for seat in seats:
+        seat_id = str(seat.get("id") or "")
+        status_items.append(
+            f'<li data-seat-row="{_esc(seat_id)}">'
+            f'<span class="status-dot {_esc(seat.get("state"))}" '
+            f'data-seat-dot="{_esc(seat_id)}" aria-hidden="true"></span>'
+            f'<b>{_esc(seat.get("label") or seat_id)}</b>'
+            f'<span class="mono">{_esc(seat_id)}</span>'
+            f'<span data-seat-status="{_esc(seat_id)}">'
+            f'{_esc(seat.get("text") or _SEAT_STATE_LABELS.get(str(seat.get("state")), "Ocioso"))}'
+            '</span></li>')
+        entries = seat.get("timeline")
+        if not isinstance(entries, list):
+            entries = _timeline_entries(
+                [m for m in (snap.get("missions") or [])
+                 if isinstance(m, dict) and _mission_seat_id(m) == seat_id])
+        if entries:
+            rows_html = []
+            for entry in entries:
+                result_btn = ""
+                if entry.get("result_file"):
+                    result_btn = (
+                        ' <button type="button" class="link-btn" '
+                        f'data-result-file="{_esc(entry["result_file"])}"'
+                        + (f' data-result-project="{_esc(project_id)}"'
+                           if project_id else '')
+                        + '>resultado</button>')
+                meta = []
+                if entry.get("agent"):
+                    meta.append(f'agente {_esc(entry["agent"])}')
+                if entry.get("attempt") is not None:
+                    meta.append(f'tentativa {_esc(entry["attempt"])}')
+                if entry.get("model"):
+                    meta.append(f'<span class="mono">{_esc(entry["model"])}</span>')
+                rows_html.append(
+                    '<li data-timeline-event>'
+                    f'<time datetime="{_esc(entry.get("when"))}">'
+                    f'{_esc(_local_time(entry.get("when")))}</time>'
+                    f' <span class="badge">{_esc(_state_label(entry.get("state")))}</span>'
+                    f' <span class="mono">{_esc(entry.get("mission_id"))}</span>'
+                    + (" · " + " · ".join(meta) if meta else "")
+                    + result_btn + '</li>')
+            timeline_body = (
+                f'<ol class="timeline-list">{"".join(rows_html)}</ol>')
+        else:
+            timeline_body = '<p class="empty">Sem eventos recentes.</p>'
+        timeline_blocks.append(
+            f'<details class="seat-timeline" '
+            f'data-seat-timeline="{_esc(seat_id)}">'
+            f'<summary>Linha do tempo · {_esc(seat.get("label") or seat_id)}'
+            '</summary>' + timeline_body + '</details>')
     usage = snap.get("usage") or {}
     tokens = usage.get("tokens") or 0
     project_name = (project or {}).get("name") or (snap.get("project_name") or "")
@@ -1492,7 +1635,9 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
     </div>
    </div>
    <ul class="seat-status" id="seat-status" aria-live="polite"
-    aria-label="Estado dos assentos">{status_items}</ul>
+    aria-label="Estado dos assentos">{"".join(status_items)}</ul>
+   <div class="seat-timelines" data-seat-timelines
+    aria-label="Linha do tempo por assento">{"".join(timeline_blocks)}</div>
   </section>
   <section class="room-zone area-decisions lighting-{area_lighting['decisions']}"
    data-area="decisions" data-lighting="{area_lighting['decisions']}"
@@ -1781,14 +1926,15 @@ def _model_dialog_html(snap: dict, *,
             f'data-model-seat="{_esc(seat_id)}" data-seat-label="{_esc(label)}" '
             f'hidden>{pending_html}{running_html}</div>')
     return (
-        f'<dialog id="model-dialog" aria-labelledby="model-dialog-title" '
+        f'<dialog id="model-dialog" aria-modal="true" '
+        f'aria-labelledby="model-dialog-title" '
         f'data-default-model="{_esc(default_ref)}">'
         '<div class="dialog-card model-dialog-card">'
         '<div class="section-head"><h2 id="model-dialog-title">Modelo do '
         'assento</h2><button type="button" id="model-dialog-close" '
         'class="btn-icon" aria-label="Fechar modelo">✕</button></div>'
         '<div class="model-dialog-section">'
-        '<h3>Padrão global (Nível 2)</h3>'
+        '<h3>Padrão global</h3>'
         f'<p class="meta">Atual: <span class="mono" data-default-current>'
         f'{current_default}</span></p>'
         '<form method="post" action="/set-default-model" '
@@ -2066,6 +2212,47 @@ def _limited_block(snap: dict) -> str:
             f'<span class="pill">{count}</span></h3>{body}</div>')
 
 
+def _daily_usage_bar_html(snap: dict) -> str:
+    usage = snap.get("usage") or {}
+    auto = snap.get("auto_config") or {}
+    if not isinstance(usage, dict):
+        usage = {}
+    if not isinstance(auto, dict):
+        auto = {}
+    limits = {
+        "missions": auto.get("max_missions_per_day"),
+        "tokens": auto.get("max_tokens_per_day"),
+        "paid_cost": auto.get("max_paid_cost_per_day"),
+    }
+    summary = _daily_usage_summary(usage, limits)
+    percent = float(summary["percent"])
+    level = summary["level"]
+    used = summary["usage"]
+    lim = summary["limits"]
+    missions_text = (
+        f"{_fmt_int_br(used['missions'])} / "
+        f"{_fmt_int_br(lim['missions']) if lim['missions'] is not None else '—'} missões")
+    tokens_text = (
+        f"{_compact_tokens(used['tokens'])} / "
+        f"{_compact_tokens(lim['tokens']) if lim['tokens'] is not None else '—'} tokens")
+    paid_text = (
+        f"{_fmt_brl(used['paid_cost'])} / "
+        f"{_fmt_brl(lim['paid_cost']) if lim['paid_cost'] is not None else '—'} pago")
+    return (
+        f'<div class="daily-usage-bar level-{_esc(level)}" '
+        f'data-daily-usage-bar data-usage-percent="{percent:.1f}" '
+        f'data-usage-level="{_esc(level)}">'
+        '<div class="daily-usage-head"><b>Uso do dia</b>'
+        f'<span>{percent:.0f}% do maior limite · {_esc(missions_text)} · '
+        f'{_esc(tokens_text)} · {_esc(paid_text)}</span></div>'
+        f'<div class="usage-track" role="progressbar" '
+        'aria-label="Uso do dia" aria-valuemin="0" aria-valuemax="100" '
+        f'aria-valuenow="{int(round(percent))}" '
+        f'aria-valuetext="{percent:.0f}% do maior limite diário">'
+        f'<span class="usage-fill" style="width:{percent:.1f}%"></span>'
+        '</div></div>')
+
+
 def _config_badges_html(snap: dict) -> str:
     cfg = snap.get("config_status")
     if not isinstance(cfg, dict):
@@ -2083,9 +2270,10 @@ def _config_badges_html(snap: dict) -> str:
     else:
         ref = str(cfg.get("default_model_ref") or "?")
         badges.append(
-            f'<span class="badge warn" title="O padrão global desliga a '
-            f'rotação AUTO-9; use automático para rotacionar">Modelo fixo: '
-            f'{_esc(ref)} · rotação AUTO-9 desligada</span>')
+            f'<span class="badge info" title="Aviso informativo: o padrão '
+            f'global desliga a rotação AUTO-9; use automático para '
+            f'rotacionar">Modelo fixo: '
+            f'{_esc(ref)} · rotação AUTO-9 desligada (informativo)</span>')
     dev = cfg.get("dev_window") if isinstance(
         cfg.get("dev_window"), dict) else {}
     if dev.get("active"):
@@ -2135,6 +2323,8 @@ def _decisions_block(snap: dict, decisions: list[dict],
     cards = []
     for index, decision in enumerate(decisions):
         kind = str(decision.get("kind") or "")
+        severity = str(decision.get("severity") or "warn")
+        badge_class = _severity_badge_class(severity)
         actions = decision.get("actions") or []
         meta_bits = [str(decision.get("kind_label") or "")]
         age = decision.get("age_seconds")
@@ -2200,8 +2390,9 @@ def _decisions_block(snap: dict, decisions: list[dict],
                     'class="btn btn-sm btn-success">Retomar fila</button>'
                     '</div></form>')
         cards.append(
-            f'<li class="attention-card decision-card decision-{_esc(kind)}">'
-            f'<div class="card-top"><span class="badge">'
+            f'<li class="attention-card decision-card decision-{_esc(kind)} '
+            f'severity-{_esc(severity)}">'
+            f'<div class="card-top"><span class="badge {_esc(badge_class)}">'
             f'{_esc(decision.get("kind_label") or kind)}</span>'
             f'{meta_html}</div>'
             f'<p class="card-title">{_esc(title)}</p>'
@@ -2228,6 +2419,19 @@ def _decisions_block(snap: dict, decisions: list[dict],
             'class="btn btn-sm btn-secondary">Arquivar concluídos</button>'
             '</div></form>')
     count = len(decisions)
+    attention_count = _decision_attention_count(decisions)
+    info_count = count - attention_count
+    pill_parts = []
+    if attention_count:
+        pill_parts.append(
+            f'<span class="pill warn">{attention_count} '
+            'decisão(ões)</span>')
+    if info_count:
+        pill_parts.append(
+            f'<span class="pill info">{info_count} aviso(s)</span>')
+    if not pill_parts:
+        pill_parts.append('<span class="pill ok">0</span>')
+    pills = "".join(pill_parts)
     if cards:
         body = f'<ul class="attention-list">{"".join(cards)}</ul>'
     else:
@@ -2238,7 +2442,7 @@ def _decisions_block(snap: dict, decisions: list[dict],
         '<div class="attention-block decisions-block" '
         'aria-labelledby="decisions-title">'
         '<h3 id="decisions-title"><span>O que precisa de mim agora</span>'
-        f'<span class="pill {"warn" if count else "ok"}">{count}</span></h3>'
+        f'<span class="decision-pills">{pills}</span></h3>'
         f'{body}<div class="decisions-footer">{archive}</div></div>')
 
 
@@ -2919,6 +3123,7 @@ def _project_seats(project: dict, snap: dict | None = None,
                 text = f"Aguardando próximo passo · {lease['cycle_id']}"
             else:
                 text = "Ocioso"
+        timeline = _timeline_entries(own)
         seats.append({
             "id": seat_id,
             "label": f"Assento {index}",
@@ -2941,6 +3146,7 @@ def _project_seats(project: dict, snap: dict | None = None,
             "dirty": dirty,
             "dirty_files": dirty_files,
             "inactive": bool(dirty and active is None),
+            "timeline": timeline,
         })
     return seats
 
@@ -3041,7 +3247,8 @@ def _building_data(registry: dict | None = None,
         seats = entry.get("seats") or []
         configured = snap is not None
         paused = bool((snap or {}).get("paused"))
-        pending = len((snap or {}).get("pending_decisions") or []) \
+        pending = _decision_attention_count(
+            (snap or {}).get("pending_decisions") or []) \
             if configured else len(entry.get("attention") or [])
         if configured:
             cfg = (snap or {}).get("config_status")
@@ -3420,7 +3627,7 @@ PAGE_CSS = r"""
 :root{
  color-scheme:dark;
  --bg:#0f1722;--bg-elev:#172433;--bg-elev-2:#111c2a;--bg-hover:#1d2e42;
- --line:#ffffff1a;--line-strong:#ffffff2b;--text:#e8eef5;--muted:#a8b8ca;
+ --line:#ffffff1a;--line-strong:#ffffff2b;--text:#e8eef5;--muted:#b8c6d6;
  --accent:#2563eb;--accent-hover:#2f74f5;--accent-soft:#93c5fd;
  --success:#166534;--success-hover:#1f7a4d;--success-text:#8fe3b1;
  --warn:#92400e;--warn-bg:#3b2a12;--warn-text:#fcd38d;
@@ -3480,6 +3687,11 @@ button:disabled{opacity:.55;cursor:not-allowed}
  background:var(--bg-hover);border-color:var(--line);color:var(--text)}
 .btn-icon:hover{background:#273a50}
 .btn.busy,button.busy{opacity:.65;cursor:wait}
+:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
+button:focus-visible,.btn:focus-visible,a:focus-visible,input:focus-visible,
+select:focus-visible,textarea:focus-visible,summary:focus-visible,
+[tabindex]:focus-visible{outline:3px solid #93c5fd;outline-offset:2px}
+.link-btn:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}
 .panel,.attention{background:var(--bg-elev);border:1px solid var(--line);
  border-radius:var(--radius);padding:.95rem 1rem;box-shadow:var(--shadow);
  min-width:0;margin:0}
@@ -3638,6 +3850,17 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .seat-status li{display:flex;flex-wrap:wrap;gap:.4rem;align-items:center;
  font-size:.84rem;color:var(--muted)}
 .seat-status b{color:var(--text)}
+.seat-timelines{display:grid;gap:.4rem;margin-top:.55rem}
+.seat-timeline{border:1px solid var(--line);border-radius:8px;
+ background:var(--bg);padding:.35rem .5rem}
+.seat-timeline summary{font-size:.82rem;font-weight:700;
+ color:var(--accent-soft);cursor:pointer}
+.timeline-list{list-style:none;margin:.4rem 0 0;padding:0;display:grid;
+ gap:.3rem;max-height:12rem;overflow:auto}
+.timeline-list li{display:flex;flex-wrap:wrap;gap:.35rem;align-items:center;
+ font-size:.78rem;color:var(--muted);border-top:1px dashed var(--line);
+ padding-top:.25rem}
+.timeline-list time{color:var(--text);font-variant-numeric:tabular-nums}
 .scene-legend{list-style:none;display:flex;flex-wrap:wrap;gap:.4rem;
  margin:.65rem 0 0;padding:0;font-size:.76rem;color:var(--muted)}
 .scene-legend li{display:inline-flex;align-items:center;gap:.3rem;
@@ -3682,6 +3905,17 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .project-lower{margin-top:.85rem}
 .project-lower .side-col{display:flex;flex-direction:column;gap:.85rem;min-width:0}
 /* orçamento */
+.daily-usage-bar{background:var(--bg-elev);border:1px solid var(--line);
+ border-radius:var(--radius-sm);padding:.55rem .7rem;margin-bottom:.7rem}
+.daily-usage-head{display:flex;flex-wrap:wrap;gap:.35rem .65rem;
+ align-items:baseline;font-size:.8rem;color:var(--muted);margin-bottom:.35rem}
+.daily-usage-head b{color:var(--text)}
+.usage-track{height:.6rem;border-radius:999px;background:#0c1420;
+ border:1px solid var(--line);overflow:hidden}
+.usage-fill{display:block;height:100%;background:var(--accent);
+ border-radius:inherit}
+.daily-usage-bar.level-warn .usage-fill{background:#d97706}
+.daily-usage-bar.level-over .usage-fill{background:var(--danger)}
 .budget-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,10.5rem),1fr));
  gap:.65rem .9rem;margin-bottom:.7rem}
 .meter{min-width:0}
@@ -3879,6 +4113,12 @@ dialog#confirm-dialog::backdrop{background:rgba(4,8,14,.7)}
 }
 .badge.manual{background:#7c3aed}
 .badge.warn{background:var(--warn)}
+.badge.info{background:#1d4ed8;color:#eff6ff}
+.badge.danger{background:#991b1b;color:#fff}
+.pill.info{background:#1d4ed8;color:#eff6ff}
+.decision-pills{display:inline-flex;flex-wrap:wrap;gap:.35rem;align-items:center}
+.decision-card.severity-info{border-color:#3b82f655;background:var(--bg-elev-2)}
+.decision-card.severity-danger{border-color:#b91c1c88}
 .question-card .question-field{margin:.4rem 0}
 .question-card .question-options{border:1px solid var(--line);
  border-radius:8px;padding:.35rem .5rem;margin:.25rem 0}
@@ -3914,11 +4154,19 @@ dialog#model-dialog::backdrop{background:rgba(4,8,14,.7)}
  .building-grid{grid-template-columns:1fr}
  .project-lower.grid{grid-template-columns:1fr}
 }
+@media(prefers-contrast:more){
+ :root{--muted:#e2e8f0;--line:#ffffff4d;--line-strong:#ffffff80}
+ .badge,.pill{border:1px solid #ffffff66}
+ .panel,.attention,.attention-block,.attention-card,.room-zone,
+ .building-room,.daily-usage-bar,.seat-timeline{border-color:var(--line-strong)}
+ .dialog-card p,.hint,.meta{color:var(--muted)}
+}
 @media(prefers-reduced-motion:reduce){
  *,*::before,*::after{animation-duration:.001ms!important;
   animation-iteration-count:1!important;transition-duration:.001ms!important;
   scroll-behavior:auto!important}
- .avatar,.room-zone,.building-room{animation:none!important;transition:none!important}
+ .avatar,.room-zone,.building-room,.daily-usage-bar,.usage-fill{animation:none!important;
+  transition:none!important}
 }
 """
 
@@ -4127,6 +4375,7 @@ PAGE_JS = r"""
         resolve(window.confirm(message));
         return;
       }
+      const opener = document.activeElement;
       const text = $('#confirm-text', dialog);
       const ok = $('#confirm-ok', dialog);
       text.textContent = message;
@@ -4135,7 +4384,9 @@ PAGE_JS = r"""
       dialog.returnValue = '';
       const onClose = () => {
         dialog.removeEventListener('close', onClose);
-        resolve(dialog.returnValue === 'confirm');
+        const confirmed = dialog.returnValue === 'confirm';
+        if (opener && document.body.contains(opener) && typeof opener.focus === 'function') opener.focus();
+        resolve(confirmed);
       };
       dialog.addEventListener('close', onClose);
       dialog.showModal();
@@ -4473,7 +4724,7 @@ PAGE_JS = r"""
       const htmlUrl = location.pathname + location.search;
       const [htmlResponse, agentsResponse] = await Promise.all([
         fetch(htmlUrl, {cache: 'no-store', headers: {'Accept': 'text/html'}}),
-        fetch(agentsUrl(), {cache: 'no-store'})
+        fetch(sceneUrl(), {cache: 'no-store'})
       ]);
       if (!htmlResponse.ok || !agentsResponse.ok) throw new Error('http');
       const [html, scene] = await Promise.all([htmlResponse.text(), agentsResponse.json()]);
@@ -5368,7 +5619,9 @@ def _project_body_content(snap: dict, project: dict, *,
     mission_count = len(snap.get("missions") or [])
     results_count = len(snap.get("results") or [])
     model_dialog = _model_dialog_html(snap, seats=seats)
+    usage_bar = _daily_usage_bar_html(snap)
     return f"""
+ <div id="usage-region" data-region="usage">{usage_bar}</div>
  <div id="config-region" data-region="config">{config_badges}</div>
  <div id="scene-region" data-region="scene">{scene}</div>
  <div id="attention-region" data-region="attention">{attention}</div>
@@ -5455,7 +5708,7 @@ def _drawers_html() -> str:
  </div>
  <div id="result-body" class="result-body" tabindex="0" aria-label="Conteúdo do resultado"><div class="live-empty">Carregando resultado…</div></div>
 </aside>
-<dialog id="confirm-dialog" aria-labelledby="confirm-title">
+<dialog id="confirm-dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text">
  <form method="dialog" class="dialog-card">
   <h2 id="confirm-title">Confirmar ação</h2>
   <p id="confirm-text"></p>
@@ -5579,7 +5832,8 @@ def _attention_count_snap(snap: dict) -> int:
     limited = sum(1 for m in (snap.get("missions") or [])
                   if m.get("state") in _LIMITED_STATES)
     if isinstance(snap.get("pending_decisions"), list):
-        return len(snap["pending_decisions"]) + limited
+        return _decision_attention_count(
+            snap["pending_decisions"]) + limited
     return (len(snap.get("pending_proposals") or [])
             + len(snap.get("pending_questions") or [])
             + len(snap.get("escalations") or [])
