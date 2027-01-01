@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Painel Better Talker v2 — Central F1 (experimental, somente leitura).
+"""Painel Better Talker v2 — Central F1/F1.1 (experimental, somente leitura).
 
 Rotas desta fatia:
 
@@ -7,7 +7,7 @@ Rotas desta fatia:
     GET /static/v2/v2.css?v=<hash>  asset versionado (Cache-Control: no-store)
     GET /static/v2/v2.js?v=<hash>   asset versionado (Cache-Control: no-store)
 
-Contratos F1 (read-only; sem POST/FAB Mentor ainda):
+Contratos F1/F1.1 (read-only; sem POST/FAB Mentor ainda):
 - Este módulo NÃO importa `coord_panel` (evita ciclo). A cola mínima em
   `coord_panel.py` coleta snapshot/overview/scene/config com as funções
   existentes e entrega um contexto pronto para `render_central(ctx)`.
@@ -18,6 +18,12 @@ Contratos F1 (read-only; sem POST/FAB Mentor ainda):
 - Cena isométrica com unidades reais (`scene.seats`), papel/estado/balão,
   porta dos chamados (contagem canônica), quadro de missões
   (`program`/`tasks_tv`/`tasks_today`) e alternativa "Ver em lista".
+- F1.1 animações dos agentes: avatares SVG/CSS por assento (mesa, monitor,
+  boneco, prop por papel) com `data-seat-state`/`data-v2-anim` derivados de
+  estado real (typing/idle/queued/sleeping/error/paused); CSS/SVG puro
+  (sem canvas/rAF); pausa congela tudo; `prefers-reduced-motion` desliga
+  animação/typing; refresh compara estados, aplica `v2-seat-changed`/
+  `v2-delivery-changed` e anuncia só mudanças reais via `#v2-announcer`.
 - Faixa "Agora": chamado mais antigo (CTA Atender pendente de rota até F2),
   missão em curso e última entrega; estados calmo/rodando/pausado/limitado/
   erro/sem base/sem conexão.
@@ -458,6 +464,27 @@ INVENTORY = {
         "paused": "scene.paused (/api/scene) ou snapshot.paused",
         "usage": "config_status.daily_usage (percent/level/usage/limits)",
     },
+    "animation_states": {
+        "typing": "seat.state=working (missão ativa RUNNING) — digitação, "
+                  "monitor ativo, luz da mesa e badge de estágio",
+        "idle": "seat.state=idle sem fila — respiração/piscar lentos, "
+                "monitor apagado, café; sem typing",
+        "queued": "seat.state=dispatching ou assento em "
+                  "tasks_today.queued[].seat — ⏳/… sem digitação",
+        "sleeping": "seat.state=limited — Zzz + monitor escuro",
+        "error": "seat.state=dirty ou mission_state FAILED/BLOCKED/"
+                 "CLOSED_UNKNOWN — ⚠ com pulso discreto",
+        "paused": "scene.paused=true sobrepõe todos — animações congeladas "
+                  "(sem typing/breathing/pulsos), banner PAUSADA",
+        "coordination": "program.current_step/current não vazio e não "
+                        "waiting -> coordinating (olho pulsa); senão "
+                        "waiting/paused; trilhas só com tasks_tv.active ou "
+                        "active_flow>0",
+        "door": "pulso âmbar somente canonical attention_count>0 e não "
+                "pausado; avisos info nunca animam",
+        "reduced_motion": "prefers-reduced-motion desliga animation e oculta "
+                          "typing; ícone/rótulo estático permanece",
+    },
 }
 
 
@@ -713,6 +740,211 @@ def _seat_meta(seat: dict) -> tuple[str, str, str, str]:
     return state_name, icon, state_label, state_cls
 
 
+# ---------------------------------------------------------------------------
+# Animações dos agentes (F1.1) — 100% derivadas de estado real (/api/scene).
+# O SSR grava data-seat-state/data-v2-anim/classes; o JS só troca classes no
+# refresh; o movimento fica todo em CSS/SVG (sem canvas/rAF/partículas).
+# ---------------------------------------------------------------------------
+_ANIM_META = {
+    "typing": ("⌨", "Trabalhando", "is-working", "trabalhando"),
+    "idle": ("☕", "Ocioso", "is-idle", "ocioso"),
+    "queued": ("⏳", "Na fila", "is-queued", "designado (na fila)"),
+    "sleeping": ("Zzz", "Dormindo", "is-limited",
+                 "dormindo (limite do modelo)"),
+    "error": ("⚠", "Erro/Bloqueada", "is-warn", "erro/bloqueado"),
+}
+_SEAT_PROPS = {
+    "diagnostico": ("🔎", "lupa"),
+    "implementacao": ("🛠", "ferramenta"),
+    "revisao": ("👓", "revisão"),
+    "correcao": ("🩹", "correção"),
+    "publicacao": ("📤", "publicação"),
+    "coordenacao": ("◆", "coordenação"),
+    "execucao": ("▶", "execução"),
+    "sem_missao": ("☕", "café"),
+}
+
+
+def _queued_seat_ids(scene: dict | None) -> set[str]:
+    """Assentos com missão real na fila (tasks_today.queued[].seat)."""
+    ids: set[str] = set()
+    if not isinstance(scene, dict):
+        return ids
+    tasks_today = scene.get("tasks_today")
+    if not isinstance(tasks_today, dict):
+        return ids
+    for row in tasks_today.get("queued") or []:
+        if isinstance(row, dict):
+            seat = str(row.get("seat") or "")
+            if seat:
+                ids.add(seat)
+    return ids
+
+
+def seat_animation_state(seat: dict, *, paused: bool = False,
+                         queued_seats: set[str] | None = None) -> str:
+    """Mapeia estado real do assento -> animação (typing/idle/queued/...)."""
+    if paused:
+        return "paused"
+    if not isinstance(seat, dict):
+        return "idle"
+    state = str(seat.get("state") or "idle")
+    mission_state = str(seat.get("mission_state") or "")
+    seat_id = str(seat.get("id") or "")
+    if state == "dirty":
+        return "error"
+    if state == "limited":
+        return "sleeping"
+    if state in ("working", "dispatching"):
+        if state == "dispatching" or mission_state == "DISPATCHING":
+            return "queued"
+        return "typing"
+    if mission_state in ("FAILED", "BLOCKED", "BLOCKED_LIMIT",
+                         "CLOSED_UNKNOWN"):
+        return "error"
+    if mission_state == "MODEL_LIMITED":
+        return "sleeping"
+    if queued_seats and seat_id in queued_seats:
+        return "queued"
+    return "idle"
+
+
+def _anim_chip(seat: dict, anim: str, *,
+               queued_seats: set[str] | None = None) -> tuple[str, str, str, str]:
+    """(ícone, rótulo visível, classe do chip, palavra de a11y) por animação."""
+    if anim == "paused":
+        base = seat_animation_state(seat, paused=False,
+                                    queued_seats=queued_seats)
+        icon, label, cls, word = _anim_chip(seat, base,
+                                             queued_seats=queued_seats)
+        return icon, label, cls, f"{word}, pausada"
+    if anim == "error" and str(seat.get("state") or "") == "dirty":
+        return ("⚠", "Worktree suja", "is-warn", "erro/bloqueado")
+    return _ANIM_META.get(anim, _ANIM_META["idle"])
+
+
+def _seat_prop(seat: dict) -> tuple[str, str, str]:
+    role = str(seat.get("role") or "sem_missao")
+    glyph, label = _SEAT_PROPS.get(role, _SEAT_PROPS["sem_missao"])
+    return role, glyph, label
+
+
+def _stage_label(scene: dict | None) -> str:
+    if not isinstance(scene, dict):
+        return ""
+    program = scene.get("program")
+    if not isinstance(program, dict):
+        return ""
+    if program.get("waiting"):
+        return ""
+    label = str(program.get("label") or "")
+    if label:
+        return label
+    for step in program.get("steps") or []:
+        if isinstance(step, dict) and step.get("current"):
+            return f"{step.get('num') or ''} {step.get('label') or ''}".strip()
+    return ""
+
+
+def _flow_active(scene: dict | None) -> bool:
+    if not isinstance(scene, dict):
+        return False
+    tasks_tv = scene.get("tasks_tv")
+    if not isinstance(tasks_tv, dict):
+        return False
+    active = [item for item in (tasks_tv.get("active") or [])
+              if isinstance(item, dict)]
+    if active:
+        return True
+    active_flow = tasks_tv.get("active_flow")
+    try:
+        return int(active_flow or 0) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _coord_state(scene: dict | None, paused: bool = False) -> str:
+    if paused:
+        return "paused"
+    if _stage_label(scene):
+        return "coordinating"
+    return "waiting"
+
+
+def _coord_label(scene: dict | None, state: str) -> str:
+    if state == "paused":
+        return "Coordenação · pausada"
+    if state == "coordinating":
+        label = _stage_label(scene)
+        return f"Coordenação · etapa {label}" if label else "Coordenação · ativa"
+    return "Coordenação · aguardando"
+
+
+def _seat_anim_map(scene: dict | None, seats: list[dict]) -> dict[str, str]:
+    paused = bool((scene or {}).get("paused")) if isinstance(scene, dict) else False
+    queued = _queued_seat_ids(scene)
+    mapping: dict[str, str] = {}
+    for seat in seats or []:
+        if not isinstance(seat, dict):
+            continue
+        seat_id = str(seat.get("id") or "")
+        mapping[seat_id] = seat_animation_state(
+            seat, paused=paused, queued_seats=queued)
+    return mapping
+
+
+def _avatar_svg(seat: dict, anim: str) -> str:
+    role, glyph, prop_label = _seat_prop(seat)
+    prop_title = f"prop {prop_label}"
+    seat_id = str(seat.get("id") or "")
+    return (
+        '<svg class="v2-avatar-svg" viewBox="0 0 120 86" aria-hidden="true" '
+        f'data-v2-avatar="{_esc(seat_id)}" data-v2-anim="{_esc(anim)}" '
+        'focusable="false">'
+        '<g class="v2-desk">'
+        '<rect class="v2-desk-top" x="6" y="58" width="108" height="7" rx="3"/>'
+        '<rect class="v2-desk-leg" x="16" y="65" width="6" height="13" rx="2"/>'
+        '<rect class="v2-desk-leg" x="98" y="65" width="6" height="13" rx="2"/>'
+        '<g class="v2-monitor">'
+        '<rect class="v2-monitor-frame" x="12" y="30" width="36" height="24" rx="3"/>'
+        '<rect class="v2-monitor-screen" x="15" y="33" width="30" height="18" rx="2"/>'
+        '<g class="v2-monitor-lines">'
+        '<line x1="18" y1="37" x2="38" y2="37"/>'
+        '<line x1="18" y1="41" x2="34" y2="41"/>'
+        '<line x1="18" y1="45" x2="40" y2="45"/>'
+        '</g>'
+        '<rect class="v2-monitor-stand" x="27" y="54" width="6" height="4"/>'
+        '</g>'
+        '<g class="v2-keyboard">'
+        '<rect x="56" y="57" width="34" height="5" rx="2"/>'
+        '</g>'
+        '<g class="v2-lamp">'
+        '<rect class="v2-lamp-arm" x="103" y="44" width="2" height="14"/>'
+        '<circle class="v2-lamp-glow" cx="104" cy="41" r="7"/>'
+        '</g>'
+        '<g class="v2-mug">'
+        '<rect class="v2-mug-body" x="86" y="48" width="10" height="10" rx="2"/>'
+        '<path class="v2-mug-handle" d="M96 51 h4 v4 h-4"/>'
+        '<path class="v2-mug-steam" d="M89 45 q2 -3 0 -6 M93 45 q2 -3 0 -6"/>'
+        '</g>'
+        '</g>'
+        '<g class="v2-doll">'
+        '<circle class="v2-doll-head" cx="72" cy="28" r="12"/>'
+        '<path class="v2-doll-hair" d="M60 27 a12 12 0 0 1 24 0 q-12 -6 -24 0"/>'
+        '<g class="v2-doll-eyes"><circle cx="67" cy="28" r="1.6"/>'
+        '<circle cx="77" cy="28" r="1.6"/></g>'
+        '<rect class="v2-doll-body" x="60" y="40" width="24" height="20" rx="8"/>'
+        '<g class="v2-arm v2-arm-left"><rect x="54" y="43" width="8" height="17" rx="4"/></g>'
+        '<g class="v2-arm v2-arm-right"><rect x="82" y="43" width="8" height="17" rx="4"/></g>'
+        '</g>'
+        f'<g class="v2-avatar-prop" data-v2-prop="{_esc(role)}" '
+        f'title="{_esc(prop_title)}"><text x="3" y="16">{_esc(glyph)}</text></g>'
+        '<text class="v2-zzz-mark" x="84" y="18">Zzz</text>'
+        '<text class="v2-queue-mark" x="90" y="18">⏳</text>'
+        '<text class="v2-error-mark" x="86" y="18">⚠</text>'
+        '</svg>')
+
+
 def _is_attention_item(item: dict) -> bool:
     return str(item.get("severity") or "warn").lower() != "info"
 
@@ -833,26 +1065,46 @@ def _project_name_map(projects: list[dict]) -> dict[str, str]:
     return mapping
 
 
-def _unit_tile_html(seat: dict, index: int, project: dict | None) -> str:
-    state_name, icon, state_label, state_cls = _seat_meta(seat)
+def _unit_tile_html(seat: dict, index: int, project: dict | None,
+                    anim: str = "idle", stage_label: str = "",
+                    queued_seats: set[str] | None = None) -> str:
+    state_name, _icon0, _label0, _cls0 = _seat_meta(seat)
+    icon, state_label, state_cls, aria_anim = _anim_chip(
+        seat, anim, queued_seats=queued_seats)
     seat_id = str(seat.get("id") or "")
     label = str(seat.get("label") or seat_id)
     role_label = str(seat.get("role_label") or "Sem missão")
+    role_key, _glyph, _prop_label = _seat_prop(seat)
     text = str(seat.get("text") or state_label)
     model_text = _seat_model_text(seat.get("model"))
-    aria = (f"{label} ({seat_id}) · {role_label} · {state_label} · {text} "
+    aria = (f"{label} ({seat_id}) · {role_label} · {aria_anim} · {text} "
             "— abrir ficha")
-    typing = ""
-    if state_name in ("working", "dispatching"):
-        typing = ('<span class="v2-typing" aria-hidden="true">'
-                  '<span></span><span></span><span></span></span>')
+    stage_badge = ""
+    if anim == "typing" and stage_label:
+        stage_badge = (f'<span class="v2-unit-stage" data-v2-stage="'
+                       f'{_esc(stage_label)}">{_esc(stage_label)}</span>')
+    elif anim == "queued":
+        stage_badge = ('<span class="v2-unit-stage is-queued" '
+                       'data-v2-stage="fila">⏳ na fila</span>')
+    typing_html = ""
+    if anim == "typing":
+        typing_html = ('<span class="v2-typing" data-v2-typing="true" '
+                       'aria-hidden="true"><span></span><span></span>'
+                       '<span></span></span>')
+    typing_slot = (f'<span class="v2-unit-typing-slot" aria-hidden="true">'
+                   f'{typing_html}</span>')
     model_html = (f'<span class="v2-unit-model" title="{_esc(model_text)}">'
                   f'{_esc(model_text)}</span>' if model_text else "")
     return (
-        f'<button type="button" class="v2-unit state-{_esc(state_name)}" '
+        f'<button type="button" class="v2-unit state-{_esc(state_name)} '
+        f'v2-anim-{_esc(anim)}" '
         f'data-v2-unit="{_esc(seat_id)}" data-seat-state="{_esc(state_name)}" '
+        f'data-v2-anim="{_esc(anim)}" data-v2-prop="{_esc(role_key)}" '
         f'data-v2-slot="{int(index)}" aria-haspopup="dialog" '
         f'aria-controls="v2-unit-panel" aria-label="{_esc(aria)}">'
+        f'<span class="v2-avatar-wrap" aria-hidden="true">'
+        f'{_avatar_svg(seat, anim)}</span>'
+        '<span class="v2-unit-info">'
         '<span class="v2-unit-top">'
         f'<span class="v2-unit-id">{_esc(seat_id)}</span>'
         f'<span class="v2-state-chip {state_cls}">'
@@ -860,18 +1112,23 @@ def _unit_tile_html(seat: dict, index: int, project: dict | None) -> str:
         f'{_esc(state_label)}</span></span>'
         f'<span class="v2-unit-role">{_esc(role_label)}</span>'
         f'<span class="v2-unit-balloon">{_esc(text)}</span>'
-        f'{typing}{model_html}</button>')
+        f'{stage_badge}{typing_slot}{model_html}</span></button>')
 
 
-def _scene_list_html(seats: list[dict]) -> str:
+def _scene_list_html(seats: list[dict],
+                     anim_map: dict[str, str] | None = None) -> str:
     if not seats:
         return ('<ul class="v2-scene-list" id="v2-scene-list" '
                 'data-v2-scene-list hidden aria-label="Unidades em lista">'
                 '<li class="v2-empty">Nenhuma unidade para listar.</li></ul>')
+    anim_map = anim_map or {}
     rows = []
     for seat in seats:
-        state_name, icon, state_label, state_cls = _seat_meta(seat)
         seat_id = str(seat.get("id") or "")
+        state_name, _icon0, _label0, _cls0 = _seat_meta(seat)
+        anim = anim_map.get(seat_id, "idle")
+        icon, state_label, state_cls, aria_anim = _anim_chip(seat, anim)
+        role_key, glyph, prop_label = _seat_prop(seat)
         label = str(seat.get("label") or seat_id)
         role_label = str(seat.get("role_label") or "Sem missão")
         text = str(seat.get("text") or state_label)
@@ -879,15 +1136,21 @@ def _scene_list_html(seats: list[dict]) -> str:
         model_html = (f'<span class="v2-list-model" title="{_esc(model_text)}">'
                       f'{_esc(model_text)}</span>' if model_text else "")
         rows.append(
-            f'<li class="v2-list-item" data-v2-list-item="{_esc(seat_id)}" '
-            f'data-seat-state="{_esc(state_name)}">'
+            f'<li class="v2-list-item v2-anim-{_esc(anim)}" '
+            f'data-v2-list-item="{_esc(seat_id)}" '
+            f'data-seat-state="{_esc(state_name)}" '
+            f'data-v2-anim="{_esc(anim)}" data-v2-prop="{_esc(role_key)}">'
             '<span class="v2-list-head">'
             f'<span class="v2-unit-id">{_esc(label)}</span>'
             f'<span class="v2-state-chip {state_cls}">'
             f'<span aria-hidden="true">{_esc(icon)}</span> '
             f'{_esc(state_label)}</span></span>'
-            f'<span class="v2-list-role">{_esc(role_label)}</span>'
+            f'<span class="v2-list-role"><span class="v2-list-prop" '
+            f'title="prop {_esc(prop_label)}" aria-hidden="true">'
+            f'{_esc(glyph)}</span> {_esc(role_label)}</span>'
             f'<span class="v2-list-text">{_esc(text)}</span>'
+            f'<span class="v2-list-anim-note" data-v2-list-anim-note>'
+            f'{_esc(aria_anim)}</span>'
             f'{model_html}'
             f'<button type="button" class="v2-btn v2-btn-secondary" '
             f'data-v2-list-open="{_esc(seat_id)}" '
@@ -898,13 +1161,23 @@ def _scene_list_html(seats: list[dict]) -> str:
             f'{"".join(rows)}</ul>')
 
 
-def _door_html(canonical_count: int) -> str:
+def _door_html(canonical_count: int, paused: bool = False) -> str:
     count = max(0, int(canonical_count or 0))
+    pulse = bool(count > 0 and not paused)
+    cls = "v2-door is-pending" + (" has-attention" if pulse else "")
+    pulse_ring = ('<span class="v2-door-pulse" aria-hidden="true"></span>'
+                  if pulse else "")
+    title = ("Porta dos chamados — a rota /chamados chega na F2")
+    if count > 0 and paused:
+        title = ("Porta dos chamados (pulso congelado: fila pausada) — "
+                 "a rota /chamados chega na F2")
     return (
-        '<div class="v2-door is-pending" data-v2-door '
+        f'<div class="{cls}" data-v2-door '
         'data-v2-route-pending="/chamados" '
         f'data-v2-door-count="{count}" '
-        'title="Porta dos chamados — a rota /chamados chega na F2">'
+        f'data-v2-door-pulse="{"true" if pulse else "false"}" '
+        f'title="{_esc(title)}">'
+        f'{pulse_ring}'
         '<span class="v2-door-icon" aria-hidden="true">🚪</span>'
         '<span class="v2-door-label">Porta dos chamados</span>'
         f'<strong class="v2-door-count" data-v2-door-count-num>{count}'
@@ -925,11 +1198,13 @@ def _lighting_label(lighting: str, paused: bool, configured: bool) -> str:
     return "Luz acesa"
 
 
-def _board_html(scene: dict | None, configured: bool) -> str:
+def _board_html(scene: dict | None, configured: bool,
+                paused: bool = False) -> str:
     if not configured:
         return (
             '<section class="v2-card v2-board" '
             'data-v2-region="mission-board" '
+            'data-v2-coord-anim="waiting" data-v2-flow-active="false" '
             'aria-labelledby="v2-board-title">'
             '<div class="v2-board-head"><h3 id="v2-board-title">'
             'Quadro de missões</h3></div>'
@@ -943,6 +1218,10 @@ def _board_html(scene: dict | None, configured: bool) -> str:
              if isinstance(step, dict)]
     waiting = bool(program.get("waiting"))
     program_label = str(program.get("label") or "")
+    current_step = str(program.get("current_step") or "")
+    coord_state = _coord_state(scene, paused)
+    coord_label = _coord_label(scene, coord_state)
+    flow_active = _flow_active(scene) and not paused
     steps_html = []
     for step in steps:
         num = str(step.get("num") or "")
@@ -998,12 +1277,24 @@ def _board_html(scene: dict | None, configured: bool) -> str:
             '<ol class="v2-steps" data-v2-program-steps '
             f'data-v2-program-waiting="{"true" if waiting else "false"}">'
             f'{"".join(steps_html)}</ol>')
+    coord_html = (
+        f'<span class="v2-coordination v2-coord-{coord_state}" '
+        f'data-v2-coordination data-v2-coord-anim="{coord_state}" '
+        f'data-v2-current-step="{_esc(current_step)}" '
+        f'data-v2-flow-active="{"true" if flow_active else "false"}" '
+        f'aria-label="{_esc(coord_label)}" title="{_esc(coord_label)}">'
+        '<span class="v2-coord-eye" aria-hidden="true">👁</span> '
+        f'<span class="v2-coord-label">{_esc(coord_label)}</span></span>')
     return (
         '<section class="v2-card v2-board" '
-        'data-v2-region="mission-board" aria-labelledby="v2-board-title">'
+        'data-v2-region="mission-board" '
+        f'data-v2-coord-anim="{coord_state}" '
+        f'data-v2-flow-active="{"true" if flow_active else "false"}" '
+        'aria-labelledby="v2-board-title">'
         '<div class="v2-board-head">'
         '<h3 id="v2-board-title">Quadro de missões</h3>'
         f'{wait_text}'
+        f'{coord_html}'
         '<span class="v2-board-counts" data-v2-board-counts>'
         f'Hoje {total} · execução {running} · concluídas {done} · '
         f'atenção {attention} · fila {queued_n}</span>'
@@ -1359,8 +1650,10 @@ def _now_html(project: dict | None, canonical: dict, scene: dict | None,
         mission_id = str(latest.get("mission_id") or "")
         verdict_line = str(latest.get("verdict_line") or "")
         file_name = str(latest.get("file") or "")
+        delivery_key = f"{mission_id}|{when}|{file_name}"
         delivery_html = (
-            '<article class="v2-now-card" data-v2-now-delivery="latest">'
+            '<article class="v2-now-card" data-v2-now-delivery="latest" '
+            f'data-v2-delivery-key="{_esc(delivery_key)}">'
             '<div class="v2-now-card-top">'
             '<span class="v2-now-kicker">Última entrega</span>'
             f'<time datetime="{_esc(when)}">{_esc(_fmt_local(when))}</time>'
@@ -1413,6 +1706,14 @@ def _scene_html(project: dict | None, snapshot: dict | None,
     paused = bool(scene.get("paused"))
     paused_attr = "true" if paused else "false"
     state_note = _lighting_label(lighting, paused, configured)
+    anim_map = _seat_anim_map(scene, seats)
+    queued_seats = _queued_seat_ids(scene)
+    stage_label = _stage_label(scene)
+    flow_active = _flow_active(scene) and not paused
+    coord_state = _coord_state(scene, paused)
+    coord_label = _coord_label(scene, coord_state)
+    current_step = str((scene.get("program") or {}).get("current_step") or "") \
+        if isinstance(scene.get("program"), dict) else ""
     project_name = str(project.get("name") or project.get("id") or "")
     if configured:
         scene_note = ("Somente leitura · clique numa unidade para abrir a "
@@ -1427,7 +1728,10 @@ def _scene_html(project: dict | None, snapshot: dict | None,
         empty_msg = "Projeto sem automação configurada — nenhuma unidade para exibir."
     if seats:
         units_html = "".join(
-            _unit_tile_html(seat, index, project)
+            _unit_tile_html(
+                seat, index, project,
+                anim=anim_map.get(str(seat.get("id") or ""), "idle"),
+                stage_label=stage_label, queued_seats=queued_seats)
             for index, seat in enumerate(seats, start=1))
     else:
         units_html = (f'<p class="v2-empty" data-v2-seats-empty>'
@@ -1437,6 +1741,9 @@ def _scene_html(project: dict | None, snapshot: dict | None,
         '<section class="v2-card v2-scene" data-v2-region="scene" '
         f'data-v2-lighting="{_esc(lighting)}" data-v2-paused="{paused_attr}" '
         f'data-v2-seat-count="{len(seats)}" '
+        f'data-v2-flow-active="{"true" if flow_active else "false"}" '
+        f'data-v2-coord-anim="{coord_state}" '
+        f'data-v2-current-step="{_esc(current_step)}" '
         'aria-labelledby="v2-scene-title">'
         '<div class="v2-card-head">'
         '<div class="v2-card-title"><h2 id="v2-scene-title">Cena da base</h2>'
@@ -1473,10 +1780,22 @@ def _scene_html(project: dict | None, snapshot: dict | None,
         '<circle class="v2-lamp" cx="570" cy="110" r="26"/>'
         '<circle class="v2-lamp" cx="380" cy="190" r="34"/>'
         '</g>'
+        f'<g class="v2-flow-trails" data-v2-flow-active="'
+        f'{"true" if flow_active else "false"}" aria-hidden="true">'
+        '<line class="v2-flow-line" x1="380" y1="190" x2="170" y2="245"/>'
+        '<line class="v2-flow-line" x1="380" y1="190" x2="590" y2="245"/>'
+        '<line class="v2-flow-line" x1="380" y1="190" x2="380" y2="305"/>'
+        '</g>'
+        f'<g class="v2-coordination-hub v2-coord-{coord_state}" '
+        f'data-v2-coordination-hub data-v2-coord-anim="{coord_state}" '
+        'aria-hidden="true">'
+        '<circle class="v2-hub-ring" cx="380" cy="190" r="17"/>'
+        '<circle class="v2-hub-eye" cx="380" cy="190" r="6"/>'
+        '</g>'
         '</svg>'
         '<div class="v2-stage-overlay">'
         '<div class="v2-stage-top">'
-        f'{_door_html(canonical_count)}'
+        f'{_door_html(canonical_count, paused)}'
         '<span class="v2-lights" data-v2-lights role="img" '
         f'aria-label="{_esc(state_note)}">'
         '<span class="v2-lights-icon" aria-hidden="true">💡</span> '
@@ -1485,7 +1804,7 @@ def _scene_html(project: dict | None, snapshot: dict | None,
         f'<div class="v2-units" data-v2-units>{units_html}</div>'
         '</div>'
         '</div>'
-        f'{_scene_list_html(seats)}'
+        f'{_scene_list_html(seats, anim_map)}'
         '</section>')
 
 
@@ -1574,14 +1893,14 @@ def render_central(ctx: dict | None = None) -> str:
         seats = [seat for seat in (scene.get("seats") or [])
                  if isinstance(seat, dict)] if configured else []
         scene_html = (_scene_html(project, snapshot, scene, canonical_count)
-                      + _board_html(scene, configured))
+                      + _board_html(scene, configured, paused))
         now_html = _now_html(project, canonical, scene, snapshot, configured,
                              projects_map)
         banners_html = _banners_html(project, snapshot, config, paused)
         panel_html = _unit_panel_html(project, seats)
     else:
         scene_html = (_scene_html(None, None, {}, canonical_count)
-                      + _board_html({}, False))
+                      + _board_html({}, False, False))
         now_html = _now_html(None, canonical, {}, None, False, projects_map)
         banners_html = ""
         panel_html = _unit_panel_html(None, [])
@@ -1600,7 +1919,7 @@ def render_central(ctx: dict | None = None) -> str:
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/v2/v2.css?v={version}">
-</head><body class="v2-body" data-page="central" data-v2-phase="F1" data-v2-version="{version}" data-project="{_esc(current_id)}" data-v2-refresh-ms="8000" data-v2-live-ms="1000">
+</head><body class="v2-body" data-page="central" data-v2-phase="F1.1" data-v2-version="{version}" data-project="{_esc(current_id)}" data-v2-refresh-ms="8000" data-v2-live-ms="1000">
 <a class="v2-skip" href="#v2-main">Pular para o conteúdo</a>
 <div class="v2-shell" data-v2-shell data-v2-paused="{paused_attr}">
 <header class="v2-hud" data-v2-region="hud">
@@ -1633,6 +1952,7 @@ def render_central(ctx: dict | None = None) -> str:
  </div>
  {panel_html}
  <div class="v2-projects-meta" data-v2-projects-data hidden>{projects_meta}</div>
+ <div id="v2-announcer" class="v2-sr-only" role="status" aria-live="polite" aria-atomic="true" data-v2-announcer></div>
 </main>
 </div>
 <script src="/static/v2/v2.js?v={version}" defer></script>

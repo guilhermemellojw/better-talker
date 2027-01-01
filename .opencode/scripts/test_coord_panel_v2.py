@@ -103,6 +103,69 @@ def _default_scene():
     }
 
 
+def _seat(seat_id, state="idle", *, role="sem_missao",
+          role_label="Sem missão", text="Ocioso", mission_id="",
+          mission_state=None, live_available=False, dirty=False,
+          timeline=None, model=None):
+    return {
+        "id": seat_id, "label": f"Assento {seat_id.split('-')[-1]}",
+        "state": state, "role": role, "role_label": role_label,
+        "text": text, "mission_id": mission_id,
+        "mission_state": mission_state, "agent": "A", "model": model,
+        "attempt": 1, "live_available": live_available, "dirty": dirty,
+        "timeline": timeline or [],
+    }
+
+
+def _anim_scene(seats, **overrides):
+    scene = {
+        "paused": False, "lighting": "on", "seats": seats,
+        "program": {
+            "steps": [
+                {"num": "01", "label": "DIAG", "key": "diagnostico",
+                 "full": "Diagnóstico", "current": False},
+                {"num": "02", "label": "IMPL", "key": "implementacao",
+                 "full": "Implementação", "current": True},
+            ],
+            "waiting": False, "current_step": "02",
+            "current_key": "implementacao", "stage": "implementacao",
+            "label": "02 IMPL",
+        },
+        "tasks_tv": {
+            "active": [{"mission_id": "MISS-A", "seat": "worker-1",
+                        "role_label": "Implementação",
+                        "state_label": "Executando"}],
+            "queued": 0,
+            "today": {"total": 1, "running": 1, "done": 0,
+                      "attention": 0, "queued": 0},
+        },
+        "tasks_today": {"items": [], "queued": []},
+        "coordination": {"active_stages": ["implementacao"]},
+    }
+    scene.update(overrides)
+    return scene
+
+
+def _unit_anims(page):
+    out = {}
+    for tag in re.findall(r'<button[^>]*class="v2-unit[^"]*"[^>]*>', page):
+        m_id = re.search(r'data-v2-unit="([^"]+)"', tag)
+        m_anim = re.search(r'data-v2-anim="([^"]+)"', tag)
+        if m_id and m_anim:
+            out[m_id.group(1)] = m_anim.group(1)
+    return out
+
+
+def _list_anims(page):
+    out = {}
+    for tag in re.findall(r'<li[^>]*class="v2-list-item[^"]*"[^>]*>', page):
+        m_id = re.search(r'data-v2-list-item="([^"]+)"', tag)
+        m_anim = re.search(r'data-v2-anim="([^"]+)"', tag)
+        if m_id and m_anim:
+            out[m_id.group(1)] = m_anim.group(1)
+    return out
+
+
 def _ctx(**overrides):
     registry = overrides.pop("registry", {
         "default_project": "bt",
@@ -234,7 +297,7 @@ class V2RenderTest(unittest.TestCase):
         version = coord_panel_v2.asset_version()
         self.assertIn("<!doctype html>", page)
         self.assertIn('lang="pt-BR"', page)
-        self.assertIn('data-v2-phase="F1"', page)
+        self.assertIn('data-v2-phase="F1.1"', page)
         self.assertIn('data-v2-refresh-ms="8000"', page)
         self.assertIn('data-v2-live-ms="1000"', page)
         self.assertIn(f'/static/v2/v2.css?v={version}', page)
@@ -609,6 +672,293 @@ class V2RenderTest(unittest.TestCase):
         self.assertEqual(coord_panel_v2._age_text(None), "—")
 
 
+class V2AnimationTest(unittest.TestCase):
+    def test_seat_animation_state_mapping(self):
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "working", mission_state="RUNNING")), "typing")
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "working", mission_state="DISPATCHING")), "queued")
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "dispatching", mission_state="DISPATCHING")), "queued")
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "limited", mission_state="MODEL_LIMITED")),
+            "sleeping")
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "dirty", mission_state="RUNNING")), "error")
+        for failed in ("FAILED", "BLOCKED", "BLOCKED_LIMIT", "CLOSED_UNKNOWN"):
+            self.assertEqual(coord_panel_v2.seat_animation_state(
+                _seat("w1", "idle", mission_state=failed)), "error", failed)
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "idle", mission_state="MODEL_LIMITED")), "sleeping")
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "idle"), queued_seats={"w1"}), "queued")
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "idle")), "idle")
+        self.assertEqual(coord_panel_v2.seat_animation_state(
+            _seat("w1", "working", mission_state="RUNNING"), paused=True),
+            "paused")
+        self.assertEqual(
+            coord_panel_v2._anim_chip(_seat("w1", "limited"), "sleeping")[1],
+            "Dormindo")
+        self.assertEqual(
+            coord_panel_v2._anim_chip(_seat("w1", "dirty"), "error")[1],
+            "Worktree suja")
+        self.assertIn("pausada", coord_panel_v2._anim_chip(
+            _seat("w1", "working"), "paused")[3])
+        for role, (glyph, _label) in coord_panel_v2._SEAT_PROPS.items():
+            key, got_glyph, _ = coord_panel_v2._seat_prop(
+                _seat("w1", role=role))
+            self.assertEqual(key, role)
+            self.assertEqual(got_glyph, glyph)
+
+    def test_stage_has_avatar_svg_per_role_and_animation_attributes(self):
+        seats = [
+            _seat("worker-1", "working", role="implementacao",
+                  role_label="Implementação",
+                  text="Executando MISS-A · agente A", mission_id="MISS-A",
+                  mission_state="RUNNING", live_available=True),
+            _seat("worker-2", "idle", role="revisao", role_label="Revisão",
+                  text="Ocioso"),
+            _seat("worker-3", "limited", role="diagnostico",
+                  role_label="Diagnóstico", text="Limite do modelo · MISS-L",
+                  mission_id="MISS-L", mission_state="MODEL_LIMITED"),
+            _seat("worker-4", "dirty", role="correcao", role_label="Correção",
+                  text="Worktree suja", dirty=True),
+            _seat("worker-5", "dispatching", role="publicacao",
+                  role_label="Publicação", text="Iniciando MISS-Q · agente A",
+                  mission_id="MISS-Q", mission_state="DISPATCHING"),
+        ]
+        page = coord_panel_v2.render_central(_ctx(
+            scene=_anim_scene(seats),
+            decisions=[_decision_proposal(), _decision_info()]))
+        expected = {
+            "worker-1": "typing", "worker-2": "idle",
+            "worker-3": "sleeping", "worker-4": "error",
+            "worker-5": "queued",
+        }
+        self.assertEqual(_unit_anims(page), expected)
+        self.assertEqual(_list_anims(page), expected)
+        self.assertEqual(page.count('class="v2-avatar-svg"'), 5)
+        self.assertEqual(page.count('class="v2-desk"'), 5)
+        self.assertEqual(page.count('class="v2-doll"'), 5)
+        self.assertEqual(page.count('class="v2-monitor"'), 5)
+        for seat_id, anim in expected.items():
+            self.assertIn(
+                f'data-v2-avatar="{seat_id}" data-v2-anim="{anim}"', page)
+        # prop por papel no SVG e no botão
+        for role, glyph in (("implementacao", "🛠"), ("revisao", "👓"),
+                            ("diagnostico", "🔎"), ("correcao", "🩹"),
+                            ("publicacao", "📤")):
+            self.assertIn(f'<g class="v2-avatar-prop" '
+                          f'data-v2-prop="{role}"', page)
+            self.assertIn(glyph, page)
+        # botão continua acessível/clicável para abrir a ficha
+        self.assertIn('data-v2-unit="worker-1"', page)
+        self.assertIn('aria-haspopup="dialog"', page)
+        self.assertIn('aria-controls="v2-unit-panel"', page)
+        self.assertIn("Assento 1 (worker-1) · Implementação · trabalhando",
+                      page)
+        self.assertIn("Assento 3 (worker-3) · Diagnóstico · dormindo "
+                      "(limite do modelo)", page)
+        self.assertIn("Assento 4 (worker-4) · Correção · erro/bloqueado",
+                      page)
+        self.assertIn("Assento 5 (worker-5) · Publicação · designado "
+                      "(na fila)", page)
+        # typing só no assento trabalhando; badge de estágio real
+        self.assertEqual(page.count('data-v2-typing="true"'), 1)
+        self.assertEqual(page.count('class="v2-typing"'), 1)
+        self.assertEqual(page.count('class="v2-unit-typing-slot"'), 5)
+        self.assertIn('data-v2-stage="02 IMPL"', page)
+        self.assertIn('class="v2-unit state-working v2-anim-typing"', page)
+        self.assertIn("v2-anim-idle", page)
+        self.assertIn("v2-anim-sleeping", page)
+        self.assertIn("v2-anim-error", page)
+        self.assertIn("v2-anim-queued", page)
+        # lista reflete o mesmo estado
+        for note in ("trabalhando", "ocioso",
+                     "dormindo (limite do modelo)", "erro/bloqueado",
+                     "designado (na fila)"):
+            self.assertIn(note, page)
+
+    def test_fixture_matrix_zero_one_three_working_and_states(self):
+        idle = _seat("worker-i", "idle", text="Ocioso")
+        queued = _seat("worker-q", "dispatching", text="Iniciando MISS-Q",
+                       mission_id="MISS-Q", mission_state="DISPATCHING")
+        sleeping = _seat("worker-s", "limited", text="Limite do modelo",
+                         mission_id="MISS-S", mission_state="MODEL_LIMITED")
+        error = _seat("worker-e", "dirty", text="Worktree suja", dirty=True)
+        for count in (0, 1, 3):
+            working = [
+                _seat(f"worker-{i}", "working", text=f"Executando MISS-{i}",
+                      mission_id=f"MISS-{i}", mission_state="RUNNING")
+                for i in range(1, count + 1)
+            ]
+            page = coord_panel_v2.render_central(_ctx(
+                scene=_anim_scene(working + [idle, queued, sleeping, error])))
+            anims = _unit_anims(page)
+            self.assertEqual(
+                sum(1 for value in anims.values() if value == "typing"),
+                count, count)
+            self.assertEqual(anims["worker-i"], "idle")
+            self.assertEqual(anims["worker-q"], "queued")
+            self.assertEqual(anims["worker-s"], "sleeping")
+            self.assertEqual(anims["worker-e"], "error")
+            self.assertEqual(page.count('data-v2-typing="true"'), count)
+            self.assertEqual(page.count('class="v2-typing"'), count)
+            self.assertEqual(_list_anims(page), anims)
+            for i in range(1, count + 1):
+                self.assertIn(f'data-v2-unit="worker-{i}"', page)
+
+    def test_paused_freezes_all_seats_and_removes_typing(self):
+        seats = [
+            _seat("worker-1", "working", text="Executando MISS-A",
+                  mission_id="MISS-A", mission_state="RUNNING"),
+            _seat("worker-2", "idle", text="Ocioso"),
+            _seat("worker-3", "limited", text="Limite do modelo",
+                  mission_id="MISS-L", mission_state="MODEL_LIMITED"),
+            _seat("worker-4", "dirty", text="Worktree suja", dirty=True),
+            _seat("worker-5", "dispatching", text="Iniciando MISS-Q",
+                  mission_id="MISS-Q", mission_state="DISPATCHING"),
+        ]
+        scene = _anim_scene(seats, paused=True, lighting="off")
+        page = coord_panel_v2.render_central(_ctx(
+            scene=scene, decisions=[_decision_proposal(), _decision_info()]))
+        self.assertIn('data-v2-paused="true"', page)
+        self.assertIn('data-v2-lighting="off"', page)
+        self.assertEqual(set(_unit_anims(page).values()), {"paused"})
+        self.assertEqual(set(_list_anims(page).values()), {"paused"})
+        self.assertNotIn('data-v2-typing="true"', page)
+        self.assertNotIn('class="v2-typing"', page)
+        unit_tags = re.findall(
+            r'<button[^>]*class="v2-unit[^"]*"[^>]*>', page)
+        self.assertEqual(len(unit_tags), 5)
+        for tag in unit_tags:
+            self.assertNotIn("v2-anim-typing", tag)
+            self.assertIn('data-v2-anim="paused"', tag)
+            self.assertIn("pausada", tag)
+        self.assertIn('data-v2-door-pulse="false"', page)
+        self.assertNotIn('class="v2-door is-pending has-attention"', page)
+        self.assertNotIn('class="v2-door-pulse"', page)
+        self.assertIn('data-v2-coord-anim="paused"', page)
+        self.assertIn("Coordenação · pausada", page)
+        banner = re.search(r'<section[^>]*data-v2-paused-banner[^>]*>', page)
+        self.assertIsNotNone(banner)
+        self.assertNotIn(" hidden", banner.group(0))
+        self.assertIn("PAUSADA", page)
+
+    def test_door_pulse_only_canonical_attention_never_info(self):
+        info_only = coord_panel_v2.render_central(_ctx(
+            decisions=[_decision_info()], attention_items=[]))
+        self.assertIn('data-v2-door-pulse="false"', info_only)
+        self.assertNotIn("has-attention\" data-v2-door", info_only)
+        self.assertNotIn('class="v2-door-pulse"', info_only)
+        self.assertIn('data-v2-door-count="0"', info_only)
+        with_call = coord_panel_v2.render_central(_ctx())
+        self.assertIn('data-v2-door-pulse="true"', with_call)
+        self.assertRegex(with_call,
+                         r'class="v2-door is-pending has-attention"[^>]*'
+                         r'data-v2-door-pulse="true"')
+        self.assertIn('class="v2-door-pulse"', with_call)
+        paused_scene = _anim_scene([], paused=True, lighting="off")
+        paused = coord_panel_v2.render_central(_ctx(scene=paused_scene))
+        self.assertIn('data-v2-door-pulse="false"', paused)
+        self.assertNotIn('class="v2-door-pulse"', paused)
+
+    def test_coordination_and_flow_trails_follow_active_tasks(self):
+        active = coord_panel_v2.render_central(_ctx(
+            scene=_anim_scene([_seat("worker-1", "working",
+                                     mission_id="MISS-A",
+                                     mission_state="RUNNING")])))
+        self.assertIn('data-v2-flow-active="true"', active)
+        self.assertIn('data-v2-coord-anim="coordinating"', active)
+        self.assertIn('data-v2-coordination data-v2-coord-anim='
+                      '"coordinating"', active)
+        self.assertIn('data-v2-current-step="02"', active)
+        self.assertIn("Coordenação · etapa 02 IMPL", active)
+        self.assertIn("v2-coordination-hub v2-coord-coordinating", active)
+        self.assertRegex(active, r'data-v2-program-step="02"[^>]*'
+                                 r'aria-current="step"')
+        waiting_scene = _anim_scene(
+            [_seat("worker-2", "idle")],
+            program={"steps": [{"num": "01", "label": "DIAG",
+                                "key": "diagnostico",
+                                "full": "Diagnóstico", "current": False}],
+                     "waiting": True, "current_step": "", "current_key": "",
+                     "stage": "", "label": "aguardando"},
+            tasks_tv={"active": [], "queued": 3,
+                      "today": {"total": 0, "running": 0, "done": 0,
+                                "attention": 0, "queued": 3}},
+            tasks_today={"items": [], "queued": [
+                {"mission_id": "MISS-Q", "seat": "worker-2",
+                 "state": "QUEUED"}]},
+        )
+        waiting = coord_panel_v2.render_central(_ctx(scene=waiting_scene))
+        self.assertEqual(_unit_anims(waiting)["worker-2"], "queued")
+        self.assertIn('data-v2-flow-active="false"', waiting)
+        self.assertIn('data-v2-coord-anim="waiting"', waiting)
+        self.assertIn("Coordenação · aguardando", waiting)
+        self.assertIn("aguardando", waiting)
+        self.assertNotIn('aria-current="step"', waiting)
+        self.assertNotIn("v2-coordination-hub v2-coord-coordinating", waiting)
+        active_flow_scene = _anim_scene(
+            [_seat("worker-1", "working", mission_id="MISS-A",
+                   mission_state="RUNNING")],
+            tasks_tv={"active": [], "active_flow": 2, "queued": 0,
+                      "today": {"total": 0, "running": 0, "done": 0,
+                                "attention": 0, "queued": 0}},
+        )
+        active_flow = coord_panel_v2.render_central(
+            _ctx(scene=active_flow_scene))
+        self.assertIn('data-v2-flow-active="true"', active_flow)
+        paused_scene = _anim_scene(
+            [_seat("worker-1", "working", mission_id="MISS-A",
+                   mission_state="RUNNING")],
+            paused=True, lighting="off")
+        paused = coord_panel_v2.render_central(_ctx(scene=paused_scene))
+        self.assertIn('data-v2-flow-active="false"', paused)
+        self.assertIn('data-v2-coord-anim="paused"', paused)
+
+    def test_queued_via_tasks_today_and_mobile_typing_markup(self):
+        seats = [
+            _seat("worker-1", "working", text="Executando MISS-A",
+                  mission_id="MISS-A", mission_state="RUNNING"),
+            _seat("worker-2", "idle", text="Ocioso"),
+        ]
+        scene = _anim_scene(
+            seats, tasks_today={"items": [], "queued": [
+                {"mission_id": "MISS-Q", "seat": "worker-2",
+                 "state": "QUEUED", "state_label": "Na fila"}]})
+        page = coord_panel_v2.render_central(_ctx(scene=scene))
+        self.assertEqual(_unit_anims(page)["worker-2"], "queued")
+        self.assertEqual(_list_anims(page)["worker-2"], "queued")
+        self.assertIn("⏳", page)
+        self.assertIn("designado (na fila)", page)
+        # slots de typing existem em todos (altura estável) e typing só no ativo
+        self.assertEqual(page.count('class="v2-unit-typing-slot"'), 2)
+        self.assertEqual(page.count('class="v2-typing"'), 1)
+
+    def test_reduced_motion_css_contract_and_no_runtime_animation_loop(self):
+        css = (coord_panel_v2.ASSET_DIR / "v2.css").read_text()
+        js = (coord_panel_v2.ASSET_DIR / "v2.js").read_text()
+        rm = re.search(r"@media \(prefers-reduced-motion: reduce\)\{"
+                       r"([\s\S]*?)\n\}", css)
+        self.assertIsNotNone(rm)
+        block = rm.group(1)
+        self.assertIn("animation:none !important", block)
+        self.assertIn(".v2-typing{display:none !important}", block)
+        self.assertIn("transition-duration:.001ms !important", block)
+        self.assertIn(".v2-doc-hidden *", css)
+        self.assertIn("animation-play-state:paused !important", css)
+        self.assertIn(".v2-offline *", css)
+        self.assertNotIn("requestAnimationFrame", js)
+        self.assertNotIn("cancelAnimationFrame", js)
+        self.assertNotIn("<canvas", js.lower())
+        self.assertIn("v2-seat-changed", js)
+        self.assertIn("v2-delivery-changed", js)
+        self.assertIn("data-v2-transition", js)
+        self.assertIn("data-v2-reduced-motion", js)
+
+
 class V2AssetsAndCspTest(unittest.TestCase):
     def test_asset_version_is_hash_and_files_exist(self):
         version = coord_panel_v2.asset_version()
@@ -645,9 +995,33 @@ class V2AssetsAndCspTest(unittest.TestCase):
                  re.findall(r"font-size:\s*([0-9.]+)px", css)]
         self.assertTrue(sizes)
         self.assertGreaterEqual(min(sizes), 11, sizes)
-        self.assertNotRegex(css.lower(), r"(^|[;{]\s*)opacity\s*:")
+        # opacidade só em animações/estados pontuais (nunca no shell/cena
+        # inteiros para "luzes apagadas"); pausa congela por animation:none.
+        self.assertNotRegex(
+            css, r"\.v2-(?:shell|scene|stage|unit|hud)\{[^}]*opacity\s*:")
+        paused_block = re.search(
+            r'\.v2-shell\[data-v2-paused="true"\] \*[\s\S]{0,260}?\}',
+            css)
+        self.assertIsNotNone(paused_block)
+        self.assertIn("animation:none !important", paused_block.group(0))
+        rm_block = re.search(
+            r"@media \(prefers-reduced-motion: reduce\)\{([\s\S]*?)\n\}",
+            css)
+        self.assertIsNotNone(rm_block)
+        self.assertIn("animation:none !important", rm_block.group(1))
+        self.assertIn(".v2-typing{display:none !important}", rm_block.group(1))
+        self.assertIn("transition-duration:.001ms !important",
+                      rm_block.group(1))
+        self.assertIn("@keyframes v2-type-l", css)
+        self.assertIn("@keyframes v2-zzz", css)
+        self.assertIn('data-v2-anim="typing"', css)
+        self.assertNotIn("canvas", css.lower())
+        mobile_block = re.search(r"@media \(max-width: 899px\)\{([\s\S]*?)\n\}",
+                                 css)
+        self.assertIsNotNone(mobile_block)
+        self.assertNotIn(".v2-typing{display:none", mobile_block.group(1))
+        self.assertIn(".v2-typing{display:inline-flex}", mobile_block.group(1))
         self.assertIn("v2-typing", css)
-        self.assertIn("prefers-reduced-motion", css)
         self.assertIn("REFRESH_MS = 8000", js)
         self.assertIn("LIVE_MS = 1000", js)
         self.assertIn("document.hidden", js)
@@ -661,6 +1035,15 @@ class V2AssetsAndCspTest(unittest.TestCase):
         self.assertIn("aria-expanded", js)
         self.assertIn("Escape", js)
         self.assertIn("Sem conexão", js)
+        self.assertIn("v2-seat-changed", js)
+        self.assertIn("v2-delivery-changed", js)
+        self.assertIn("v2-announcer", js)
+        self.assertIn("v2-doc-hidden", js)
+        self.assertIn("data-v2-reduced-motion", js)
+        self.assertIn("v2-offline", js)
+        self.assertIn("phase: 'F1.1'", js)
+        self.assertNotIn("requestAnimationFrame", js)
+        self.assertNotIn("cancelAnimationFrame", js)
         self.assertNotIn("method: 'POST'", js)
         self.assertNotIn("method: \"POST\"", js)
         self.assertNotIn("XMLHttpRequest", js)
@@ -795,7 +1178,7 @@ class V2HttpTest(unittest.TestCase):
         self.state = self.root / "state-bt"
         (self.state / "dispatcher").mkdir(parents=True)
         (self.state / "dispatcher" / "auto.json").write_text(json.dumps({
-            "enabled": True, "workers": 2,
+            "enabled": True, "workers": 3,
             "max_missions_per_day": 80,
             "max_tokens_per_day": 5000000,
             "max_paid_cost_per_day": 0.5,
@@ -965,7 +1348,7 @@ class V2HttpTest(unittest.TestCase):
         self.assertEqual(headers.get("x-content-type-options"), "nosniff")
         self.assertEqual(headers.get("referrer-policy"), "same-origin")
         version = coord_panel_v2.asset_version()
-        self.assertIn('data-v2-phase="F1"', body)
+        self.assertIn('data-v2-phase="F1.1"', body)
         self.assertIn('data-project="bt"', body)
         self.assertIn(f'/static/v2/v2.css?v={version}', body)
         self.assertIn(f'/static/v2/v2.js?v={version}', body)
@@ -980,9 +1363,20 @@ class V2HttpTest(unittest.TestCase):
         self.assertIn("v2-room-svg", body)
         self.assertIn('data-v2-unit="worker-1"', body)
         self.assertIn('data-v2-unit="worker-2"', body)
+        self.assertIn('data-v2-unit="worker-3"', body)
         self.assertIn("Trabalhando", body)
         self.assertIn("Limite do modelo", body)
         self.assertIn("Zzz", body)
+        # F1.1: animações derivadas do estado real por assento
+        self.assertEqual(_unit_anims(body), {
+            "worker-1": "typing", "worker-2": "sleeping",
+            "worker-3": "idle"})
+        self.assertEqual(_list_anims(body), _unit_anims(body))
+        self.assertIn('data-v2-typing="true"', body)
+        self.assertIn('class="v2-avatar-svg"', body)
+        self.assertIn('data-v2-door-pulse="true"', body)
+        self.assertIn('data-v2-flow-active="true"', body)
+        self.assertIn('data-v2-coord-anim="coordinating"', body)
         self.assertIn('data-v2-unit-panel', body)
         self.assertIn('data-v2-session-open="MISS-RUN"', body)
         self.assertIn('data-v2-now-call="oldest"', body)
@@ -1061,6 +1455,11 @@ class V2HttpTest(unittest.TestCase):
             self.assertIn('data-v2-lighting="off"', body)
             self.assertIn("PAUSADA", body)
             self.assertIn("state-true", body)
+            self.assertEqual(set(_unit_anims(body).values()), {"paused"})
+            self.assertNotIn('data-v2-typing="true"', body)
+            self.assertNotIn('class="v2-typing"', body)
+            self.assertIn('data-v2-door-pulse="false"', body)
+            self.assertIn('data-v2-coord-anim="paused"', body)
             self.assertRegex(body, r'data-v2-action-pending="/resume"[^>]*disabled')
             banner = re.search(r'<section[^>]*data-v2-paused-banner[^>]*>',
                                body)
