@@ -369,3 +369,11 @@ OpenChamber) e pensar em PWA.
 - Removido Mentor de dentro de `#zone-decisions` e de Ferramentas/Operação; `data-drawer-open="mentor"` abre `zone-mentor`.
 - FAB oculto com drawer/modal aberto; badge discreto para intenção pendente/"pensando".
 - Partes 1/2/4 já cobertas no hotfix #229 (mobile actions dentro do viewport, ops-meters sem clipping, Tarefas de hoje fechada/compacta/plural).
+
+## UX panel-standard (fatia segura, 2026-03-31)
+
+- Topbar única em todas as rotas: seletor de projeto + Ao vivo + Atualizar (removido título repetido “Central de operações”).
+- PageHeader padrão (`.page-header`) aplicado em Sala (`compact`), Projetos, Atenção, Histórico e Hoje.
+- `/projetos`: cards sem painel redundante; plurais PT-BR corrigidos (alteração/alterações, ativo/ativos, pendência/pendências, PR/issue).
+- `/historico`: tabela padronizada (Data/hora, Projeto, Missão, Resumo, Status), filtro por projeto, limite 20 + “Ver mais”, mobile em cards.
+- Sem mudança em Operação/Ferramentas/FAB mentor/lazy/refresh.

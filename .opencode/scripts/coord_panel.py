@@ -1781,6 +1781,11 @@ def snapshot(state_dir: Path = STATE_DIR,
     return base
 
 
+def _pt_plural(n: int, one: str, many: str) -> str:
+    n = int(n or 0)
+    return f"{n} {one if n == 1 else many}"
+
+
 def _esc(value) -> str:
     return html.escape(str(value if value is not None else ""), quote=True)
 
@@ -2244,10 +2249,10 @@ def _seat_dossier_html(seat: dict, project: dict | None = None) -> str:
     verdict_text = " · ".join(
         f"{_esc(key)}: {_esc(value)}" for key, value in sorted(verdicts.items()))
     count_bits = [
-        f'{_esc(int(counts.get("missions") or 0))} missão(ões)',
-        f'{_esc(int(counts.get("results") or 0))} resultado(s)',
-        f'{_esc(int(counts.get("proposals") or 0))} proposta(s)',
-        f'{_esc(int(counts.get("approvals") or 0))} auditoria(s)',
+        f'{_pt_plural(int(counts.get("missions") or 0), "missão", "missões")}',
+        f'{_pt_plural(int(counts.get("results") or 0), "resultado", "resultados")}',
+        f'{_pt_plural(int(counts.get("proposals") or 0), "proposta", "propostas")}',
+        f'{_pt_plural(int(counts.get("approvals") or 0), "auditoria", "auditorias")}',
     ]
     item_html: list[str] = []
     for item in items[:8]:
@@ -2359,11 +2364,11 @@ def _coordination_explain_html(coord: dict) -> str:
     coord = coord if isinstance(coord, dict) else {}
     counts = []
     if coord.get("pending_decisions"):
-        counts.append(f'{coord.get("pending_decisions")} decisão(ões)')
+        counts.append(_pt_plural(int(coord.get("pending_decisions") or 0), "decisão", "decisões"))
     if coord.get("pending_proposals"):
-        counts.append(f'{coord.get("pending_proposals")} proposta(s)')
+        counts.append(_pt_plural(int(coord.get("pending_proposals") or 0), "proposta", "propostas"))
     if coord.get("active_missions"):
-        counts.append(f'{coord.get("active_missions")} missão(ões) ativa(s)')
+        n=_pt_plural(int(coord.get("active_missions") or 0), "missão", "missões"); counts.append(f'{n} {"ativa" if int(coord.get("active_missions") or 0)==1 else "ativas"}')
     if coord.get("queued"):
         counts.append(f'{coord.get("queued")} na fila')
     lines = "".join(f'<li>{_esc(line)}</li>'
@@ -8781,6 +8786,7 @@ html,body{max-width:100%;overflow-x:hidden}
  .page-header{gap:.35rem;margin-bottom:.45rem}
  .page-header .eyebrow,.page-header .sub{display:none}
  .page-header h1{font-size:clamp(1.15rem,5vw,1.35rem)}
+ body[data-page="project"] .page-header .eyebrow, body[data-page="project"] .page-header .sub{display:block}
  .project-room[data-office-first="1"] .section-head .pill{font-size:.75rem}
 }
 """
@@ -10373,10 +10379,24 @@ SHELL_CSS = r"""
 .bottom-nav{display:none}
 .page-header{display:flex;flex-wrap:wrap;gap:.75rem 1rem;align-items:flex-start;
  justify-content:space-between;margin-bottom:.85rem}
-.page-header h1{font-size:clamp(1.25rem,2vw,1.5rem);margin:0}
+.page-header h1{font-size:1.5rem;margin:0;font-weight:700;line-height:1.2}
 .page-header .eyebrow{text-transform:uppercase;letter-spacing:.08em;
- font-size:.7rem;color:var(--muted);margin:0 0 .15rem}
-.page-header .sub{margin:.25rem 0 0}
+ font-size:.72rem;color:var(--muted);margin:0 0 .2rem}
+.page-header .sub{margin:.25rem 0 0;font-size:.875rem;color:var(--muted)}
+.page-header-compact{margin:.2rem 0 .35rem;gap:.25rem .75rem;align-items:flex-end}
+.page-header-compact h1{font-size:1.2rem}
+.page-header-compact .eyebrow{margin-bottom:.08rem}
+.page-header-compact .sub{margin-top:.08rem;font-size:.78rem}
+.history-filter{display:flex;flex-wrap:wrap;gap:.5rem;align-items:flex-end;margin:0 0 .75rem}
+.history-summary{max-width:28rem;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.history-table td,.history-table th{vertical-align:middle}
+@media(max-width:720px){
+ .history-table thead{display:none}
+ .history-table,.history-table tbody,.history-table tr,.history-table td{display:block;width:100%}
+ .history-table tr{border:1px solid var(--line);border-radius:10px;padding:.5rem .6rem;margin-bottom:.5rem;background:var(--bg-elev-2)}
+ .history-table td{padding:.2rem 0;border:0}
+ .history-summary{max-width:none;white-space:normal}
+}
 .project-accent{width:.65rem;height:.65rem;border-radius:50%;
  background:var(--project-color,var(--accent));display:inline-block;flex:none}
 .overview-grid{display:grid;gap:.85rem}
@@ -10819,7 +10839,10 @@ SHELL_CSS = r"""
  body[data-page="project"] .conn{font-size:.7rem;padding:.2rem .45rem;
   white-space:nowrap}
  body[data-page="project"] .conn-time{display:none}
- body[data-page="project"] .page-header{display:none}
+ body[data-page="project"] .page-header{display:flex;flex:none;margin:0 0 .2rem;gap:.2rem .5rem;align-items:flex-end}
+ body[data-page="project"] .page-header .eyebrow{font-size:.62rem;margin:0}
+ body[data-page="project"] .page-header h1{font-size:1rem;margin:0;line-height:1.1}
+ body[data-page="project"] .page-header .sub{margin:0;font-size:.72rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  body[data-page="project"] #main{flex:1 1 auto;min-height:0;overflow:hidden;
   display:flex;flex-direction:column}
  body[data-page="project"] #scene-region{flex:1 1 auto;min-height:0;
@@ -11421,7 +11444,7 @@ def _project_card_html(summary: dict) -> str:
         repo_bits.append(f'<span class="mono">{_esc(repo["branch"])}</span>')
     if repo.get("dirty") is not None:
         dirty = repo.get("dirty")
-        repo_bits.append("árvore limpa" if dirty == 0 else f"{dirty} alteração(ões)")
+        repo_bits.append("árvore limpa" if dirty == 0 else _pt_plural(int(dirty), "alteração", "alterações"))
     if repo.get("last_commit"):
         commit = repo["last_commit"]
         sha = str(commit.get("sha") or "")
@@ -11441,7 +11464,8 @@ def _project_card_html(summary: dict) -> str:
     if repo.get("open_prs") is not None:
         stats.append(f'<span class="pill">{int(repo["open_prs"])} PR(s)</span>')
     if repo.get("open_issues") is not None:
-        stats.append(f'<span class="pill">{int(repo["open_issues"])} issue(s)</span>')
+        n_issues = int(repo["open_issues"])
+        stats.append(f'<span class="pill">{_pt_plural(n_issues, "issue", "issues")}</span>')
     note = ""
     if not availability.get("ok"):
         note = (f'<p class="status-note warn">⚠️ '
@@ -11625,7 +11649,7 @@ def _project_header_html(project: dict, summary: dict | None = None, *,
         if repo.get("dirty") is not None:
             dirty = repo.get("dirty")
             bits.append("árvore limpa" if dirty == 0
-                        else f"{dirty} alteração(ões)")
+                        else _pt_plural(int(dirty), "alteração", "alterações"))
         if repo.get("last_commit"):
             commit = repo["last_commit"]
             commit_sha = str(commit.get("sha") or "")
@@ -11666,6 +11690,16 @@ def _project_body_content(snap: dict, project: dict, *,
     model_dialog = _model_dialog_html(snap, seats=seats)
     return (f'<div id="scene-region" data-region="scene">{scene}</div>'
             f'{model_dialog}')
+
+def _page_header_html(eyebrow: str, title: str, sub: str = "", *,
+                      compact: bool = False, actions: str = "") -> str:
+    sub_html = f'<p class="sub">{_esc(sub)}</p>' if sub else ""
+    actions_html = f'<div class="header-actions">{actions}</div>' if actions else ""
+    cls = "page-header" + (" page-header-compact" if compact else "")
+    return (f'<div class="{cls}"><div>'
+            f'<p class="eyebrow">{_esc(eyebrow)}</p>'
+            f'<h1>{_esc(title)}</h1>{sub_html}</div>{actions_html}</div>')
+
 
 def _inject_project_field(html_text: str, project_id: str) -> str:
     if not project_id:
@@ -11785,7 +11819,7 @@ def _render_shell(*, title: str, page: str, active: str,
                   registry: dict, attention_count: int) -> str:
     projects = registry.get("projects") or []
     current_id = project.get("id") if project else ""
-    options = ['<option value="">Escolher projeto…</option>']
+    options = ['<option value="">Selecionar projeto…</option>']
     for item in projects:
         selected = " selected" if item.get("id") == current_id else ""
         options.append(
@@ -11828,7 +11862,7 @@ def _render_shell(*, title: str, page: str, active: str,
  </aside>
  <div class="app-main">
   <header class="topbar">
-   <div class="topbar-title"><div class="topbar-title-label">Central de operações</div></div>
+   <div class="topbar-title"></div>
    <div class="header-actions">
     <button type="button" id="sidebar-toggle" class="btn btn-sm btn-secondary sidebar-toggle" data-sidebar-toggle aria-controls="app-sidebar" aria-expanded="false" aria-label="Abrir menu">☰</button>
     {switcher}
@@ -11887,11 +11921,7 @@ def _render_overview_page(registry: dict, overview: dict) -> str:
         '</section>')
     building = _building_html(registry, overview)
     content = f"""
- <div class="page-header"><div><p class="eyebrow">Visão geral</p>
-  <h1>Hoje</h1>
-  <p class="sub">Todos os projetos, assentos e decisões que precisam de você.</p></div>
-  <div class="header-actions"><a class="btn btn-secondary btn-sm" href="/atencao">Abrir atenção</a></div>
- </div>
+ {_page_header_html('Visão geral', 'Hoje', 'Todos os projetos, assentos e decisões que precisam de você.', actions='<a class="btn btn-secondary btn-sm" href="/atencao">Abrir atenção</a>')}
  <div id="building-region" data-region="building">{building}</div>
  <div class="overview-grid">
   <div id="overview-attention-region" data-region="overview-attention">{attention_section}</div>
@@ -11908,10 +11938,9 @@ def _render_overview_page(registry: dict, overview: dict) -> str:
 def _render_projects_page(registry: dict, overview: dict) -> str:
     cards = "".join(_project_card_html(p) for p in overview["projects"])
     content = f"""
- <div class="page-header"><div><p class="eyebrow">Workspace</p><h1>Projetos</h1>
-  <p class="sub">Cada projeto mantém seu próprio repositório, estado e limites.</p></div></div>
+ {_page_header_html('Workspace', 'Projetos', 'Cada projeto mantém seu próprio repositório, estado e limites.')}
  <div id="projects-grid-region" data-region="projects-grid">
-  <section class="panel"><div class="project-grid">{cards}</div></section>
+  <div class="project-grid">{cards}</div>
  </div>"""
     return _render_shell(
         title="Projetos — Central Better Talker", page="projects",
@@ -11952,35 +11981,100 @@ def _render_attention_page(registry: dict, overview: dict) -> str:
         registry=registry, attention_count=len(items))
 
 
-def _render_history_page(registry: dict, overview: dict) -> str:
-    rows = []
+def _history_summary(text: str) -> str:
+    t = str(text or "").strip()
+    t = re.sub(r"^RESULTADO\s+[A-Za-z0-9._:-]+\s*[—-]\s*", "", t)
+    t = re.sub(r"\s+", " ", t).strip()
+    return t or "—"
+
+
+def _render_history_page(registry: dict, overview: dict, *, query: dict | None = None) -> str:
+    query = query or {}
+    project_filter = str((query.get("project") or [""])[0] or "")
+    try:
+        limit = int((query.get("limit") or ["20"])[0] or "20")
+    except Exception:
+        limit = 20
+    if (query.get("all") or [""])[0] == "1":
+        limit = 9999
+    limit = max(1, min(limit, 9999))
+
+    items = []
     for entry in overview["entries"]:
         snap = entry["snapshot"]
         if not snap:
             continue
         project = entry["project"]
+        pid = str(project.get("id") or "")
+        if project_filter and pid != project_filter:
+            continue
         for result in snap.get("results") or []:
-            rows.append(
-                f'<tr><td><span class="project-accent" '
-                f'style="--project-color:{_esc(project["color"])}"></span> '
-                f'<a href="/projetos/{_esc(project["id"])}">{_esc(project["name"])}</a></td>'
-                f'<td><button type="button" class="link-btn mono" '
-                f'data-result-file="{_esc(result.get("file") or "")}" '
-                f'data-result-project="{_esc(project["id"])}" '
-                f'title="Abrir resultado">{_esc(result.get("file") or "")}</button></td>'
-                f'<td>{_verdict_badge(result.get("verdict_line"))} '
-                f'<span>{_esc(result.get("verdict_line") or "—")}</span></td></tr>')
+            fname = str(result.get("file") or "")
+            mission = str(result.get("mission_id") or fname.replace('.md', ''))
+            when = str(result.get("when") or result.get("updated_at") or result.get("mtime") or "")
+            verdict_line = str(result.get("verdict_line") or "")
+            summary = _history_summary(verdict_line) or _history_summary(fname)
+            status = str(result.get("verdict") or "")
+            if not status:
+                vl = verdict_line.lower()
+                if "aprov" in vl:
+                    status = "aprovado"
+                elif "rejeit" in vl:
+                    status = "rejeitado"
+                elif "ressalv" in vl:
+                    status = "ressalvas"
+                else:
+                    status = "registrado"
+            badge_cls = "ok" if status in ("aprovado",) else ("warn" if status in ("ressalvas", "rejeitado", "falhou") else "info")
+            items.append({
+                "when": when, "project": project, "project_id": pid,
+                "mission": mission, "file": fname, "summary": summary,
+                "status": status, "badge_cls": badge_cls,
+            })
+    items.sort(key=lambda x: str(x.get("when") or ""), reverse=True)
+    total = len(items)
+    shown = items[:limit]
+
+    opts = ['<option value="">Todos os projetos</option>']
+    for pr in (registry.get("projects") or []):
+        pid = str(pr.get("id") or "")
+        sel = " selected" if pid == project_filter else ""
+        opts.append(f'<option value="{_esc(pid)}"{sel}>{_esc(pr.get("name") or pid)}</option>')
+    filter_form = (
+        '<form class="history-filter" method="get" action="/historico">'
+        '<label class="project-switcher">Projeto <select name="project" aria-label="Filtrar por projeto">'
+        + "".join(opts) + '</select></label>'
+        '<button type="submit" class="btn btn-secondary btn-sm">Filtrar</button>'
+        '</form>')
+
+    rows = []
+    for it in shown:
+        project = it["project"]
+        when = _local_time(it["when"]) if it["when"] else "—"
+        mission = _esc(it["mission"])
+        summary = _esc(it["summary"])
+        rows.append(
+            f'<tr>'
+            f'<td class="mono">{_esc(when)}</td>'
+            f'<td><span class="project-accent" style="--project-color:{_esc(project["color"])}"></span> {_esc(project["name"])}</td>'
+            f'<td><button type="button" class="link-btn mono" data-result-file="{_esc(it["file"])}" data-result-project="{_esc(it["project_id"])}" title="{summary}">{mission}</button></td>'
+            f'<td class="history-summary" title="{summary}">{summary}</td>'
+            f'<td><span class="pill {_esc(it["badge_cls"])}">{_esc(it["status"])}</span></td>'
+            f'</tr>')
     if rows:
-        body = ('<div class="table-wrap"><table class="results-table">'
-                '<caption class="sr-only">Resultados dos projetos</caption>'
-                '<thead><tr><th scope="col">Projeto</th>'
-                '<th scope="col">Resultado</th><th scope="col">Veredito</th></tr></thead>'
-                f'<tbody>{"".join(rows)}</tbody></table></div>')
+        more = ""
+        if total > len(shown):
+            more_q = "/historico?project=" + urllib.parse.quote(project_filter) + "&all=1" if project_filter else "/historico?all=1"
+            more = f'<p class="hint"><a class="btn btn-secondary btn-sm" href="{more_q}">Ver mais ({total - len(shown)})</a></p>'
+        body = (filter_form +
+                '<div class="table-wrap"><table class="results-table history-table">'
+                '<caption class="sr-only">Histórico de resultados</caption>'
+                '<thead><tr><th scope="col">Data/hora</th><th scope="col">Projeto</th><th scope="col">Missão</th><th scope="col">Resumo</th><th scope="col">Status</th></tr></thead>'
+                f'<tbody>{"".join(rows)}</tbody></table></div>{more}')
     else:
-        body = '<p class="empty">Nenhum resultado registrado ainda.</p>'
+        body = filter_form + '<p class="empty">Nenhum resultado registrado ainda.</p>'
     content = f"""
- <div class="page-header"><div><p class="eyebrow">Memória</p><h1>Histórico</h1>
-  <p class="sub">Resultados recentes dos projetos com automação.</p></div></div>
+ {_page_header_html('Memória', 'Histórico', 'Resultados recentes dos projetos com automação.')}
  <div id="global-history-region" data-region="global-history">
   <section class="panel">{body}</section>
  </div>"""
@@ -11996,21 +12090,25 @@ def _render_project_page(registry: dict, project: dict, snap: dict | None,
                          building: dict | None = None) -> str:
     if not isinstance(building, dict):
         building = _building_data(registry)
+    repo = (summary or {}).get("repo") or {}
+    commit = repo.get("last_commit") or {}
+    sha = str(commit.get("sha") or "")[:8]
+    proj_name = str(project.get("name") or project.get("id") or "Projeto")
+    sub = proj_name + (f" · HEAD {sha}" if sha else "")
+    header = _page_header_html("Projeto", "Sala", sub, compact=True)
     if snap is None:
-        repo = (summary or {}).get("repo") or {}
         bits = []
         if repo.get("branch"):
             bits.append(f'<span class="mono">{_esc(repo["branch"])}</span>')
         if repo.get("dirty") is not None:
             bits.append("árvore limpa" if repo.get("dirty") == 0
-                        else f'{repo.get("dirty")} alteração(ões)')
+                        else f'{repo.get("dirty")} {"alteração" if repo.get("dirty") == 1 else "alterações"}')
         if repo.get("last_commit"):
-            commit = repo["last_commit"]
             bits.append(f'<span class="mono">{_esc(commit.get("sha") or "")}</span> '
                         f'{_esc(str(commit.get("date") or "")[:10])}')
         reason = ((summary or {}).get("availability") or {}).get("reason") \
             or project.get("unavailable_reason") or "automação não configurada"
-        content = (
+        content = header + (
             '<section class="panel"><div class="section-head">'
             '<h2>Automação não configurada</h2>'
             '<span class="pill">somente leitura</span></div>'
@@ -12021,7 +12119,7 @@ def _render_project_page(registry: dict, project: dict, snap: dict | None,
     else:
         body = _project_body_content(snap, project, seats=seats)
         body = _inject_project_field(body, project["id"])
-        content = body
+        content = header + body
     return _render_shell(
         title=f'{project["name"]} — Central Better Talker', page="project",
         active="office", project=project, content=content,
@@ -14475,7 +14573,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/historico":
             registry = safe_load_projects()
             overview = collect_overview(registry)
-            page = _render_history_page(registry, overview)
+            page = _render_history_page(registry, overview, query=query)
             self._write(page.encode(), "text/html; charset=utf-8")
             return
         self._html_error("Página não encontrada.", 404)

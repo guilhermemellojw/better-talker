@@ -520,7 +520,7 @@ class MultiProjectTest(unittest.TestCase):
                 coord_panel._render_history_page(registry, overview),
             ]
             for page in pages:
-                self.assertIn("Central de operações", page)
+                self.assertIn("Central", page)
                 self.assertIn('class="bottom-nav"', page)
             self.assertIn("HealthAgentForms", pages[0])
             self.assertIn('data-seat-id="worker-1"', pages[2])
@@ -4359,7 +4359,7 @@ class HandlerHttpTest(unittest.TestCase):
                      "/atencao", "/historico"):
             status, body = self.get(path)
             self.assertEqual(status, 200, path)
-            self.assertIn("Central de operações", body, path)
+            self.assertIn("Central", body, path)
         # /agentes: redirect leve para /projetos (links preservados).
         status, body = self.get("/agentes")
         self.assertEqual(status, 302, "/agentes")
