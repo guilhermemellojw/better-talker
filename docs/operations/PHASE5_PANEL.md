@@ -678,3 +678,17 @@ Rota experimental **`GET /arquivo`** (global, todas as bases; filtros server-sid
 - **Preservado:** Central F1.1, Chamados F2, Missões F3, `canonical_chamados`, refresh 8s pausado em `document.hidden` nas páginas que já atualizam, FAB Mentor intacto.
 
 Validação: 11 suítes + `test_coord_panel_v2.py` (96). CDP 7 faixas sem overflow/clipping, alvos ≥44px, zero POST; filtros/replay/truncamento/entregas evidenciados.
+
+## Painel v2 — F5 `ux/panel-v2-inteligencia` (Inteligência + FAB Mentor, 2027-01-01)
+
+Rota experimental **`GET /inteligencia?tab=mentor|supervisor|config|bases|sistema&project=<id>`** no shell v2.
+
+- **Abas server-side** (links com `aria-current="page"`, sem `role=tab` falso): Mentor, Supervisor, Configuração, Bases, Sistema. Bases global; demais por base.
+- **Mentor:** status/histórico/fatos/brief, perguntar, limpar, registrar intenção, encaminhar (`/mentor-ask`, `/mentor-clear`, `/mentor-intent`, `/mentor-forward`, confirmação/anti-duplo/HOLD compartilhados). Encaminhar usa endpoint existente (sem duplicar decisão).
+- **FAB global ✦ Mentor** no shell v2 (desktop pill; mobile círculo 56px acima da bottom nav; oculto com modal aberto; Esc devolve foco; `aria-expanded`/`aria-haspopup`; badge discreto só com intenção pendente/pensando). Abre o **mesmo** painel de conversa/intenção (mesma fonte/ações), não sistema paralelo.
+- **Supervisor:** `scene.coordination.explain_state` + resumo de pendências com links para `/chamados`; read-only.
+- **Configuração:** uso do dia/limites, modelo/rotação, flags/avisos, pausar/retomar fila — **mesmo POST `/pause|/resume` e confirmação única** (handler compartilhado do HUD/F2).
+- **Bases:** cartões globais (`/api/projects`/building).
+- **Sistema:** ops/config status read-only.
+
+Validação: 11 suítes + `test_coord_panel_v2.py` (115). CDP 7 faixas sem overflow/clipping, alvos ≥44px; 5 abas com `aria-current`; FAB abre/fecha/Esc/foco; mobile FAB OK.

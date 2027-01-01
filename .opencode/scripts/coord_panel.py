@@ -14259,6 +14259,59 @@ class Handler(BaseHTTPRequestHandler):
                     cache_control="no-store",
                     extra_headers=coord_panel_v2.SECURITY_HEADERS)
 
+    def _serve_v2_inteligencia(self, query: dict) -> None:
+        """Inteligência v2 (F5): abas Mentor/Supervisor/Config/Bases/Sistema."""
+        import coord_panel_v2
+        registry = safe_load_projects()
+        project_id = str((query.get("project") or [""])[0] or "")
+        if project_id and get_project(registry, project_id) is None:
+            self._html_error("Projeto não encontrado.", 404)
+            return
+        tab = str((query.get("tab") or ["mentor"])[0] or "mentor").lower()
+        if tab not in ("mentor", "supervisor", "config", "bases", "sistema"):
+            tab = "mentor"
+        overview = collect_overview(registry, include_github=False)
+        payload = self._v2_canonical_payload(overview)
+        project = get_project(registry, project_id) if project_id else get_project(registry, None)
+        selected_id = project["id"] if isinstance(project, dict) else ""
+        entry = next((item for item in overview["entries"]
+                      if isinstance(project, dict)
+                      and item.get("project", {}).get("id") == project.get("id")), None)
+        snap = entry.get("snapshot") if isinstance(entry, dict) else None
+        scene = (scene_api(selected_id, registry)
+                 if selected_id else {"ok": False, "paused": False, "seats": [], "coordination": {}})
+        mentor = mentor_api(selected_id, registry) if selected_id else {"ok": False, "error": "selecione uma base"}
+        if selected_id and isinstance(project, dict) and project.get("state_dir"):
+            state_dir = Path(str(project["state_dir"]))
+            ops = {"ok": True, "status": ops_status(state_dir)}
+            config = {"ok": True, "status": config_status(state_dir)}
+        else:
+            ops = {"ok": False, "status": {}}
+            config = {"ok": False, "status": {}}
+        projects_api_data = projects_api(registry)
+        building = building_api(registry)
+        context = {
+            "registry": registry,
+            "overview": overview,
+            "project": project,
+            "project_id": selected_id,
+            "tab": tab,
+            "snapshot": snap,
+            "scene": scene,
+            "mentor": mentor,
+            "ops": ops,
+            "config": config,
+            "projects_api": projects_api_data,
+            "building": building,
+            "canonical": payload["canonical"],
+            "generated_at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        page = coord_panel_v2.render_inteligencia(context)
+        self._write(page.encode("utf-8"), "text/html; charset=utf-8",
+                    cache_control="no-store",
+                    extra_headers=coord_panel_v2.SECURITY_HEADERS)
+
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         form = urllib.parse.parse_qs(
@@ -14448,6 +14501,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/arquivo":
             self._serve_v2_arquivo(query)
+            return
+        if path == "/inteligencia":
+            self._serve_v2_inteligencia(query)
             return
         if path.startswith("/static/v2/"):
             self._serve_v2_asset(path)

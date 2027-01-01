@@ -1922,8 +1922,140 @@
     };
   }
 
+  // -------------------------------------------------------------------------
+  // F5 — FAB Mentor + painel compartilhado (mesmo sistema/ações).
+  // -------------------------------------------------------------------------
+  var mentorFabState = { opener: null };
+
+  function mentorPanel() { return qs('[data-v2-mentor-panel]'); }
+  function mentorBackdrop() { return qs('[data-v2-mentor-backdrop]'); }
+  function mentorFab() { return qs('[data-v2-mentor-fab]'); }
+  function mentorPanelOpen() {
+    var p = mentorPanel();
+    return !!(p && !p.hasAttribute('hidden'));
+  }
+  function anyModalOpen() {
+    return mentorPanelOpen() || (typeof missionSheetOpen === 'function' && missionSheetOpen()) || (typeof briefingOpen === 'function' && briefingOpen());
+  }
+  function syncFabVisibility() {
+    var fab = mentorFab();
+    if (!fab) return;
+    var hide = mentorPanelOpen() || (typeof missionSheetOpen === 'function' && missionSheetOpen()) || (typeof briefingOpen === 'function' && briefingOpen());
+    if (hide) { fab.setAttribute('hidden',''); fab.setAttribute('aria-hidden','true'); }
+    else { fab.removeAttribute('hidden'); fab.setAttribute('aria-hidden','false'); }
+  }
+  function openMentorPanel(opener) {
+    var panel = mentorPanel();
+    var backdrop = mentorBackdrop();
+    var fab = mentorFab();
+    if (!panel) return;
+    mentorFabState.opener = opener || fab || document.activeElement;
+    panel.removeAttribute('hidden');
+    if (backdrop) backdrop.removeAttribute('hidden');
+    if (fab) fab.setAttribute('aria-expanded', 'true');
+    document.body.classList.add('v2-modal-open');
+    var close = qs('[data-v2-mentor-close]', panel);
+    if (close) { try { close.focus({ preventScroll: true }); } catch (_) { close.focus(); } }
+    syncFabVisibility();
+  }
+  function closeMentorPanel() {
+    var panel = mentorPanel();
+    var backdrop = mentorBackdrop();
+    var fab = mentorFab();
+    if (!panel || panel.hasAttribute('hidden')) return;
+    panel.setAttribute('hidden', '');
+    if (backdrop) backdrop.setAttribute('hidden', '');
+    if (fab) fab.setAttribute('aria-expanded', 'false');
+    document.body.classList.remove('v2-modal-open');
+    syncFabVisibility();
+    var opener = mentorFabState.opener;
+    mentorFabState.opener = null;
+    if (opener && typeof opener.focus === 'function') {
+      try { opener.focus({ preventScroll: true }); } catch (_) { opener.focus(); }
+    }
+  }
+  function onClickMentorFab(event) {
+    var t = event.target;
+    if (!t) return false;
+    var fab = t.closest ? t.closest('[data-v2-mentor-fab]') : null;
+    if (fab) {
+      event.preventDefault();
+      if (mentorPanelOpen()) closeMentorPanel(); else openMentorPanel(fab);
+      return true;
+    }
+    if (t.closest && t.closest('[data-v2-mentor-close]')) {
+      event.preventDefault();
+      closeMentorPanel();
+      return true;
+    }
+    if (t.closest && t.closest('[data-v2-mentor-backdrop]')) {
+      event.preventDefault();
+      closeMentorPanel();
+      return true;
+    }
+    return false;
+  }
+  function onKeyDownMentor(event) {
+    if (event.key === 'Escape' && mentorPanelOpen()) {
+      event.preventDefault();
+      closeMentorPanel();
+      return true;
+    }
+    return false;
+  }
+
+  function initMentorFab() {
+    document.addEventListener('click', onClickMentorFab);
+    document.addEventListener('keydown', onKeyDownMentor);
+    // sync when other modals open/close
+    document.addEventListener('click', function(){ setTimeout(syncFabVisibility, 0); });
+  }
+
+  function refreshInteligencia() {
+    var main = qs('#v2-main');
+    var url = window.location.pathname + window.location.search;
+    return fetch(url, { method: 'GET', headers: { 'Accept': 'text/html' }, cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      .then(function (html) {
+        var parsed = new DOMParser().parseFromString(html, 'text/html');
+        swapInner(parsed, 'hud-status');
+        swapInner(parsed, 'intel-body');
+        var generated = qs('[data-v2-generated]', parsed) || qs('#v2-main', parsed);
+        var iso = generated ? generated.getAttribute('data-v2-generated') : '';
+        if (iso && main) main.setAttribute('data-v2-generated', iso);
+        updateLastUpdated(iso);
+        markOnline();
+      }).catch(function (err) { markOffline(err && err.message ? err.message : ''); });
+  }
+
+  function initInteligencia() {
+    var select = qs('[data-v2-base-select]');
+    if (select) {
+      select.addEventListener('change', function () {
+        var params = new URLSearchParams(window.location.search);
+        var value = select.value || '';
+        if (value) params.set('project', value); else params.delete('project');
+        var qs2 = params.toString();
+        window.location.assign('/inteligencia' + (qs2 ? '?' + qs2 : ''));
+      });
+    }
+    syncDocumentVisibility();
+    syncMotionEvents();
+    updateLastUpdated(qs('#v2-main') ? qs('#v2-main').getAttribute('data-v2-generated') : '');
+    document.addEventListener('click', onClick);
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('submit', onSubmitF2);
+    document.addEventListener('visibilitychange', function () {
+      syncDocumentVisibility();
+      if (!document.hidden) refreshInteligencia();
+    });
+    setInterval(function () { if (!document.hidden) refreshInteligencia(); }, REFRESH_MS);
+    window.__btPanelV2 = { phase: 'F5', refreshMs: REFRESH_MS, liveMs: LIVE_MS, refreshNow: refreshInteligencia, syncDocumentVisibility: syncDocumentVisibility };
+  }
+
   function init() {
     if (!document.body) return;
+    initMentorFab();
     var page = document.body.getAttribute('data-page');
     if (page === 'chamados') {
       syncMotionEvents();
@@ -1936,6 +2068,10 @@
     }
     if (page === 'arquivo') {
       initArquivo();
+      return;
+    }
+    if (page === 'inteligencia') {
+      initInteligencia();
       return;
     }
     if (page !== 'central') return;
