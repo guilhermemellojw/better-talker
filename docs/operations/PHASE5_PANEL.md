@@ -362,3 +362,10 @@ OpenChamber) e pensar em PWA.
 - Tarefas de hoje: fechado por padrão, lista compacta (hora · papel · ID · resultado), sem parágrafo “Quadro somente leitura”, sem heading duplicado, plural PT-BR.
 - Home desktop: removidos header/breadcrumb/chips de projeto/Prédio e tags/pill do palco na rota da Sala (seletor + Ao vivo + Atualizar permanecem no topbar).
 - Mobile: removido vão vazio entre assentos e PROGRAMA (`.hrm-rails` sem esticar).
+
+## UX panel-mentor-fab (fatia segura, 2026-03-31)
+
+- Mentor movido para drawer próprio `#zone-mentor` (FAB "✦ Mentor", canto inferior direito; mobile acima da bottom nav). Drawer opaco/sticky, sem autonomia.
+- Removido Mentor de dentro de `#zone-decisions` e de Ferramentas/Operação; `data-drawer-open="mentor"` abre `zone-mentor`.
+- FAB oculto com drawer/modal aberto; badge discreto para intenção pendente/"pensando".
+- Partes 1/2/4 já cobertas no hotfix #229 (mobile actions dentro do viewport, ops-meters sem clipping, Tarefas de hoje fechada/compacta/plural).

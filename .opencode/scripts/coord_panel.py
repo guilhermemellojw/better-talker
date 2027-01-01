@@ -2907,10 +2907,6 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
    <summary class="drawer-section-summary">O que precisa de você</summary>
    <div class="drawer-section-body">{decisions_html}</div>
   </details>
-  <details class="drawer-section" data-drawer-section="mentor">
-   <summary class="drawer-section-summary">Mentor / Supervisor</summary>
-   <div class="drawer-section-body">{mentor_html}</div>
-  </details>
  </section>
  <section class="room-zone zone-drawer area-infra lighting-{area_lighting['infra']}"
   id="zone-infra" data-area="infra" data-zone-drawer="infra"
@@ -3005,7 +3001,6 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   <details class="drawer-section">
    <summary class="drawer-section-summary">Ferramentas</summary>
    <div class="drawer-section-body ops-tools">
-    <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="mentor" aria-controls="zone-decisions" aria-expanded="false">Mentor / Supervisor</button>
     <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="infra" aria-controls="zone-infra" aria-expanded="false">Build / Infra</button>
     <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="archive" aria-controls="zone-archive" aria-expanded="false">Arquivo</button>
     <button type="button" class="btn btn-sm btn-secondary" data-drawer-open="timeline" aria-controls="zone-timeline" aria-expanded="false">Linha do tempo</button>
@@ -3024,6 +3019,22 @@ def _agent_scene(snap: dict, project: dict | None = None, *,
   </details>
   <div id="panel-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
  </section>
+ <section class="room-zone zone-drawer area-mentor"
+  id="zone-mentor" data-area="mentor" data-zone-drawer="mentor"
+  role="dialog" aria-modal="true" aria-labelledby="mentor-title" hidden>
+  <div class="zone-head"><h3 id="mentor-title">Mentor / Supervisor</h3>
+   <div class="zone-head-actions"><span class="badge info">somente leitura · sem autonomia</span>
+    <button type="button" class="btn-icon zone-drawer-close"
+     data-drawer-close aria-label="Fechar Mentor">✕</button></div></div>
+  <div class="drawer-section-body mentor-drawer-body">{mentor_html}</div>
+ </section>
+ <button type="button" class="mentor-fab" data-mentor-fab data-drawer-open="mentor"
+  aria-controls="zone-mentor" aria-haspopup="dialog" aria-expanded="false"
+  aria-label="Abrir Mentor / Supervisor" title="Mentor / Supervisor">
+  <span class="mentor-fab-icon" aria-hidden="true">✦</span>
+  <span class="mentor-fab-label">Mentor</span>
+  <span class="mentor-fab-badge" data-mentor-fab-badge hidden aria-hidden="true"></span>
+ </button>
 </section>"""
 
 def _proposal_block(snap: dict) -> str:
@@ -4553,13 +4564,8 @@ def _mentor_html(snap: dict, project: dict | None = None, *,
     return (
         '<section class="mentor-panel" data-mentor-panel tabindex="-1" '
         'data-mentor-mode="llm_read_only" aria-labelledby="mentor-title">'
-        '<div class="mentor-head"><h4 id="mentor-title">Mentor / Supervisor'
-        '</h4><span class="badge info">somente leitura · sem autonomia</span>'
-        '</div>'
-        '<p class="hint">Conversa LLM opt-in (mentor_enabled) com sessão '
-        'read_only. O mentor explica fatos verificáveis em PT-BR e sugere '
-        'opções; ele não aprova, não enfileira, não mergeia e não altera '
-        'config/estado — a decisão continua humana.</p>'
+        '<p class="hint">Somente leitura: explica fatos verificáveis e sugere opções; '
+        'não aprova, não enfileira, não mergeia e não altera estado/config.</p>'
         f'{_mentor_status_meta_html(status)}'
         f'{pending_html}{error_html}'
         f'{_mentor_history_html(history)}'
@@ -7833,6 +7839,22 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
 .ops-meters .hrm-meter-track{grid-column:1/-1;width:100%;height:.5rem}
 .hud-ops-btn{margin-left:auto;min-height:2.75rem;white-space:nowrap}
 @media(max-width:720px){.hud-ops-btn{display:none}}
+.mentor-fab{position:fixed;right:16px;bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:55;display:inline-flex;align-items:center;gap:.45rem;min-height:48px;padding:.65rem 1rem;border-radius:999px;border:1px solid #f59e0b66;background:#1a2433;color:var(--text);box-shadow:0 10px 28px #0008;font:inherit;font-weight:800;cursor:pointer}
+.mentor-fab:hover{background:#223149;border-color:#f59e0baa}
+.mentor-fab-icon{color:#fbbf24;font-size:1rem;line-height:1}
+.mentor-fab-label{font-size:.88rem}
+.mentor-fab-badge{position:absolute;top:-2px;right:-2px;width:.72rem;height:.72rem;border-radius:50%;background:#f59e0b;box-shadow:0 0 0 2px #0f1722}
+body.zone-drawer-open .mentor-fab,body.live-open .mentor-fab,.mentor-fab[hidden]{display:none!important}
+.mentor-drawer-body{padding:0}
+.mentor-drawer-body .mentor-panel{border:0;background:transparent;padding:0;box-shadow:none}
+@media(max-width:720px){
+ .mentor-fab{width:56px;height:56px;min-height:56px;padding:0;justify-content:center;bottom:calc(4.6rem + env(safe-area-inset-bottom,0px) + 12px);right:16px}
+ .mentor-fab-label{display:none}
+}
+@media(prefers-reduced-motion:no-preference){
+ .mentor-fab{transition:background .15s ease,border-color .15s ease,transform .15s ease}
+ .mentor-fab:hover{transform:translateY(-1px)}
+}
 .decisions-maintenance .drawer-section-body,.maintenance-actions{display:flex;flex-wrap:wrap;gap:.5rem .75rem;align-items:flex-end}
 .attention-card details{margin-top:.35rem}
 .attention-card details summary{font-size:.82rem;font-weight:600;
@@ -9525,14 +9547,19 @@ PAGE_JS = r"""
     }, 1200);
   }
   function focusDrawerSection(name) {
+    if (name === 'mentor') {
+      const panel = document.querySelector('[data-zone-drawer="mentor"]');
+      if (!panel) return;
+      const target = panel.querySelector('[data-mentor-panel]') || panel.querySelector('#mentor-title') || panel;
+      if (target && !target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
+      try { target.focus({preventScroll: true}); } catch (_) {}
+      return;
+    }
     const panel = document.querySelector('[data-zone-drawer="decisions"]');
     if (!panel) return;
-    const section = name === 'mentor' ? 'mentor' : 'decisions';
-    const details = panel.querySelector('details[data-drawer-section="' + section + '"]');
+    const details = panel.querySelector('details[data-drawer-section="decisions"]');
     if (details) details.open = true;
-    const target = section === 'mentor'
-      ? panel.querySelector('[data-mentor-panel]')
-      : panel.querySelector('#decisions-block');
+    const target = panel.querySelector('#decisions-block');
     if (target) {
       if (!target.hasAttribute('tabindex')) target.setAttribute('tabindex', '-1');
       const reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -9605,6 +9632,17 @@ PAGE_JS = r"""
       host.dataset.loading = '0';
     }
   }
+  function syncMentorFab() {
+    const fab = document.querySelector('[data-mentor-fab]');
+    if (!fab) return;
+    const badge = fab.querySelector('[data-mentor-fab-badge]');
+    const intents = Number(document.querySelector('[data-mentor-intents]')?.dataset?.mentorIntents || 0);
+    const busy = !!document.querySelector('[data-mentor-streaming="1"], .mentor-pending');
+    if (badge) badge.hidden = !(intents > 0 || busy);
+    // hide when any modal-like overlay is open
+    const liveOpen = !!document.querySelector('#live:not([hidden])') || !!document.querySelector('#result-panel:not([hidden])');
+    fab.hidden = !!openZoneDrawer || liveOpen;
+  }
   function syncZoneDrawer() {
     if (openZoneDrawer && !document.querySelector('[data-zone-drawer="' + openZoneDrawer + '"]')) {
       openZoneDrawer = null;
@@ -9619,17 +9657,14 @@ PAGE_JS = r"""
     });
     $$('[data-drawer-open]').forEach(btn => {
       const requested = String(btn.dataset.drawerOpen || '');
-      let active = false;
-      if (openZoneDrawer) {
-        if (requested === openZoneDrawer) active = true;
-        else if (requested === 'mentor' && openZoneDrawer === 'decisions' && openZoneDrawerSection === 'mentor') active = true;
-      }
+      let active = !!openZoneDrawer && requested === openZoneDrawer;
       btn.setAttribute('aria-expanded', active ? 'true' : 'false');
       btn.classList.toggle('active-drawer', active);
     });
     const backdrop = $('#zone-drawer-backdrop');
     if (backdrop) backdrop.hidden = !openZoneDrawer;
     document.body.classList.toggle('zone-drawer-open', !!openZoneDrawer);
+    syncMentorFab();
   }
   function syncSeatDetail() {
     const drawer = document.querySelector('[data-zone-drawer="seat"]');
@@ -9664,17 +9699,17 @@ PAGE_JS = r"""
   }
   function openZoneDrawerByName(name, opener) {
     const requested = String(name || '');
-    const panelName = requested === 'mentor' ? 'decisions' : requested;
-    const panel = document.querySelector('[data-zone-drawer="' + panelName + '"]');
+    const panel = document.querySelector('[data-zone-drawer="' + requested + '"]');
     if (!panel) return;
-    if (openZoneDrawer !== panelName) stopTimelineReplay();
-    openZoneDrawer = panelName;
-    openZoneDrawerSection = requested === 'mentor' ? 'mentor'
-      : (requested === 'decisions' ? 'decisions' : null);
+    if (openZoneDrawer !== requested) stopTimelineReplay();
+    openZoneDrawer = requested;
+    openZoneDrawerSection = requested === 'decisions' ? 'decisions' : null;
     zoneDrawerOpener = opener || document.activeElement;
     syncZoneDrawer();
-    if (requested === 'mentor' || requested === 'decisions') {
-      focusDrawerSection(openZoneDrawerSection || 'decisions');
+    if (requested === 'mentor') {
+      focusDrawerSection('mentor');
+    } else if (requested === 'decisions') {
+      focusDrawerSection('decisions');
     } else {
       const closeBtn = $('[data-drawer-close]', panel);
       if (closeBtn) closeBtn.focus();

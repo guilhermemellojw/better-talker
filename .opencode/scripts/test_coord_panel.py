@@ -2734,7 +2734,7 @@ class MentorLlmPanelTest(unittest.TestCase):
             for needle in (
                     "data-mentor-panel",
                     'data-mentor-mode="llm_read_only"',
-                    "Mentor / Supervisor", "somente leitura · sem autonomia",
+                    "somente leitura",
                     "LLM ligado", "data-mentor-status",
                     "data-mentor-badge", "data-mentor-usage",
                     "data-mentor-history", "data-mentor-entry",
@@ -2765,9 +2765,10 @@ class MentorLlmPanelTest(unittest.TestCase):
             self.assertIn('data-mentor-mode="llm_read_only"', room)
             self.assertLess(room.find('data-area="decisions"'),
                             room.find("data-mentor-panel"))
-            # drawer limpo: Decisões antes de Mentor/Supervisor (recolhido)
-            self.assertLess(room.find('id="decisions-block"'),
-                            room.find("data-mentor-panel"))
+            # mentor em drawer próprio (FAB)
+            self.assertIn('data-zone-drawer="mentor"', room)
+            self.assertIn('data-mentor-fab', room)
+            self.assertNotIn('data-drawer-section="mentor"', room.split('id="zone-decisions"')[1].split('</section>')[0])
 
     def test_mentor_html_disabled_info_badge_pending_and_last_error(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4139,15 +4140,16 @@ class OfficeCorteCTest(unittest.TestCase):
                     "data-zone-drawers=\"decisions,mentor,infra,archive,timeline,ops\"",
                     'data-drawer-open="decisions"',
                     'data-drawer-open="mentor"',
-                    'aria-controls="zone-decisions"',
+                    'aria-controls="zone-mentor"',
                     'data-drawer-open="timeline"',
                     'aria-controls="zone-timeline"',
                     'id="zone-timeline"',
                     'data-zone-drawer="timeline"',
                     'data-drawer-section="decisions"',
-                    'data-drawer-section="mentor"',
-                    'Mentor / Supervisor',
                     'id="zone-decisions"',
+                    'id="zone-mentor"',
+                    'data-zone-drawer="mentor"',
+                    'data-mentor-fab',
                     'data-mentor-panel tabindex="-1"',
                     'id="decisions-block"',
                     'id="timeline-lazy-body"',
@@ -4157,6 +4159,8 @@ class OfficeCorteCTest(unittest.TestCase):
             # padrão aprovado: seções recolhíveis, sem tabs extras
             self.assertNotIn('data-drawer-tabs', room)
             self.assertNotIn('data-drawer-section-switch=', room)
+            decisions = room.split('id="zone-decisions"')[1].split('id="zone-infra"')[0]
+            self.assertNotIn('data-drawer-section="mentor"', decisions)
             timeline_html = coord_panel._timeline_drawer_body_html(snap, project)
             for needle in (
                     'data-timeline-replay',
@@ -4907,7 +4911,8 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/?project=bt")
         for needle in ('data-drawer-open="mentor"',
                        'data-drawer-open="timeline"',
-                       'data-drawer-section="mentor"',
+                       'data-zone-drawer="mentor"',
+                       'data-mentor-fab',
                        'data-lazy-fragment="timeline"',
                        'id="zone-timeline"',
                        'data-seat-dossier'):
