@@ -1080,6 +1080,7 @@ def _collect_missions(state: dict) -> list[dict]:
             "question_policy": mission.get("question_policy", "forbid"),
             "question_auto_answer": mission.get(
                 "question_auto_answer", "off"),
+            "interaction_mode": mission.get("interaction_mode", "standard"),
             "task_type": mission.get("task_type"),
             "execution_profile": mission.get("execution_profile"),
             "paths": list(mission.get("paths") or [])
@@ -4732,6 +4733,11 @@ def _backlog_html(repo: Path | None = None) -> str:
         'placeholder="ex.: app/src/Foo.kt lib/Bar.kt" autocomplete="off">'
         '<p class="hint">Separe por espaço. Deixe vazio para usar o escopo '
         'padrão do item.</p></div>'
+        '<div class="field"><label for="start-guided">'
+        '<input type="checkbox" id="start-guided" name="guided" value="1"> '
+        'Teste guiado em aparelho real (perguntas ao vivo)</label>'
+        '<p class="hint">Missão guiada (A34): não edita arquivos; usa '
+        'device gate e pergunta pelo cartão do painel.</p></div>'
         f'<div class="form-actions"><button {button_attrs}>'
         'Começar missão</button></div></form></section>')
 
@@ -13761,19 +13767,25 @@ def close_pr(pr_url, runner=subprocess.run,
 
 
 def start_item(item, paths_text, repo: Path = REPO,
-               question_auto_answer: str = "off"):
+               question_auto_answer: str = "off", guided: bool = False):
     """Começa um item do backlog pelo painel, sem terminal."""
     import re
     if not re.fullmatch(r"(BL|AUTO)-\d+", item or ""):
         return {"ok": False, "error": "item inválido"}
     if question_auto_answer not in ("off", "bounded"):
         return {"ok": False, "error": "question_auto_answer inválido"}
+    if guided and question_auto_answer != "off":
+        return {"ok": False,
+                "error": "teste guiado usa perguntas ao vivo "
+                         "(question_auto_answer=off)"}
     repo = Path(repo)
     cmd = ["python3", str(repo / ".opencode/scripts/coord_coordinator.py"),
            "--backlog", str(repo / "docs/operations/BACKLOG.md"),
            "--item", item, "--worktree", str(repo),
            "--seat-worktrees",
            "--question-auto-answer", question_auto_answer]
+    if guided:
+        cmd.append("--guided")
     paths = [p for p in (paths_text or "").split() if p]
     if paths:
         cmd += ["--paths", *paths]
@@ -14068,6 +14080,8 @@ class Handler(BaseHTTPRequestHandler):
                     repo=repo,
                     question_auto_answer=(
                         form.get("question_auto_answer") or ["off"])[0],
+                    guided=((form.get("guided") or [""])[0]
+                            in ("1", "on", "true", "sim")),
                 )
             elif self.path == "/close-pr":
                 if not repo_slug:

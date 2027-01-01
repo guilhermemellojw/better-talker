@@ -2072,6 +2072,37 @@ class QuestionAutoAnswerMissionTest(unittest.TestCase):
                           disp.validate_mission,
                           self.mission(question_auto_answer="talvez"))
 
+    def test_guided_interaction_mode_validation(self):
+        guided = disp.validate_mission(
+            self.mission(interaction_mode="guided",
+                         question_policy="allow",
+                         question_auto_answer="off"))
+        self.assertEqual(guided["interaction_mode"], "guided")
+        self.assertEqual(guided["question_policy"], "allow")
+        with self.assertRaises(disp.DispatchError):
+            disp.validate_mission(self.mission(interaction_mode="guided"))
+        with self.assertRaises(disp.DispatchError):
+            disp.validate_mission(self.mission(
+                interaction_mode="guided", question_policy="allow",
+                question_auto_answer="bounded"))
+        with self.assertRaises(disp.DispatchError):
+            disp.validate_mission(self.mission(interaction_mode="outro"))
+
+    def test_guided_mission_record_and_resume_keep_interaction_mode(self):
+        mission = self.mission(interaction_mode="guided",
+                               question_policy="allow",
+                               question_auto_answer="off")
+        with open(os.path.join(self.queue, "001.json"), "w") as fh:
+            json.dump(mission, fh)
+        result = disp.dispatch_next(
+            FakeClient(), queue_dir=self.queue, state_path=self.state,
+            sleep=lambda _s: None, poll_seconds=0, timeout_seconds=5)
+        self.assertEqual(result["state"], "COMPLETED")
+        record = disp.load_state(self.state)["missions"]["MISS-QA-001"]
+        self.assertEqual(record["interaction_mode"], "guided")
+        rebuilt = disp._mission_for_resume(record)
+        self.assertEqual(rebuilt["interaction_mode"], "guided")
+
     def test_bounded_mission_record_keeps_field(self):
         mission = self.mission(question_policy="allow",
                                question_auto_answer="bounded")

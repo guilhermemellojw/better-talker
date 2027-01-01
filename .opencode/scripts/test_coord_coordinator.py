@@ -152,12 +152,16 @@ class CoordinatorTest(unittest.TestCase):
         build_rules = [
             rule for rule in (mission.get("permissions") or [])
             if rule.get("action") in ("bash", "shell")]
-        self.assertEqual(len(build_rules), 2)
-        for rule in build_rules:
-            resource = str(rule.get("resource"))
+        self.assertEqual(len(build_rules), 8)
+        resources = [str(rule.get("resource")) for rule in build_rules]
+        for resource in resources:
             self.assertIn("coord_build_gate.py", resource)
             self.assertIn(mission["worktree"], resource)
             self.assertNotIn("*", resource)
+        for profile in ("test", "apk", "apk-test"):
+            self.assertTrue(
+                any(f"--profile {profile}" in r for r in resources),
+                f"perfil {profile} ausente: {resources}")
         self.assertEqual(mission["paths"], ["src/Leitura.kt"])
         self.assertFalse(proposal["enqueued"])
         self.assertEqual(os.listdir(self.queue), [])
@@ -473,6 +477,67 @@ class CoordinatorTest(unittest.TestCase):
             self.propose(question_policy="forbid",
                          question_auto_answer="bounded")
 
+    def test_guided_mission_uses_device_gate_questions_and_no_edit(self):
+        adir = os.path.join(self.worktree, "android", "app", "src",
+                            "androidTest", "java", "com", "example")
+        os.makedirs(adir, exist_ok=True)
+        with open(os.path.join(adir, "FooTest.kt"), "w",
+                  encoding="utf-8") as fh:
+            fh.write("class FooTest\n")
+        proposal = self.propose(guided=True)
+        self.assertEqual(proposal["action"], "propose", proposal)
+        self.assertEqual(proposal["stage"], "teste_guiado")
+        mission = proposal["mission"]
+        self.assertEqual(mission["interaction_mode"], "guided")
+        self.assertEqual(mission["question_policy"], "allow")
+        self.assertEqual(mission["question_auto_answer"], "off")
+        self.assertEqual(mission["task_type"], "teste-guiado")
+        self.assertIn("MISSÃO GUIADA", mission["instructions"])
+        self.assertIn("question", mission["instructions"])
+        perms = mission["permissions"]
+        self.assertEqual(perms[0], {"action": "*", "resource": "*",
+                                    "effect": "deny"})
+        self.assertTrue(any(r["action"] == "question"
+                            and r["effect"] == "allow" for r in perms))
+        self.assertFalse(any(r["action"] in ("edit", "write")
+                             and r["effect"] == "allow" for r in perms))
+        resources = [r["resource"] for r in perms
+                     if r["action"] in ("bash", "shell")]
+        self.assertTrue(any("coord_device_gate.py" in r
+                            and "--profile device-install" in r
+                            for r in resources))
+        self.assertTrue(any("coord_device_gate.py" in r
+                            and "--profile device-observe" in r
+                            for r in resources))
+        self.assertTrue(any("coord_device_gate.py" in r
+                            and "--class com.example.FooTest" in r
+                            for r in resources))
+        self.assertTrue(any("coord_build_gate.py" in r
+                            and "--profile apk" in r for r in resources))
+        for resource in resources:
+            self.assertNotIn("*", resource)
+        validated = disp.validate_mission(dict(mission))
+        self.assertEqual(validated["interaction_mode"], "guided")
+        self.assertEqual(validated["question_policy"], "allow")
+        with self.assertRaises(disp.DispatchError):
+            self.propose(guided=True, question_policy="forbid")
+        with self.assertRaises(disp.DispatchError):
+            self.propose(guided=True, question_auto_answer="bounded")
+
+    def test_guided_proposal_approval_keeps_interaction_mode(self):
+        self.enable_phase2()
+        proposal = self.propose(guided=True)
+        self.assertEqual(proposal["action"], "propose", proposal)
+        path = coord.write_proposal(self.state, proposal)
+        outcome = coord.approve_proposal(
+            path, queue_dir=self.queue, state_path=self.state)
+        self.assertTrue(outcome["enqueued"], outcome)
+        with open(outcome["queue_file"], encoding="utf-8") as fh:
+            queued = json.load(fh)
+        self.assertEqual(queued["interaction_mode"], "guided")
+        self.assertEqual(queued["question_policy"], "allow")
+        self.assertEqual(queued["question_auto_answer"], "off")
+
     # --- Item 3: perfis de execução + sem BUILD para docs/review ------------
 
     def test_execution_profile_docs_is_read_only_without_build(self):
@@ -505,12 +570,48 @@ class CoordinatorTest(unittest.TestCase):
         build_rules = [
             rule for rule in mission["permissions"]
             if rule.get("action") in ("bash", "shell")]
-        self.assertEqual(len(build_rules), 2)
+        self.assertEqual(len(build_rules), 8)
         for rule in build_rules:
             self.assertIn("coord_build_gate.py", rule["resource"])
             self.assertNotIn("*", rule["resource"])
         self.assertEqual(
             disp.validate_mission(mission)["execution_profile"], "code")
+
+    def test_android_paths_require_test_apk_commands_and_non_android_do_not(self):
+        item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")
+        android = coord.build_mission(
+            item=item, stage="implementacao", agent="B",
+            worktree=self.worktree,
+            paths=["android/app/src/main/java/Foo.kt"],
+            source=None, result_text="diagnóstico",
+            cycle_id="BL-098-ciclo-1", step=2,
+            state={"missions": {}}, queue_dir=self.queue)
+        self.assertIn("Validação Android obrigatória",
+                      android["instructions"])
+        for profile in ("test", "apk", "apk-test"):
+            self.assertIn(f"--profile {profile}", android["instructions"])
+        resources = [r["resource"] for r in android["permissions"]
+                     if r["action"] in ("bash", "shell")]
+        self.assertEqual(len(resources), 8)
+        self.assertTrue(any("--profile test" in r for r in resources))
+        self.assertTrue(any("--profile apk" in r for r in resources))
+        self.assertTrue(any("--profile apk-test" in r for r in resources))
+        non_android = coord.build_mission(
+            item=item, stage="implementacao", agent="B",
+            worktree=self.worktree, paths=["src/Leitura.kt"],
+            source=None, result_text="diagnóstico",
+            cycle_id="BL-098-ciclo-1", step=2,
+            state={"missions": {}}, queue_dir=self.queue)
+        self.assertNotIn("Validação Android obrigatória",
+                         non_android["instructions"])
+        diagnostic = coord.build_mission(
+            item=item, stage="diagnostico", agent="A",
+            worktree=self.worktree,
+            paths=["android/app/src/main/java/Foo.kt"],
+            source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+            step=1, state={"missions": {}}, queue_dir=self.queue)
+        self.assertIn("Diagnóstico com compilação", diagnostic["instructions"])
+        self.assertIn("coord_build_gate.py", diagnostic["instructions"])
 
     def test_execution_profile_review_is_read_only_without_build(self):
         item = coord.find_item(coord.load_backlog(self.backlog), "BL-098")

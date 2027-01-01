@@ -79,6 +79,10 @@ diagnóstico -> implementação -> revisão -> correção -> revisão
   allow` é opt-in explícito por missão; `--question-auto-answer bounded`
   (AUTO-12) implica `allow` quando a política é omitida e é rejeitado
   com `forbid` explícito.
+- **Missão guiada (`--guided`):** gera missão `interaction_mode=guided`
+  para teste em aparelho real (A34), com `question_policy=allow`,
+  `question_auto_answer=off`, leitura + build gate + device gate e
+  perguntas ao vivo pelo painel; ver [DEVICE_GATE.md](DEVICE_GATE.md).
 
 ## Uso em modo proposta aprovada
 

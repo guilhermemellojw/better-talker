@@ -31,6 +31,11 @@
 > prova de campo com `question_policy=forbid`/kill switch) e o roteiro
 > `docs/operations/AUTOMATION_CLOSING.md`; nenhum item novo fica
 > `pronto` enquanto o painel estiver ocupado.
+> **AUTO-17…AUTO-19 (PR #231, 31/12/2026):** build gate com perfis
+> `compile/test/apk/apk-test`; device gate para o A34 real
+> (`install/observe/instrumented`, decisão do mantenedor sem marcador
+> rígido); missão guiada Nível 1 (`--guided`, `question_policy=allow`,
+> perguntas ao vivo no painel). Ver `docs/operations/DEVICE_GATE.md`.
 
 ## Como usar
 
@@ -185,6 +190,9 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 | 5 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
 | 6 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
 | 7 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
+| 8 | AUTO-17 build gate: `test`/`apk`/`apk-test` com perfis fixos | automação | P1 | em-ciclo (PR #231) |
+| 9 | AUTO-18 device gate A34: install/observe/instrumented | automação | P1 | em-ciclo (PR #231) |
+| 10 | AUTO-19 missão guiada Nível 1 (perguntas ao vivo) | automação | P1 | em-ciclo (PR #231) |
 
 Itens concluídos em 31/12/2026 (BL-115 #190, BL-021 #199, AUTO-2…5,
 AUTO-7…12) permanecem registrados com evidência nas seções próprias
@@ -694,6 +702,113 @@ de estado (seção própria abaixo).
   (não enfileirar como missão de worker).
 - **Decisão de Guilherme:** autorizar a janela de prova; manter
   `forbid` como padrão e AUTO-12 desligada.
+
+---
+
+### AUTO-17 — Build gate: perfis fixos test/apk/apk-test
+
+- **Tipo/prioridade:** automação · P1
+- **Valor:** workers de código Android passam a rodar testes JVM
+  (`testPublicAppDebugUnitTest`) e montar o APK debug e o APK de testes
+  instrumentados (`assemblePublicAppDebug` / `...AndroidTest`) usando os
+  mesmos parâmetros de heap/JVM já provados no CI contra OOM, com
+  semáforo global e timeout que mata o grupo de processos. Antes só
+  existia `compilePublicAppDebugKotlin` com 1,5 GB.
+- **Risco:** consumo de memória/tempo e OOM; mitigado por semáforo 1,
+  heap 3 GB + `UseSerialGC` + Kotlin in-process, timeouts por perfil e
+  encerramento TERM→KILL; release e device ficam fora do build gate.
+- **Dependências:** nenhuma (sobre o PR #231).
+- **Paths prováveis:** `.opencode/scripts/coord_build_gate.py`,
+  `.opencode/scripts/coord_coordinator.py`,
+  `.opencode/scripts/test_coord_build_gate.py`,
+  `.opencode/scripts/test_coord_coordinator.py`,
+  `docs/operations/DEVICE_GATE.md`, `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** quatro perfis fechados com comandos exatos
+  sem wildcard; tasks do CI com heap/args corretos; timeout encerra
+  processo e libera slot; missões de código Android exigem compile/test/
+  apk na instrução; paths não-Android não obrigam Gradle; docs/review
+  continuam sem BUILD.
+- **Evidência:** testes host-only `test_coord_build_gate` (+ perfil,
+  timeout/kill, slot), `test_coord_coordinator` e `test_coord_worker_pool`
+  verdes no PR #231; smoke real de `test`/`apk`/`apk-test` no host ainda
+  pendente neste ciclo.
+- **Estado/próxima ação:** `em-ciclo` — PR #231; rodar smoke real dos
+  perfis `test`/`apk`/`apk-test` em worktree descartável para fechar.
+- **Decisão de Guilherme:** perfis aprovados; só o merge.
+
+---
+
+### AUTO-18 — Device gate A34 real: install/observe/instrumented
+
+- **Tipo/prioridade:** automação · P1
+- **Valor:** workers testam no A34 real via ADB sem `adb` cru:
+  instalação/atualização do APK debug com preflight, observação
+  (screenshot/UI dump/logcat/estado) e classes instrumentadas pelo
+  `safe-instrument.sh` (snapshot do banco, rollback, IME e relançamento).
+  Decisão do mantenedor: usar o A34, sem marcador rígido de autorização
+  por janela; iniciar a missão guiada com o aparelho conectado autoriza.
+- **Risco:** dados pessoais no A34 e instalação/teste físico; mitigado
+  por APK debug apenas, `adb install -r` (nunca uninstall/`pm clear`),
+  executor seguro existente, um único aparelho conectado, lock exclusivo
+  e evidências em `state/device-results/` fora do git. Sem emulador.
+- **Dependências:** AUTO-17 (`apk`/`apk-test`); decisão do mantenedor
+  sobre o A34; `scripts/safe-instrument.sh` existente.
+- **Paths prováveis:** `.opencode/scripts/coord_device_gate.py`,
+  `.opencode/scripts/test_coord_device_gate.py`,
+  `scripts/preflight-install.sh`, `scripts/safe-instrument.sh`,
+  `docs/operations/DEVICE_GATE.md`,
+  `docs/operations/AGENT_KERNEL.md` e `docs/TEAM_COORDINATION.md`.
+- **Critério de aceite:** comandos exatos sem wildcard; recusa múltiplos
+  aparelhos/serial divergente sem autorização; lock serializa execuções;
+  `device-install` só `-r` debug; `device-observe` sem mutar app;
+  `device-instrumented` só classe existente e via `safe-instrument` com
+  `--execute --allow-debug-on-a34`; nenhum `uninstall`/`pm clear`.
+- **Evidência:** `test_coord_device_gate` host-only verde (comandos,
+  lock, install/observe/instrumented com mock); prova real no A34
+  pendente de conectar o aparelho e autorizar a sessão.
+- **Estado/próxima ação:** `em-ciclo` — PR #231; conectar o A34 e rodar
+  `device-observe` + um `device-instrumented` seguro para fechar.
+- **Decisão de Guilherme:** A34 autorizado via device gate sem marcador
+  rígido; uma execução por vez; só o merge.
+
+---
+
+### AUTO-19 — Missão guiada Nível 1: perguntas ao vivo com o worker
+
+- **Tipo/prioridade:** automação · P1
+- **Valor:** missão `interaction_mode=guided` para teste no aparelho real:
+  o worker não edita arquivos, usa build/device gate e a ferramenta
+  `question` para falar diretamente com o mantenedor pelo cartão do
+  painel (opções/texto livre), quantas vezes precisar; o mantenedor pode
+  operar o A34 fisicamente entre os passos e responder para continuar.
+- **Risco:** sair do escopo ou responder automaticamente no lugar do
+  humano; mitigado por `question_policy=allow` + `question_auto_answer=off`
+  obrigatórios, permissões sem edit/write/bash livre, timeout da ponte,
+  `PAUSED`/Interromper e auditoria da sessão; Nível 2 (mensagem livre do
+  humano) fica fora desta fatia.
+- **Dependências:** AUTO-17, AUTO-18 e ponte AUTO-10 existente.
+- **Paths prováveis:** `.opencode/scripts/coord_coordinator.py`,
+  `.opencode/scripts/coord_dispatcher.py`,
+  `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/test_coord_coordinator.py`,
+  `.opencode/scripts/test_coord_dispatcher.py`,
+  `.opencode/scripts/test_coord_panel.py`,
+  `docs/operations/DEVICE_GATE.md`,
+  `docs/operations/PHASE3_COORDINATOR.md`, `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** `propose_next(guided=True)` e `--guided` geram
+  missão `teste-guiado` com `interaction_mode=guided`, `question_policy=
+  allow`, `question_auto_answer=off`, permissões de leitura + build gate +
+  device gate + question e zero edit/write; aprovação preserva o campo na
+  fila/registro; painel oferece o checkbox “Teste guiado em aparelho
+  real” e passa `--guided`; `forbid`/`bounded` em guiada são rejeitados.
+- **Evidência:** testes host-only de coordenador, despachante e painel
+  verdes no PR #231; prova real de uma missão guiada no A34 com ao menos
+  uma pergunta/resposta pelo painel ainda pendente de conectar o aparelho.
+- **Estado/próxima ação:** `em-ciclo` — PR #231; conectar o A34 e rodar
+  uma missão guiada curta (ex.: `device-observe` com uma pergunta) para
+  fechar a prova de campo.
+- **Decisão de Guilherme:** Nível 1 aprovado; só você responde no painel
+  local; Nível 2 fora; só o merge.
 
 ---
 

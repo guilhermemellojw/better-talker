@@ -130,7 +130,7 @@ P0/P1 de fontes TNM/jw.org, proveniência, consentimento, isolamento, privacidad
 ## 7. Proteções operacionais permanentes
 
 - **Sem autorização explícita:** nenhum merge em `main`, push direto em `main`, rebase/force-push de outros agentes, tag/release, versionCode/versionName, migração Room, destruição de dados, alteração de segredo, política TRUST, distribuição ou provedor.
-- **A34:** não usar `connected*AndroidTest`, `uninstall` ou `pm clear` como rotina. Qualquer teste físico/instrumentado que altere estado exige autorização específica, executores seguros, pré-condições, assinatura, snapshot e plano de recuperação. Emulador descartável com dados sintéticos é preferível para validar isolamento, mas sua execução também deve ser autorizada.
+- **A34:** não usar `connected*AndroidTest`, `uninstall` ou `pm clear` como rotina. O A34 é autorizado para testes guiados/debug pelo `coord_device_gate.py` (APK debug, `safe-instrument.sh` com snapshot/rollback/IME, um aparelho por vez; iniciar a missão guiada com o aparelho conectado é a autorização, sem marcador por janela; `adb` cru não é permitido ao worker). Teste físico fora desse gate ainda exige autorização específica, executores seguros, pré-condições, assinatura, snapshot e plano de recuperação.
 - **GitHub:** código, workflows, SHA, PR e relatórios versionados constituem evidência; mensagens de agente são relatos, não certificados.
 - **Fonte factual:** `RECORD_MATCH`, estrutura, hash calculado localmente e referência reconhecida não comprovam autenticidade editorial, nem apoio semântico da afirmação ao trecho.
 - **Beta:** não sacrificar integridade do editor, consentimento, fontes ou dados para obter um PR a mais.

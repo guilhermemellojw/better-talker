@@ -72,6 +72,11 @@ Campos opcionais:
   qualquer dúvida/limite cai no timeout/escala existente. O campo é
   validado e preservado no registro/retomada; `bounded` com
   `forbid` é rejeitado na validação.
+- `interaction_mode`: `standard` (default) ou `guided` (missão guiada em
+  aparelho real, AUTO-19). `guided` exige `question_policy=allow` e
+  `question_auto_answer=off`; o campo é preservado no registro/retomada.
+  Ver [DEVICE_GATE.md](DEVICE_GATE.md) para build gate, device gate e
+  missão guiada.
 - `coordinator`: metadados simples da Fase 3 (`cycle_id`, `item_id`,
   `stage`, `step`, `author_agent`), preservados no registro para o
   coordenador gerar a próxima missão e aplicar o teto por ciclo.

@@ -56,6 +56,40 @@ class BuildGateTest(unittest.TestCase):
         self.assertIn(str(Path(gate.__file__).resolve()), command)
         self.assertIn(str(self.worktree.resolve()), command)
         self.assertNotIn("*", command)
+        self.assertIn("profile", gate.build_command(self.worktree, "test"))
+        commands = gate.build_commands(self.worktree)
+        self.assertEqual(set(commands), set(gate.PROFILES))
+        for name, cmd in commands.items():
+            self.assertNotIn("*", cmd)
+            self.assertIn("--worktree", cmd)
+            if name != "compile":
+                self.assertIn(f"--profile {name}", cmd)
+        self.assertNotIn("--profile", commands["compile"])
+
+    def test_profiles_use_fixed_tasks_and_ci_jvm_args(self):
+        expected = {
+            "compile": ("compilePublicAppDebugKotlin", False),
+            "test": (":app:testPublicAppDebugUnitTest", True),
+            "apk": (":app:assemblePublicAppDebug", True),
+            "apk-test": (":app:assemblePublicAppDebugAndroidTest", True),
+        }
+        for profile, (task, ci_args) in expected.items():
+            argv = gate.gradle_argv(self.worktree, profile)
+            joined = " ".join(argv)
+            self.assertIn(task, joined)
+            self.assertIn("--no-daemon", joined)
+            self.assertIn("--console=plain", joined)
+            if ci_args:
+                self.assertIn("--max-workers=1", joined)
+                self.assertIn("-Xmx3072m", joined)
+                self.assertIn("MaxMetaspaceSize=768m", joined)
+                self.assertIn("kotlin.compiler.execution.strategy=in-process",
+                              joined)
+                self.assertIn("kotlin.daemon.jvmargs", joined)
+            else:
+                self.assertIn("-Xmx1536m", joined)
+        with self.assertRaises(ValueError):
+            gate.gradle_argv(self.worktree, "release")
 
     def test_wrapper_runs_fake_gradle_with_heap_and_no_daemon(self):
         proc = self.wrapper("--max-parallel", "1")
@@ -64,6 +98,29 @@ class BuildGateTest(unittest.TestCase):
         self.assertIn("--no-daemon", text)
         self.assertIn("-Xmx1536m", text)
         self.assertIn(gate.DEFAULT_TASK, text)
+
+    def test_wrapper_profile_test_runs_fake_gradle_with_expected_task(self):
+        proc = self.wrapper("--profile", "test")
+        self.assertEqual(proc.wait(timeout=10), 0)
+        text = self.log.read_text(encoding="utf-8")
+        self.assertIn(":app:testPublicAppDebugUnitTest", text)
+        self.assertIn("--max-workers=1", text)
+        self.assertIn("-Xmx3072m", text)
+
+    def test_wrapper_timeout_kills_gradle_and_releases_slot(self):
+        slow = dict(self.env, BT_TEST_SLEEP="5")
+        started = time.monotonic()
+        proc = self.wrapper("--profile", "test", "--build-timeout-seconds",
+                            "0.2", env=slow)
+        self.assertEqual(proc.wait(timeout=10), 124)
+        self.assertLess(time.monotonic() - started, 4)
+        # slot foi liberado: próxima compilação não fica presa no semáforo
+        ok = self.wrapper("--max-parallel", "1", "--timeout-seconds", "1")
+        self.assertEqual(ok.wait(timeout=10), 0)
+
+    def test_invalid_profile_rejected(self):
+        proc = self.wrapper("--profile", "release")
+        self.assertEqual(proc.wait(timeout=10), 2)
 
     def test_semaphore_serializes_builds_and_releases_after_failure(self):
         first = self.wrapper("--max-parallel", "1")

@@ -5243,6 +5243,17 @@ class BackgroundAndActionsTest(unittest.TestCase):
                 self.assertIn("a.py", cmd)
                 self.assertIn("--question-auto-answer", cmd)
                 self.assertIn("bounded", cmd)
+                guided = coord_panel.start_item(
+                    "BL-090", "", repo=root, guided=True)
+                self.assertTrue(guided["ok"])
+                cmd = mocked.call_args.args[0]
+                self.assertIn("--guided", cmd)
+                self.assertIn("--question-auto-answer", cmd)
+                self.assertFalse(coord_panel.start_item(
+                    "BL-090", "", repo=root, guided=True,
+                    question_auto_answer="bounded")["ok"])
+                form_html = coord_panel._backlog_html(root)
+                self.assertIn('name="guided"', form_html)
                 result = coord_panel.approve_proposal(
                     "p.json", state_dir=state, repo=root)
                 self.assertTrue(result["ok"])
