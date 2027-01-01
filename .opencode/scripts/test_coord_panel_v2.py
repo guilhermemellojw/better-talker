@@ -1332,6 +1332,318 @@ class V2ChamadosTest(unittest.TestCase):
         self.assertIn("animation-play-state:paused !important", css)
 
 
+class V2MissoesTest(unittest.TestCase):
+    def _mission(self, mid, state="RUNNING", *, agent="A", attempt=1,
+                 model="openrouter/exemplo:free", task_type="implementacao",
+                 stage=None, block_reason="", result_file="",
+                 when="2027-01-01T12:00:00+00:00", seat="worker-1",
+                 session_id="", item_id="F3"):
+        record = {
+            "mission_id": mid, "state": state, "agent": agent,
+            "attempt": attempt, "model": model, "task_type": task_type,
+            "block_reason": block_reason, "result_file": result_file,
+            "when": when, "worktree": f"STATE/worktrees/{seat}" if seat else "",
+            "dispatched_at": when, "updated_at": when,
+            "finished_at": when if state in ("COMPLETED", "DISCARDED") else "",
+            "session_id": session_id, "role": task_type,
+            "role_label": "Implementação", "coordinator": {},
+        }
+        if stage is not None:
+            record["coordinator"]["stage"] = stage
+        return record
+
+    def _ctx(self, missions=None, *, queue=None, results=None, seats=None,
+             paused=False, query="", all=False, allowed=True,
+             canonical=None, config=None, read_error=False,
+             project="__default__"):
+        registry = {"default_project": "bt", "projects": [
+            {"id": "bt", "name": "Better Talker", "monogram": "BT",
+             "capabilities": {"automation": True, "actions": allowed,
+                              "budget": True}},
+        ]}
+        if project == "__default__":
+            selected = {
+                "id": "bt", "name": "Better Talker", "monogram": "BT",
+                "capabilities": {"automation": True, "actions": allowed,
+                                 "budget": True}}
+        else:
+            selected = project
+        snapshot = None if read_error else {
+            "missions": missions or [],
+            "queue": queue or [],
+            "pending_queue": queue or [],
+            "results": results or [],
+        }
+        queued_rows = []
+        for entry in queue or []:
+            data = entry.get("data") if isinstance(entry.get("data"), dict) \
+                else entry
+            if isinstance(data, dict) and data.get("mission_id"):
+                queued_rows.append({
+                    "mission_id": data["mission_id"], "state": "QUEUED",
+                    "seat": "", "task_type": "execucao",
+                })
+        scene = {
+            "paused": paused, "lighting": "off" if paused else "on",
+            "seats": seats or [],
+            "tasks_today": {"items": [], "queued": queued_rows},
+            "tasks_tv": {"active": [], "queued": len(queued_rows),
+                         "today": {"total": 0, "running": 0, "done": 0,
+                                   "attention": 0, "queued": len(queued_rows)}},
+        }
+        return {
+            "registry": registry, "project": selected,
+            "snapshot": snapshot, "scene": scene, "config": config,
+            "canonical": canonical or coord_panel_v2.canonical_chamados([], []),
+            "query": query, "all": all,
+            "generated_at": "2027-01-01T12:00:00+00:00",
+        }
+
+    def test_missoes_shell_headers_fragments_and_no_inline(self):
+        page = coord_panel_v2.render_missoes(self._ctx())
+        version = coord_panel_v2.asset_version()
+        self.assertIn('data-page="missoes"', page)
+        self.assertIn('data-v2-phase="F3"', page)
+        self.assertIn(f'/static/v2/v2.css?v={version}', page)
+        self.assertIn(f'/static/v2/v2.js?v={version}', page)
+        for fragment in ("hud-status", "usage", "mission-summary",
+                         "missoes-list"):
+            self.assertIn(f'data-v2-fragment="{fragment}"', page)
+        for group in ("em_curso", "na_fila", "atencao", "concluidas"):
+            self.assertIn(f'data-v2-mission-group="{group}"', page)
+        self.assertIn('name="q"', page)
+        self.assertIn('action="/missoes"', page)
+        self.assertIn('data-v2-mission-dialog', page)
+        self.assertIn('data-v2-toast', page)
+        self.assertIn('data-v2-announcer', page)
+        self.assertNotRegex(page.lower(), r"<style\b")
+        self.assertNotRegex(page.lower(), r"\sstyle\s*=")
+        self.assertNotRegex(page.lower(), r"\son[a-z]+\s*=")
+        self.assertIn('href="/chamados"', page)
+
+    def test_groups_counts_queue_position_and_concluded_by_day(self):
+        missions = [
+            self._mission("MISS-RUN", "RUNNING", seat="worker-1"),
+            self._mission("MISS-LIM", "MODEL_LIMITED", seat="worker-2",
+                          task_type="diagnostico"),
+            self._mission("MISS-DONE", "COMPLETED", seat="worker-3",
+                          when="2027-01-01T12:00:00+00:00"),
+            self._mission("MISS-OLD", "DISCARDED", seat="worker-3",
+                          when="2026-12-30T12:00:00+00:00"),
+        ]
+        queue = [
+            {"data": {"mission_id": "MISS-Q1", "task_type": "execucao"}},
+            {"data": {"mission_id": "MISS-Q2", "task_type": "publicacao"}},
+        ]
+        canonical = coord_panel_v2.canonical_chamados([], [
+            _attention_model_limited("MISS-LIM", age=120)])
+        page = coord_panel_v2.render_missoes(self._ctx(
+            missions, queue=queue, canonical=canonical))
+        for key, expected in (("em_curso", "1"), ("na_fila", "2"),
+                              ("atencao", "1"), ("concluidas", "2")):
+            self.assertIn(f'data-v2-mission-count="{key}">{expected}<',
+                          page)
+        self.assertIn('data-v2-mission-group="em_curso"', page)
+        self.assertIn('<strong>#1</strong> na fila', page)
+        self.assertIn('<strong>#2</strong> na fila', page)
+        self.assertIn('data-v2-attention-id="bt:model_limited:MISS-LIM"',
+                      page)
+        self.assertIn('<details class="v2-mission-group v2-mission-done"',
+                      page)
+        self.assertNotIn('class="v2-mission-group v2-mission-done" open', page)
+        self.assertIn('01/01/2027', page)
+        self.assertIn('30/12/2026', page)
+
+    def test_real_stages_and_only_observed_phase_trail(self):
+        mission = self._mission(
+            "MISS-P1", "RUNNING", task_type="implementacao",
+            stage="implementacao")
+        seats = [{
+            "id": "worker-1", "state": "working", "timeline": [
+                {"mission_id": "MISS-P1", "role": "implementacao"},
+                {"mission_id": "MISS-P1", "role": "diagnostico"},
+                {"mission_id": "MISS-P1", "role": "revisao"},
+                {"mission_id": "MISS-OTHER", "role": "publicacao"},
+            ],
+        }]
+        page = coord_panel_v2.render_missoes(self._ctx(
+            [mission], seats=seats))
+        trail = re.search(r'<ol class="v2-phase-trail" '
+                          r'data-v2-phases="([^"]+)">(.*?)</ol>', page, re.S)
+        self.assertIsNotNone(trail)
+        self.assertEqual(trail.group(1),
+                         "diagnostico,implementacao,revisao")
+        self.assertIn("Diagnóstico", trail.group(2))
+        self.assertIn("Implementação", trail.group(2))
+        self.assertIn("Revisão", trail.group(2))
+        self.assertNotIn("Correção", trail.group(2))
+        self.assertNotIn("Publicação", trail.group(2))
+        unknown = self._mission("MISS-U1", "RUNNING", task_type="fase_custom",
+                                seat="worker-2")
+        page2 = coord_panel_v2.render_missoes(self._ctx([unknown]))
+        self.assertIn("fase_custom", page2)
+        self.assertNotIn("data-v2-phases=", page2)
+
+    def test_block_reason_preview_and_result_link(self):
+        reason = ("Teto de tentativas atingido em modelo X; aguarda "
+                  "reconciliação manual e renovação explícita de teto antes "
+                  "de qualquer novo despacho, sem reenfileiramento cego.")
+        mission = self._mission("MISS-LIM", "MODEL_LIMITED",
+                                block_reason=reason, result_file="MISS-LIM.md")
+        results = [{"file": "MISS-LIM.md", "mission_id": "MISS-LIM",
+                    "verdict_line": "RESULTADO MISS-LIM — Veredito: limitado",
+                    "when": "2027-01-01T12:00:00+00:00"}]
+        page = coord_panel_v2.render_missoes(self._ctx(
+            [mission], results=results))
+        self.assertIn("ver completo", page)
+        self.assertIn(reason, page)
+        self.assertIn("/api/result?project=bt&amp;file=MISS-LIM.md", page)
+        self.assertIn("Veredito: limitado", page)
+
+    def test_server_side_search_by_id_and_clear(self):
+        missions = [self._mission("MISS-ABC-1"), self._mission("MISS-XYZ-2")]
+        page = coord_panel_v2.render_missoes(self._ctx(
+            missions, query="ABC"))
+        self.assertIn('value="ABC"', page)
+        self.assertIn('busca “ABC”', page)
+        self.assertIn('data-v2-mission-id="MISS-ABC-1"', page)
+        self.assertNotIn('data-v2-mission-id="MISS-XYZ-2"', page)
+        self.assertIn('href="/missoes?project=bt"', page)
+
+    def test_attention_group_links_to_canonical_chamados(self):
+        attention = _attention_model_limited("MISS-LIM", age=120)
+        canonical = coord_panel_v2.canonical_chamados(
+            [_decision_info()], [attention])
+        mission = self._mission("MISS-LIM", "MODEL_LIMITED",
+                                seat="worker-2", task_type="diagnostico")
+        page = coord_panel_v2.render_missoes(self._ctx(
+            [mission], canonical=canonical))
+        self.assertIn('data-v2-canonical-count="1"', page)
+        self.assertIn('data-v2-info-count="1"', page)
+        self.assertIn('href="/chamados#bt%3Amodel_limited%3AMISS-LIM"',
+                      page)
+        self.assertIn('data-v2-group-attention', page)
+
+    def test_mission_sheet_fields_and_existing_actions(self):
+        mission = self._mission("MISS-LIM", "MODEL_LIMITED", attempt=3,
+                                block_reason="limite do modelo",
+                                seat="worker-2", session_id="sess-lim")
+        template = re.search(
+            r'<template data-v2-mission-briefing-for="MISS-LIM">'
+            r'([\s\S]*?)</template>',
+            coord_panel_v2.render_missoes(self._ctx([mission])), re.S)
+        self.assertIsNotNone(template)
+        body = template.group(1)
+        self.assertIn('class="v2-mission-sheet-content"', body)
+        self.assertIn('data-v2-mission-field="Modelo"', body)
+        self.assertIn('data-v2-mission-field="Tentativa"', body)
+        self.assertIn('limite do modelo', body)
+        self.assertIn('data-v2-mission-session-open="MISS-LIM"', body)
+        self.assertIn('data-v2-mission-dossier-open="worker-2"', body)
+        self.assertIn('data-v2-post-url="/resume-mission"', body)
+        self.assertIn('data-v2-post-url="/discard-mission"', body)
+        self.assertIn('CONFIRMAÇÃO FORTE', body)
+        self.assertIn('tentativa registrada: 3', body)
+        self.assertIn('name="reason"', body)
+        self.assertNotIn('data-v2-post-url="/set-mission-model"', body)
+
+    def test_running_sheet_has_no_write_actions(self):
+        mission = self._mission("MISS-RUN", "RUNNING", result_file="R1.md")
+        page = coord_panel_v2.render_missoes(self._ctx(
+            [mission], results=[{"file": "R1.md",
+                                 "mission_id": "MISS-RUN",
+                                 "verdict_line": "RESULTADO R1",
+                                 "when": "2027-01-01T12:00:00+00:00"}]))
+        template = re.search(
+            r'<template data-v2-mission-briefing-for="MISS-RUN">'
+            r'([\s\S]*?)</template>', page, re.S)
+        self.assertIsNotNone(template)
+        body = template.group(1)
+        self.assertNotIn('data-v2-post-url="/resume-mission"', body)
+        self.assertNotIn('data-v2-post-url="/discard-mission"', body)
+        self.assertIn('data-v2-no-action', body)
+        self.assertIn('Ver resultado', body)
+
+    def test_allowed_false_shows_reason_and_no_form(self):
+        mission = self._mission("MISS-LIM", "MODEL_LIMITED")
+        page = coord_panel_v2.render_missoes(self._ctx(
+            [mission], allowed=False))
+        self.assertIn('data-v2-allowed="false"', page)
+        self.assertIn('data-v2-readonly-reason', page)
+        self.assertIn('allowed=false', page)
+        self.assertNotIn('<form class="v2-action-form"', page)
+
+    def test_paused_banner_reuses_resume_confirmation(self):
+        mission = self._mission("MISS-Q", "RUNNING")
+        page = coord_panel_v2.render_missoes(self._ctx(
+            [mission], paused=True))
+        self.assertIn('data-v2-paused-banner', page)
+        self.assertIn('PAUSADA', page)
+        self.assertIn('data-v2-post-url="/resume"', page)
+        self.assertIn('data-v2-confirm-text=', page)
+        self.assertIn('Ligar a central', page)
+        self.assertNotRegex(page,
+                            r'data-v2-post-url="/resume"[^>]*disabled')
+
+    def test_read_error_is_readonly_without_actions(self):
+        page = coord_panel_v2.render_missoes(self._ctx(read_error=True))
+        self.assertIn('data-v2-read-error', page)
+        self.assertIn('Leitura indisponível', page)
+        self.assertNotIn('<form class="v2-action-form"', page)
+
+    def test_empty_and_no_project_states(self):
+        empty = coord_panel_v2.render_missoes(self._ctx())
+        self.assertIn('Nenhuma missão em curso.', empty)
+        self.assertIn('data-v2-empty', empty)
+        no_proj = coord_panel_v2.render_missoes(self._ctx(project=None))
+        self.assertIn('Escolha uma base', no_proj)
+        self.assertIn('data-v2-no-project', no_proj)
+
+    def test_concluded_limit_and_ver_todas(self):
+        missions = [self._mission(f"MISS-DONE-{i}", "COMPLETED",
+                                  seat="worker-3") for i in range(35)]
+        page = coord_panel_v2.render_missoes(self._ctx(missions))
+        self.assertEqual(page.count('class="v2-mission-card"'), 30)
+        self.assertIn('data-v2-mission-count="concluidas">35<', page)
+        self.assertIn('data-v2-done-cap', page)
+        self.assertIn('Ver todas', page)
+        self.assertIn('all=1', page)
+        full = coord_panel_v2.render_missoes(self._ctx(missions, all=True))
+        self.assertEqual(full.count('class="v2-mission-card"'), 35)
+        self.assertNotIn('data-v2-done-cap', full)
+
+    def test_inventory_drift_missoes(self):
+        inv = coord_panel_v2.INVENTORY
+        self.assertEqual(inv["get_routes"]["/missoes"]["status"],
+                         "v2-F3 experimental")
+        allowed = set(inv["post_routes"])
+        spec = inv["missoes"]["acoes"]
+        self.assertEqual(spec["resume"]["path"], "/resume-mission")
+        self.assertIn(spec["resume"]["path"], allowed)
+        self.assertEqual(spec["discard"]["path"], "/discard-mission")
+        self.assertIn(spec["discard"]["path"], allowed)
+        self.assertIsNone(spec["set_mission_model"]["method"])
+        self.assertNotIn("/set-mission-model",
+                         coord_panel_v2.render_missoes(self._ctx(
+                             [self._mission("MISS-LIM", "MODEL_LIMITED")])))
+        self.assertIn("observadas", inv["missoes"]["fases"])
+
+    def test_js_css_contract_f3(self):
+        js = (coord_panel_v2.ASSET_DIR / "v2.js").read_text()
+        css = (coord_panel_v2.ASSET_DIR / "v2.css").read_text()
+        for needle in ("initMissoes", "refreshMissoes", "openMissionSheet",
+                       "closeMissionSheet", "applyMissionGroupFilter",
+                       "renderMissionLive", "openMissionDossier",
+                       "onClickF3", "onKeyDownF3", "phase: 'F3'",
+                       "location.pathname === '/missoes'"):
+            self.assertIn(needle, js)
+        self.assertNotIn("requestAnimationFrame", js)
+        self.assertIn(".v2-mission-card{", css)
+        self.assertIn(".v2-mission-chip{", css)
+        self.assertIn(".v2-phase-trail{", css)
+        self.assertIn("min-height:44px", css.replace(" ", ""))
+
+
 class V2AssetsAndCspTest(unittest.TestCase):
     def test_asset_version_is_hash_and_files_exist(self):
         version = coord_panel_v2.asset_version()
@@ -2072,6 +2384,77 @@ class V2HttpTest(unittest.TestCase):
         self.assertNotIn("config:default_model_ref", ids)
         self.assertEqual(canonical["count"], 3)
         self.assertEqual(canonical["info_count"], 1)
+
+    # ---------------- F3 /missoes (HTTP real via AF_UNIX) ------------------
+    def test_http_missoes_200_headers_fragments_and_readonly(self):
+        before = self._tree_hash()
+        status, headers, body = self.get("/missoes")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("cache-control"), "no-store")
+        self.assertEqual(headers.get("content-security-policy"),
+                         coord_panel_v2.CSP_POLICY)
+        self.assertIn('data-v2-phase="F3"', body)
+        self.assertIn('data-v2-fragment="missoes-list"', body)
+        self.assertNotRegex(body.lower(), r"<style\b")
+        self.assertNotRegex(body.lower(), r"\sstyle\s*=")
+        status, _ = self.post_form("/missoes", {"project": "bt"})
+        self.assertEqual(status, 404)
+        self.assertEqual(before, self._tree_hash())
+
+    def test_http_missoes_search_project_and_unknown(self):
+        status, _, body = self.get("/missoes?q=MISS-RUN")
+        self.assertEqual(status, 200)
+        self.assertIn('data-v2-mission-id="MISS-RUN"', body)
+        self.assertNotIn('data-v2-mission-id="MISS-LIM"', body)
+        status, _, body = self.get("/missoes?project=bt")
+        self.assertEqual(status, 200)
+        self.assertIn('value="bt" selected', body)
+        status, _, _ = self.get("/missoes?project=desconhecido")
+        self.assertEqual(status, 404)
+
+    def test_http_missoes_actions_with_mocks_and_no_write(self):
+        before = self._tree_hash()
+        with mock.patch.object(
+                coord_panel, "resume_mission",
+                return_value={"ok": True, "state": "RESUME_STARTED",
+                              "mission_id": "MISS-LIM"}):
+            status, raw = self.post_form("/resume-mission", {
+                "project": "bt", "mission_id": "MISS-LIM"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            coord_panel.resume_mission.assert_called_once()
+        with mock.patch.object(
+                coord_panel, "discard_mission",
+                return_value={"ok": False,
+                              "error": "erro real ao descartar"}):
+            status, raw = self.post_form("/discard-mission", {
+                "project": "bt", "mission_id": "MISS-LIM",
+                "reason": "teste"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertFalse(data["ok"])
+            self.assertIn("erro real ao descartar", data["message"])
+        with mock.patch.object(
+                coord_panel, "resume_mission",
+                return_value={"ok": True}) as mocked:
+            status, raw = self.post_form("/resume-mission", {
+                "project": "ha", "mission_id": "MISS-LIM"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
+            mocked.assert_not_called()
+        self.assertEqual(before, self._tree_hash())
+
+    def test_http_missoes_badge_matches_chamados_and_central(self):
+        _, _, missoes = self.get("/missoes")
+        _, _, chamados = self.get("/chamados")
+        _, _, central = self.get("/central")
+        badge = lambda body: re.search(
+            r'data-v2-canonical-count="(\d+)"', body).group(1)
+        self.assertEqual(badge(missoes), badge(chamados))
+        self.assertEqual(badge(missoes), badge(central))
 
 
 if __name__ == "__main__":
