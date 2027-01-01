@@ -55,19 +55,23 @@ Campos opcionais:
   caminho relativo à worktree; caminho absoluto externo, fuga com
   `..` e `.env` negados; escrita negada) ou `declared`, com
   `permissions` explícitas começando obrigatoriamente com `deny *`.
-- `question_policy`: `allow` (default) ou `forbid`. Em `forbid`, a
-  política remove o `allow` de `question` e anexa `deny` final; se o
-  agente ainda tentar a ferramenta e o harness responder
+- `question_policy`: `forbid` (default; campo ausente também é
+  `forbid`) ou `allow` (opt-in explícito). Em `forbid`, a política
+  remove o `allow` de `question` e anexa `deny` final; se o agente
+  ainda tentar a ferramenta e o harness responder
   `Permission denied: question` (resultado de ferramenta/erro
   estruturado), a missão fecha `BLOCKED` sem reenvio, com avaliação
-  `blocked` e lease do assento liberado.
+  `blocked` e lease do assento liberado. O coordenador também gera
+  missões com `forbid` por padrão; `allow` só com opt-in explícito.
 - `question_auto_answer`: `off` (default) ou `bounded` (AUTO-12,
-  opt-in explícito por missão). Só com `question_policy=allow`,
-  `question_auto_answer=bounded`, `coordinator.stage`/`cycle_id`
-  previstos e `coordinator_auto_answer=true` no `auto.json` o
-  despachante pode responder pergunta estrutural elegível sem
-  intervenção humana; qualquer dúvida/limite cai no timeout/escala
-  existente. O campo é validado e preservado no registro/retomada.
+  opt-in explícito por missão; exige `question_policy=allow`). Só com
+  `question_policy=allow`, `question_auto_answer=bounded`,
+  `coordinator.stage`/`cycle_id` previstos e
+  `coordinator_auto_answer=true` no `auto.json` o despachante pode
+  responder pergunta estrutural elegível sem intervenção humana;
+  qualquer dúvida/limite cai no timeout/escala existente. O campo é
+  validado e preservado no registro/retomada; `bounded` com
+  `forbid` é rejeitado na validação.
 - `coordinator`: metadados simples da Fase 3 (`cycle_id`, `item_id`,
   `stage`, `step`, `author_agent`), preservados no registro para o
   coordenador gerar a próxima missão e aplicar o teto por ciclo.

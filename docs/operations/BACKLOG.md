@@ -28,7 +28,7 @@
 > incremental no PR C (`24809c3e`…`63b9bd90`). #227 (PR D) e #230
 > (Mentor FAB) seguem abertos no agente build. A fila ganha AUTO-13…
 > AUTO-16 (CSS/tokens, contraste/tipografia/alvos, testes de markup e
-> prova de campo AUTO-12/kill switch) e o roteiro
+> prova de campo com `question_policy=forbid`/kill switch) e o roteiro
 > `docs/operations/AUTOMATION_CLOSING.md`; nenhum item novo fica
 > `pronto` enquanto o painel estiver ocupado.
 
@@ -181,7 +181,7 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 | 1 | AUTO-13 painel: consolidar CSS e tokens com paridade visual | UX | P2 | bloqueado (#230/#227) |
 | 2 | AUTO-14 painel: contraste, tipografia e alvos ≥44px | UX | P2 | bloqueado (#230/#227) |
 | 3 | AUTO-15 painel: desacoplar testes de markup do comportamento | automação | P2 | bloqueado (#230/#227 e AUTO-13/14) |
-| 4 | AUTO-16 fechamento operacional: kill switch + AUTO-12 bounded + checkpoint | automação | P1 | bloqueado (1ª missão real) |
+| 4 | AUTO-16 fechamento operacional: question_policy=forbid + kill switch + checkpoint | automação | P1 | bloqueado (1ª missão real) |
 | 5 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
 | 6 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
 | 7 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
@@ -650,42 +650,50 @@ de estado (seção própria abaixo).
 
 ---
 
-### AUTO-16 — Fechamento operacional: kill switch, AUTO-12 bounded em missão real e checkpoint
+### AUTO-16 — Fechamento operacional: question_policy=forbid por padrão, kill switch e checkpoint
 
 - **Tipo/prioridade:** automação/governança · P1
 - **Valor:** com o motor ligado e sem missão real na fila, falta a prova
-  de campo que fecha a automação: kill switch testado na configuração
-  atual, missão real de ponta a ponta com o opt-in
-  `question_auto_answer=bounded` (AUTO-12 segue desligada globalmente),
-  respostas auditadas em `approvals.jsonl`, checkpoint e invariantes.
-  Execução humana assistida — **não** é missão de worker nem liga
+  de campo que fecha a automação: coordenador e despachante geram
+  missões com `question_policy=forbid` por padrão (o agente não recebe
+  `allow` para a ferramenta `question`; tentativa vira `BLOCKED` sem
+  reenvio), missão real de ponta a ponta sem perguntas, kill switch
+  testado na configuração atual, checkpoint e invariantes. A AUTO-12
+  deixa de ser pré-requisito: segue concluída e desligada, disponível
+  só por opt-in explícito `allow` + `bounded` por missão. Execução
+  humana assistida — **não** é missão de worker nem liga
   `auto_enqueue`.
 - **Risco:** médio se rodado sem preparo; mitigado pelo roteiro
   `docs/operations/AUTOMATION_CLOSING.md` (partes A/B/C), `PAUSED` como
   camada 1, `systemctl --user stop` como camada 2 e nenhuma mudança em
-  `auto.json`/`state.json` fora da janela autorizada.
+  `auto.json`/`state.json` fora da janela autorizada. Em dúvida o
+  agente decide com o escopo declarado ou a missão termina `BLOCKED`
+  (sem pergunta pendente).
 - **Dependências:** merge de #230/#227; AUTO-13/14/15 prontos ou outra
-  missão real aprovada por Guilherme; decisão registrada de manter
-  `coordinator_auto_answer` ausente/false (default off).
+  missão real aprovada por Guilherme; default `question_policy=forbid`
+  no coordenador e no despachante (este PR).
 - **Paths prováveis:** `docs/operations/AUTOMATION_CLOSING.md`,
-  `docs/operations/AUTO_SERVICE.md`, `docs/operations/BACKLOG.md`,
-  `docs/operations/PHASE5_PANEL.md`.
-- **Critério de aceite:** evidência do kill switch (camada 1 `PAUSED`
-  com missão na fila; camada 2 `stop` sem reenvio cego); 2–3 missões
-  reais com opt-in `bounded` e cada resposta automática revisada em
-  `approvals.jsonl` (se não houver pergunta, registrar “sem amostra” e
-  manter AUTO-12 default off); checkpoint via
+  `docs/operations/DISPATCHER.md`, `docs/operations/AUTO_SERVICE.md`,
+  `docs/operations/BACKLOG.md`, `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** proposta e missão real nascem com
+  `question_policy=forbid` (conferir JSON da proposta/fila/registro e
+  ausência de `allow` para `question` nas permissões); kill switch
+  provado (camada 1 `PAUSED` com missão na fila; camada 2 `stop` sem
+  reenvio cego); missão real conclui o ciclo sem pergunta e sem
+  `question_denied`; checkpoint via
   `scripts/checkpoint_automation.sh --project better-talker`;
-  invariantes conferidos (mentor nos tetos, AUTO-12 off global,
-  `watcher_* = false`, sem `PAUSED`/`DEV-WINDOW`, worker-1..3 limpas,
-  proposta #004 só em `proposals-arquivo/`, painel em `127.0.0.1`).
-- **Evidência exigida:** linhas do journal, `approvals.jsonl`, hash do
-  checkpoint e checklist de invariantes anexados ao relatório/PR.
+  invariantes conferidos (mentor nos tetos, `coordinator_auto_answer`
+  ausente/false, `watcher_* = false`, sem `PAUSED`/`DEV-WINDOW`,
+  worker-1..3 limpas, proposta #004 só em `proposals-arquivo/`, painel
+  em `127.0.0.1`).
+- **Evidência exigida:** JSON da proposta/missão com `question_policy:
+  forbid`, linhas do journal, hash do checkpoint e checklist de
+  invariantes anexados ao relatório/PR.
 - **Estado/próxima ação:** `bloqueado` — aguardar a primeira missão
   real e autorização de enfileiramento; execução humana assistida
   (não enfileirar como missão de worker).
-- **Decisão de Guilherme:** autorizar a janela e o opt-in por missão;
-  manter AUTO-12 default off.
+- **Decisão de Guilherme:** autorizar a janela de prova; manter
+  `forbid` como padrão e AUTO-12 desligada.
 
 ---
 

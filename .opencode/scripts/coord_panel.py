@@ -1077,7 +1077,7 @@ def _collect_missions(state: dict) -> list[dict]:
             "updated_at": mission.get("updated_at"),
             "finished_at": mission.get("finished_at"),
             "session_id": mission.get("session_id"),
-            "question_policy": mission.get("question_policy", "allow"),
+            "question_policy": mission.get("question_policy", "forbid"),
             "question_auto_answer": mission.get(
                 "question_auto_answer", "off"),
             "task_type": mission.get("task_type"),

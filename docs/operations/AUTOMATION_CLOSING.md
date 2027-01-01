@@ -15,8 +15,11 @@ mergearem. O P0 da auditoria do painel já foi resolvido no PR A
 
 - `auto.json` permanece com `coordinator_auto_answer` ausente/false
   (AUTO-12 global desligada), `watcher_* = false`, limites
-  `80 / 5.000.000 / 0,5` e `workers = 3`; o opt-in
-  `question_auto_answer=bounded` é **por missão**, não muda o global.
+  `80 / 5.000.000 / 0,5` e `workers = 3`. O coordenador e o
+  despachante usam **`question_policy=forbid` por padrão**: o agente
+  não recebe `allow` para a ferramenta `question` e tentativa de
+  pergunta vira `BLOCKED` sem reenvio. `allow`/AUTO-12 só por opt-in
+  explícito por missão, fora do fechamento.
 - Sem `PAUSED`/`DEV-WINDOW` em repouso; worker-1..3 limpas; branches
   `reconcile/*` preservadas; `proposals-arquivo/`, `approvals.jsonl` e
   `mentor/intents/` preservados; painel só em `127.0.0.1`.
@@ -106,7 +109,7 @@ backup antes.
    pré-requisito para operar um projeto nem para a primeira missão
    real.
 
-## Parte C — prova de fechamento e calibração da AUTO-12 (com Guilherme)
+## Parte C — prova de fechamento (com Guilherme)
 
 Pré-condição: #230/#227 mergeados; AUTO-13…AUTO-15 destravados quando
 o painel for liberado; `coordinator_auto_answer` continua ausente/false
@@ -125,28 +128,27 @@ em `auto.json`.
      `python3 .opencode/scripts/coord_dispatcher.py --status <MISSION_ID>`
      antes de qualquer decisão — nada é reenviado ao religar. Registrar
      as linhas do journal.
-3. **Missão real com opt-in bounded:** gerar a proposta sem enfileirar
-   (o formulário do painel ainda não expõe esse campo; usar CLI):
+3. **Missão real com `question_policy=forbid` (default):** gerar a
+   proposta sem enfileirar — sem flag extra, o default já é `forbid`:
 
    ```bash
    cd ~/Documentos/better-talker/repo
    python3 .opencode/scripts/coord_coordinator.py \
      --backlog docs/operations/BACKLOG.md \
-     --item AUTO-13 --worktree "$PWD" --seat-worktrees \
-     --question-auto-answer bounded
+     --item AUTO-13 --worktree "$PWD" --seat-worktrees
    ```
 
-   Aprovar/enfileirar pela Mesa de Decisões ou com
-   `--approve-proposal <arquivo>` (ver `PHASE3_COORDINATOR.md`).
-   Repetir em 2–3 missões reais com opt-in, uma por vez; repetir
-   `--question-auto-answer bounded` a cada nova proposta do ciclo
-   (o default do coordenador é `off`).
-4. **Revisar as respostas automáticas:** em
-   `~/.local/state/better-talker/approvals.jsonl`, conferir cada
-   `action=auto_answer_question` (opção exata oferecida, `rule_id`,
-   `mission_id`, `cycle_id`, `answer`). Se nenhuma pergunta surgir nas
-   missões, registrar “sem amostra” e manter AUTO-12 default off; não
-   ligar `coordinator_auto_answer` global sem decisão própria.
+   Conferir no JSON da proposta (em `proposals/`) e no JSON da fila
+   após aprovar: `"question_policy": "forbid"`,
+   `"question_auto_answer": "off"`. Aprovar/enfileirar pela Mesa de
+   Decisões ou com `--approve-proposal <arquivo>` (ver
+   `PHASE3_COORDINATOR.md`). Permitir pergunta numa missão específica
+   é opt-in explícito (`--question-policy allow`, ou
+   `--question-auto-answer bounded`), fora do fechamento.
+4. **Confirmar execução sem pergunta:** conferir no registro da missão
+   (`state.json`) e no journal que não houve `question_denied` nem
+   pergunta pendente; se houver `question_denied`, a missão fecha
+   `BLOCKED` sem reenvio — reconciliar, nunca reenviar cego.
 5. **Fechar:** gerar checkpoint final, repetir a conferência de
    invariantes da Parte A, registrar journal + hashes + decisão no
    relatório/PR de AUTO-16 e aprovar o merge (humano, autor≠revisor,
@@ -156,6 +158,9 @@ em `auto.json`.
 
 - AUTO-6/P57 (supervisor conversacional) segue adiado por decisão de
   Guilherme após o retorno ao app.
+- AUTO-12 segue concluída e desligada; não é pré-requisito do
+  fechamento — só existe por opt-in explícito `allow` + `bounded` por
+  missão.
 - Acesso remoto com token e validação física do BL-021 são frentes
   separadas; o painel permanece em `127.0.0.1`.
 - PWA/endpoints foram auditados no PR D (#227): todos têm referência

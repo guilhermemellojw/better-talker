@@ -988,6 +988,8 @@ class QuestionPanelTest(unittest.TestCase):
                             "step": 1},
             "model": {"ref": "opencode/hy4-flash-free"},
             "task_type": "correcao-produto",
+            "question_policy": "allow",
+            "question_auto_answer": "off",
         }
         write_state(self.state, {"MISS-Q-001": self.mission})
         coord_panel._QUESTIONS_CACHE.clear()

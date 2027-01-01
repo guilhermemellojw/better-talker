@@ -417,6 +417,8 @@ class CoordinatorTest(unittest.TestCase):
             worktree=self.worktree, paths=["src/Leitura.kt"],
             source=None, result_text=None, cycle_id="BL-098-ciclo-1",
             step=1, state={"missions": {}}, queue_dir=self.queue)
+        self.assertEqual(default["question_policy"], "forbid")
+        self.assertIn("question_policy=forbid", default["instructions"])
         self.assertEqual(default["question_auto_answer"], "off")
         self.assertEqual(disp.validate_mission(default)
                          ["question_auto_answer"], "off")
@@ -425,7 +427,8 @@ class CoordinatorTest(unittest.TestCase):
             worktree=self.worktree, paths=["src/Leitura.kt"],
             source=None, result_text=None, cycle_id="BL-098-ciclo-1",
             step=2, state={"missions": {}}, queue_dir=self.queue,
-            question_auto_answer="bounded")
+            question_policy="allow", question_auto_answer="bounded")
+        self.assertEqual(bounded["question_policy"], "allow")
         self.assertEqual(bounded["question_auto_answer"], "bounded")
         self.assertEqual(disp.validate_mission(bounded)
                          ["question_auto_answer"], "bounded")
@@ -435,7 +438,40 @@ class CoordinatorTest(unittest.TestCase):
                 worktree=self.worktree, paths=["src/Leitura.kt"],
                 source=None, result_text=None, cycle_id="BL-098-ciclo-1",
                 step=1, state={"missions": {}}, queue_dir=self.queue,
+                question_policy="forbid", question_auto_answer="bounded")
+        with self.assertRaises(disp.DispatchError):
+            coord.build_mission(
+                item=item, stage="diagnostico", agent="A",
+                worktree=self.worktree, paths=["src/Leitura.kt"],
+                source=None, result_text=None, cycle_id="BL-098-ciclo-1",
+                step=1, state={"missions": {}}, queue_dir=self.queue,
                 question_auto_answer="talvez")
+
+    def test_propose_next_defaults_question_policy_forbid_and_allow_opt_in(self):
+        proposal = self.propose()
+        self.assertEqual(proposal["action"], "propose", proposal)
+        mission = proposal["mission"]
+        self.assertEqual(mission["question_policy"], "forbid")
+        self.assertIn("question_policy=forbid", mission["instructions"])
+        self.assertFalse(any(rule["action"] == "question"
+                             and rule["effect"] == "allow"
+                             for rule in mission["permissions"]))
+        self.assertEqual(disp.validate_mission(mission)["question_policy"],
+                         "forbid")
+        allowed = self.propose(question_policy="allow")
+        self.assertEqual(allowed["action"], "propose", allowed)
+        self.assertEqual(allowed["mission"]["question_policy"], "allow")
+        self.assertTrue(any(rule["action"] == "question"
+                            and rule["effect"] == "allow"
+                            for rule in allowed["mission"]["permissions"]))
+        bounded = self.propose(question_auto_answer="bounded")
+        self.assertEqual(bounded["action"], "propose", bounded)
+        self.assertEqual(bounded["mission"]["question_policy"], "allow")
+        self.assertEqual(bounded["mission"]["question_auto_answer"],
+                         "bounded")
+        with self.assertRaises(disp.DispatchError):
+            self.propose(question_policy="forbid",
+                         question_auto_answer="bounded")
 
     # --- Item 3: perfis de execução + sem BUILD para docs/review ------------
 

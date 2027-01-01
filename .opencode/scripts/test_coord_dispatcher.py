@@ -2054,9 +2054,15 @@ class QuestionAutoAnswerMissionTest(unittest.TestCase):
 
     def test_default_off_bounded_validated_and_recorded(self):
         default = disp.validate_mission(self.mission())
+        self.assertEqual(default["question_policy"], "forbid")
         self.assertEqual(default["question_auto_answer"], "off")
+        with self.assertRaises(disp.DispatchError):
+            disp.validate_mission(
+                self.mission(question_auto_answer="bounded"))
         bounded = disp.validate_mission(
-            self.mission(question_auto_answer="bounded"))
+            self.mission(question_policy="allow",
+                         question_auto_answer="bounded"))
+        self.assertEqual(bounded["question_policy"], "allow")
         self.assertEqual(bounded["question_auto_answer"], "bounded")
         for bad in ("yes", "BOUNDED", 1):
             with self.assertRaises(disp.DispatchError, msg=repr(bad)):
@@ -2067,7 +2073,8 @@ class QuestionAutoAnswerMissionTest(unittest.TestCase):
                           self.mission(question_auto_answer="talvez"))
 
     def test_bounded_mission_record_keeps_field(self):
-        mission = self.mission(question_auto_answer="bounded")
+        mission = self.mission(question_policy="allow",
+                               question_auto_answer="bounded")
         with open(os.path.join(self.queue, "001.json"), "w") as fh:
             json.dump(mission, fh)
         result = disp.dispatch_next(

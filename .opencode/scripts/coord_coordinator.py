@@ -421,7 +421,7 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                   state: dict[str, Any],
                   queue_dir: Optional[str],
                   default_model_ref: Optional[str] = None,
-                  question_policy: str = "allow",
+                  question_policy: str = "forbid",
                   question_auto_answer: str = "off",
                   execution_profile: Optional[str] = None
                   ) -> dict[str, Any]:
@@ -431,6 +431,9 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
     if question_auto_answer not in ("off", "bounded"):
         raise disp.DispatchError(
             "question_auto_answer deve ser 'off' ou 'bounded'")
+    if question_auto_answer == "bounded" and question_policy != "allow":
+        raise disp.DispatchError(
+            "question_auto_answer=bounded exige question_policy='allow'")
     if execution_profile is None:
         execution_profile = _derive_execution_profile(paths, stage)
     if execution_profile not in EXECUTION_PROFILES:
@@ -674,8 +677,28 @@ def propose_next(*, backlog_path: str, state_path: str,
                  seat_worktrees: bool = False,
                  workers: Optional[int] = None,
                  question_auto_answer: str = "off",
+                 question_policy: Optional[str] = None,
                  execution_profile: Optional[str] = None) -> dict[str, Any]:
-    """Propõe a próxima missão da receita; não enfileira nada."""
+    """Propõe a próxima missão da receita; não enfileira nada.
+
+    ``question_policy`` default é ``forbid`` (agente não usa a ferramenta
+    ``question``); ``allow`` é opt-in explícito. Com
+    ``question_auto_answer=bounded`` e política omitida, vale ``allow``
+    (o opt-in da AUTO-12 implica permissão); ``forbid`` explícito com
+    ``bounded`` é rejeitado.
+    """
+    if question_auto_answer not in ("off", "bounded"):
+        raise disp.DispatchError(
+            "question_auto_answer deve ser 'off' ou 'bounded'")
+    if question_policy is None:
+        question_policy = ("allow" if question_auto_answer == "bounded"
+                           else "forbid")
+    if question_policy not in ("allow", "forbid"):
+        raise disp.DispatchError(
+            "question_policy deve ser 'allow' ou 'forbid'")
+    if question_auto_answer == "bounded" and question_policy != "allow":
+        raise disp.DispatchError(
+            "question_auto_answer=bounded exige question_policy='allow'")
     config = load_config(state_path, config_file)
     default_model_ref = _configured_default_model_ref(state_path)
     items = load_backlog(backlog_path)
@@ -861,6 +884,7 @@ def propose_next(*, backlog_path: str, state_path: str,
             paths=list(paths), source=source, result_text=result_text,
             cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir,
             default_model_ref=default_model_ref,
+            question_policy=question_policy,
             question_auto_answer=question_auto_answer,
             execution_profile=execution_profile)
         if stage in ("implementacao", "correcao"):
@@ -1400,11 +1424,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--auto-enqueue", action="store_true",
                         help="enfileira a proposta gerada; exige "
                              "coordinator.json com auto_enqueue=true")
+    parser.add_argument("--question-policy",
+                        choices=("allow", "forbid"), default=None,
+                        help="política de perguntas da missão proposta "
+                             "(default forbid; allow exige opt-in "
+                             "explícito; omitida com "
+                             "--question-auto-answer bounded implica "
+                             "allow)")
     parser.add_argument("--question-auto-answer",
                         choices=("off", "bounded"), default="off",
                         help="AUTO-12: opt-in de resposta automática "
                              "limitada para a missão proposta "
-                             "(default off)")
+                             "(default off; exige question_policy=allow "
+                             "ou política omitida)")
     parser.add_argument("--execution-profile",
                         choices=EXECUTION_PROFILES, default=None,
                         help="perfil de execução derivado dos paths "
@@ -1425,6 +1457,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seat_worktrees=args.seat_worktrees,
                 workers=args.workers,
                 question_auto_answer=args.question_auto_answer,
+                question_policy=args.question_policy,
                 execution_profile=args.execution_profile)
             write_proposal(args.state, result)
             if args.auto_enqueue:

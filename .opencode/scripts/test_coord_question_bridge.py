@@ -482,6 +482,29 @@ class QuestionBridgeTest(unittest.TestCase):
                              for rule in declared_policy))
         self.assertEqual(declared_policy[-1], {
             "action": "question", "resource": "*", "effect": "deny"})
+        defaulted = disp.validate_mission({
+            "mission_id": "MISS-Q-005", "agent": "A",
+            "worktree": str(worktree),
+            "scope": "somente leitura", "instructions": "Leia.",
+            "task_type": "docs", "authorization_reference": "auto10",
+            "paths": ["docs/operations/DISPATCHER.md"],
+        })
+        self.assertEqual(defaulted["question_policy"], "forbid")
+        default_policy = disp.permission_policy(defaulted)
+        self.assertFalse(any(rule["action"] == "question"
+                             and rule["effect"] == "allow"
+                             for rule in default_policy))
+        self.assertEqual(default_policy[-1], {
+            "action": "question", "resource": "*", "effect": "deny"})
+        with self.assertRaises(disp.DispatchError):
+            disp.validate_mission({
+                "mission_id": "MISS-Q-006", "agent": "A",
+                "worktree": str(worktree),
+                "scope": "x", "instructions": "x", "task_type": "docs",
+                "authorization_reference": "auto10",
+                "question_policy": "forbid",
+                "question_auto_answer": "bounded",
+            })
         with self.assertRaises(disp.DispatchError):
             disp.validate_mission({
                 "mission_id": "MISS-Q-003", "agent": "A",
