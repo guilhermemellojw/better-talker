@@ -14054,11 +14054,14 @@ def action_message(path: str, result, form: dict) -> str:
 class Handler(BaseHTTPRequestHandler):
     def _write(self, body: bytes, content_type: str,
                status: int = 200,
-               cache_control: str = "no-store") -> None:
+               cache_control: str = "no-store",
+               extra_headers: dict | None = None) -> None:
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
+        for name, value in (extra_headers or {}).items():
+            self.send_header(name, value)
         self.end_headers()
         try:
             self.wfile.write(body)
@@ -14077,6 +14080,65 @@ class Handler(BaseHTTPRequestHandler):
                 f"<p>{_esc(message)}</p><p><a style='color:#93c5fd' href='/'>"
                 f"Voltar ao painel</a></p></body></html>").encode()
         self._write(body, "text/html; charset=utf-8", status)
+
+    def _serve_v2_asset(self, path: str) -> None:
+        """Assets v2 (whitelist) com no-store e CSP; lazy import do módulo v2."""
+        import coord_panel_v2
+        asset = coord_panel_v2.asset_response(path[len("/static/v2/"):])
+        if asset is None:
+            self._html_error("Recurso não encontrado.", 404)
+            return
+        body, content_type = asset
+        self._write(body, content_type, cache_control="no-store",
+                    extra_headers=coord_panel_v2.SECURITY_HEADERS)
+
+    def _serve_v2_central(self, query: dict) -> None:
+        """Shell v2 somente leitura (F0): dados reais, zero POST/escrita."""
+        import coord_panel_v2
+        registry = safe_load_projects()
+        project_id = (query.get("project") or [""])[0] or None
+        if project_id:
+            project = get_project(registry, project_id)
+            if project is None:
+                self._html_error("Projeto não encontrado.", 404)
+                return
+        else:
+            project = get_project(registry, None)
+        overview = collect_overview(registry, include_github=False)
+        entry = next((item for item in overview["entries"]
+                      if project is not None
+                      and item["project"]["id"] == project["id"]), None)
+        snap = entry["snapshot"] if isinstance(entry, dict) else None
+        scene = (scene_api(project["id"], registry)
+                 if project is not None else
+                 {"ok": False, "paused": False, "seats": [],
+                  "lighting": "dim"})
+        config = snap.get("config_status") if isinstance(snap, dict) else None
+        attention_count = 0
+        info_count = 0
+        for item in overview["entries"]:
+            snap_item = item.get("snapshot")
+            if not isinstance(snap_item, dict):
+                continue
+            decisions = snap_item.get("pending_decisions") or []
+            attention = _decision_attention_count(decisions)
+            attention_count += attention
+            info_count += max(0, len(decisions) - attention)
+        context = {
+            "registry": registry,
+            "project": project,
+            "snapshot": snap,
+            "scene": scene,
+            "config": config if isinstance(config, dict) else None,
+            "attention_count": attention_count,
+            "info_count": info_count,
+            "generated_at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        page = coord_panel_v2.render_central(context)
+        self._write(page.encode("utf-8"), "text/html; charset=utf-8",
+                    cache_control="no-store",
+                    extra_headers=coord_panel_v2.SECURITY_HEADERS)
 
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
@@ -14255,6 +14317,12 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/static/panel.js":
             self._write(PAGE_JS.encode(), "text/javascript; charset=utf-8",
                         cache_control="public, max-age=31536000, immutable")
+            return
+        if path == "/central":
+            self._serve_v2_central(query)
+            return
+        if path.startswith("/static/v2/"):
+            self._serve_v2_asset(path)
             return
         if path == "/api/projects":
             self._json(projects_api())

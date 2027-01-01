@@ -377,3 +377,97 @@ OpenChamber) e pensar em PWA.
 - `/projetos`: cards sem painel redundante; plurais PT-BR corrigidos (alteração/alterações, ativo/ativos, pendência/pendências, PR/issue).
 - `/historico`: tabela padronizada (Data/hora, Projeto, Missão, Resumo, Status), filtro por projeto, limite 20 + “Ver mais”, mobile em cards.
 - Sem mudança em Operação/Ferramentas/FAB mentor/lazy/refresh.
+
+## Painel v2 — F0 (esqueleto experimental, 2027-01-01)
+
+Fatia F0 do plano “Central” (v2): casca nova em módulo separado, sem tocar no legado.
+
+- **Módulo/rotas:** `coord_panel_v2.py` renderiza o shell read-only; `coord_panel.py`
+  ganhou só a cola mínima: `GET /central?project=<id>` (lazy import do v2) e
+  `GET /static/v2/v2.css|v2.js` (whitelist). `/`, `/projetos`, `/projetos/<id>`,
+  `/atencao`, `/historico`, `/hoje`, `/agentes` e o comportamento antigo ficaram intactos.
+- **Assets/headers:** HTML v2 sem CSS/JS inline; assets em `.opencode/scripts/panel_v2/`
+  servidos com `?v=<sha256[:12]>`, `Cache-Control: no-store`; `/central` e
+  `/static/v2/*` enviam CSP restritiva (`default-src 'self'; script-src 'self';
+  style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none';
+  object-src 'none'`), `X-Content-Type-Options: nosniff` e `Referrer-Policy: same-origin`.
+  O legado continua sem CSP (inalterado).
+- **HUD v2 (dados reais):** seletor de Base (`?project=`), badge **Chamados** global =
+  soma de `attention_count` de `/api/decisions` por base (severidade `info` nunca entra;
+  avisos info aparecem separados como “Avisos informativos”), pílula `ATIVA`/`PAUSADA`
+  de `scene.paused`, uso do dia de `config_status.daily_usage` (missões/tokens/custo +
+  `<progress>`). Sem base/sem automação têm estados vazios explícitos.
+- **Cena (preparada para F1):** `data-v2-region="scene"` / `data-v2-placeholder="scene"`
+  com resumo real de `scene.lighting`/`seats`; lista read-only das unidades
+  (`/api/scene`) com estado por ícone + rótulo (⌨ Trabalhando, ⚠ Worktree suja,
+  Zzz Limite do modelo, ☕ Ocioso) — nunca só cor. Nenhum POST, nenhuma escrita.
+- **Nav:** Central ativa; Missões/Chamados/Arquivo/Inteligência ficam desabilitados
+  (`data-v2-route-pending`, `aria-disabled="true"`) até F2–F5, sem links quebrados.
+- **Testes:** `.opencode/scripts/test_coord_panel_v2.py` (25 testes: render/escape/estado,
+  assets/CSP, HTTP via AF_UNIX, read-only, drift do inventário) + suítes antigas.
+  Inventário autoritativo programático em `coord_panel_v2.INVENTORY`.
+
+### Inventário F0 (base `58b698fa`)
+
+Rotas GET de página/asset (legado): `/`, `/index.html`, `/hoje`, `/projetos`,
+`/projetos/<id>`, `/agentes` (302→`/projetos`), `/atencao`, `/historico`,
+`/manifest.webmanifest`, `/icon.svg`, `/sw.js`, `/offline`, `/static/panel.css`,
+`/static/panel.js`. Novas: `/central`, `/static/v2/v2.css`, `/static/v2/v2.js`.
+
+APIs GET (campos principais conferidos no código):
+
+| Rota | Campos principais |
+|---|---|
+| `/api/projects` | `default_project`, `projects[]` (summary), `attention_count` (**overview**; inclui `model_limited`; difere de `/api/decisions`) |
+| `/api/projects/<id>/snapshot` | `project`, `configured`, `snapshot` |
+| `/api/snapshot?project=` | `paused`, `usage{date,missions,tokens,paid_cost}`, `model_limits`, `pending_queue`, `pending_proposals`, `auto_config`, `coordinator_config`, `pr_config`, `queue`, `missions`, `proposals`, `escalations`, `pending_questions`, `mentor_intents`, `open_prs`, `results`, `config_status`, `pending_decisions[]` |
+| `/api/decisions?project=` | `ok`, `project_id`, `items[]`, `count`, `attention_count`, `info_count`; item: `id,kind,kind_label,severity,title,summary,mission_id,age_seconds,actions[],action,target{}` (+`config_key`, `question`) |
+| `/api/scene?project=` | `ok`, `project_id`, `paused`, `seats[]`, `coordination`, `program`, `tasks_tv`, `tasks_today`, `areas[]`, `lighting` |
+| `/api/config-status?project=` | `ok`, `project_id`, `status` (`paused`, `daily_usage{percent,level,usage,limits}`, `budget{usage,limits,remaining}`, `warnings[]`, flags/modelo/mentor) |
+| `/api/ops-status?project=` | `ok`, `project_id`, `status` |
+| `/api/building` | `ok`, `lobby{...}`, `projects[]`, `generated_at` |
+| `/api/attention` | `items[]`, `count` (overview: inclui `model_limited` e `escalation`) |
+| `/api/agents?project=` | `project_id`, `paused`, `seats[]`, `all_seats[]`, `coordination`, `tasks_tv`, `tasks_today`, `areas[]`, `lighting` |
+| `/api/mentor?project=` | `ok`, `project_id`, `mentor{mode,read_only,autonomy,status,history[-20:],intents[],context,context_sha256}` |
+| `/api/seat-dossier?project=&seat=` | dossiê read-only por assento (`ok`, `project_id`, ...) |
+| `/api/timeline?project=` | `ok`, `mode`, `read_only`, `sources[]`, `limit` (80), `total`, `count`, `truncated`, `events[]` |
+| `/api/panel-fragment?project=&name=ops\|timeline` | HTML do fragmento (ou JSON de erro) |
+| `/api/model?project=` | `ok`, `loading`, `observed_at`, `free[]`, `paid[]` |
+| `/api/session?project=&mission=` | `ok`, `mission_id`, `parts[]` |
+| `/api/result?project=&file=` | `ok`, `file`, `text` |
+| `/api/result-summary?project=&file=\|mission=` | `ok`, `file`, `summary`, `RESULT_SUMMARY_KEYS` |
+
+POSTs existentes (18; `application/x-www-form-urlencoded`, campo `project` obrigatório;
+`capabilities.actions=false` ⇒ recusa somente leitura; JSON se `Accept: application/json`
+ou `X-Requested-With: fetch`): `/approve` (`file`/`mission_id`), `/approve-batch`
+(`max_items`), `/archive-artifacts` (`older_than_hours`), `/pause`, `/resume`,
+`/resume-mission` (`mission_id`), `/discard-mission` (`mission_id`, `reason`),
+`/set-mission-model` (`mission_id`, `model_ref`, `criterion`, `justification`),
+`/set-default-model` (`model_ref`), `/reply-question` (`mission_id`, `session_id`,
+`form_id`, campos), `/interrupt-question` (`mission_id`, `session_id`, `form_id`),
+`/start-item` (`item`, `paths`, `question_auto_answer`, `guided`), `/close-pr` (`pr_url`),
+`/merge` (`pr_url`), `/mentor-ask` (`question`), `/mentor-clear`, `/mentor-intent`
+(`text`, `proposal_file`, `item_id`, `paths`), `/mentor-forward` (`intent_id`).
+Rotas desconhecidas no POST devolvem 404 (inclui `POST /central`).
+
+Decisões (`/api/decisions` → `pending_decisions`) e endpoints reais:
+
+| kind | ações (`actions`) | endpoint real | observação |
+|---|---|---|---|
+| `proposal` | `approve` | `POST /approve` (`file`) | severidade `warn` |
+| `mentor_intent` | `forward` | `POST /mentor-forward` (`intent_id`) | severidade `warn` |
+| `question` | `reply_question`, `interrupt_question` | `POST /reply-question`, `POST /interrupt-question` | alvo inclui `session_id`, `form_id`, `fields` |
+| `merge_pr` | `merge` | `POST /merge` (`pr_url`) | `POST /close-pr` existe fora de `actions` |
+| `dirty_worktree` | `reconcile` | **nenhum POST** | cartão legado só mostra `python3 .opencode/scripts/coord_ops.py reconcile --worktree <path> --against origin/main`; F2 não deve inventar endpoint |
+| `config_alert` / `paused` | `resume` | `POST /resume` | `danger`; `POST /pause` é o oposto |
+| `config_alert` / `dev_window` | — | — | `warn`, sem ação |
+| `config_alert` / `coordinator_auto_answer` | — | — | `warn` (AUTO-12), sem ação |
+| `config_alert` / `config_error` | — | — | `danger`, sem ação |
+| `config_alert` / `default_model_ref` | — | — | **`info`** — nunca conta em `attention_count` |
+
+Fora de `/api/decisions` (só `/api/attention`/overview; documentado para F2):
+`model_limited` (`warn`, ações `resume`/`discard` → `/resume-mission`/`/discard-mission`)
+e `escalation` (`merge` → `/merge` quando há `pr_url`; em `/api/decisions` vira `merge_pr`).
+O badge do HUD v2 em F0 usa exclusivamente a soma de `attention_count` de
+`/api/decisions` por base, como o plano define; F2 deve decidir explicitamente se
+Chamados também agrega `/api/attention`.
