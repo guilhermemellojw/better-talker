@@ -14093,7 +14093,7 @@ class Handler(BaseHTTPRequestHandler):
                     extra_headers=coord_panel_v2.SECURITY_HEADERS)
 
     def _serve_v2_central(self, query: dict) -> None:
-        """Shell v2 somente leitura (F0): dados reais, zero POST/escrita."""
+        """Central v2 somente leitura (F1): dados reais, zero POST/escrita."""
         import coord_panel_v2
         registry = safe_load_projects()
         project_id = (query.get("project") or [""])[0] or None
@@ -14114,24 +14114,35 @@ class Handler(BaseHTTPRequestHandler):
                  {"ok": False, "paused": False, "seats": [],
                   "lighting": "dim"})
         config = snap.get("config_status") if isinstance(snap, dict) else None
-        attention_count = 0
-        info_count = 0
+        decisions = []
         for item in overview["entries"]:
             snap_item = item.get("snapshot")
             if not isinstance(snap_item, dict):
                 continue
-            decisions = snap_item.get("pending_decisions") or []
-            attention = _decision_attention_count(decisions)
-            attention_count += attention
-            info_count += max(0, len(decisions) - attention)
+            project_entry = item.get("project") or {}
+            entry_pid = str(project_entry.get("id") or "")
+            for decision in snap_item.get("pending_decisions") or []:
+                if not isinstance(decision, dict):
+                    continue
+                entry = dict(decision)
+                if entry_pid and not entry.get("project_id"):
+                    entry["project_id"] = entry_pid
+                decisions.append(entry)
+        attention_items = [item for item in (overview.get("attention") or [])
+                           if isinstance(item, dict)]
+        canonical = coord_panel_v2.canonical_chamados(
+            decisions, attention_items)
         context = {
             "registry": registry,
             "project": project,
             "snapshot": snap,
             "scene": scene,
             "config": config if isinstance(config, dict) else None,
-            "attention_count": attention_count,
-            "info_count": info_count,
+            "decisions": decisions,
+            "attention_items": attention_items,
+            "canonical": canonical,
+            "attention_count": canonical["attention_count"],
+            "info_count": canonical["info_count"],
             "generated_at": datetime.datetime.now(
                 datetime.timezone.utc).isoformat(timespec="seconds"),
         }

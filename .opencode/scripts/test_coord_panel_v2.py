@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Testes da casca v2 (fatia F0): render read-only, assets, CSP, rotas e inventário."""
+"""Testes da Central v2 (F1, read-only): contador canônico, cena, ficha, HTTP e inventário."""
+import copy
 import hashlib
 import json
 import os
@@ -19,63 +20,228 @@ import coord_panel  # noqa: E402
 import coord_panel_v2  # noqa: E402
 
 
+def _decision_proposal(file_name="p1.json", age=600, project_id="bt"):
+    return {
+        "id": f"proposal:{file_name}", "kind": "proposal",
+        "kind_label": "Proposta", "severity": "warn",
+        "title": "F1 · Implementação", "summary": "Ajustar a Central",
+        "mission_id": "MISS-NEW", "age_seconds": age,
+        "project_id": project_id,
+        "actions": ["approve"], "action": "approve",
+        "target": {"file": file_name, "mission_id": "MISS-NEW",
+                   "item_id": "F1", "stage": "Implementação"},
+    }
+
+
+def _decision_info(project_id="bt"):
+    return {
+        "id": "config:default_model_ref", "kind": "config_alert",
+        "config_key": "default_model_ref", "kind_label": "Aviso informativo",
+        "severity": "info", "title": "Modelo padrão fixo (informativo)",
+        "summary": "aviso info", "mission_id": "", "age_seconds": None,
+        "project_id": project_id, "actions": [], "action": None,
+        "target": {"default_model_ref": "m"},
+    }
+
+
+def _attention_model_limited(mission_id="MISS-LIM", age=3600,
+                             project_id="bt"):
+    return {
+        "id": f"{project_id}:model_limited:{mission_id}",
+        "kind": "model_limited", "kind_label": "Limite do modelo",
+        "severity": "warn", "title": f"Missão limitada · {mission_id}",
+        "summary": "limite do modelo", "mission_id": mission_id,
+        "age_seconds": age, "project_id": project_id,
+        "project_name": "Better Talker", "target": {"mission_id": mission_id},
+        "actions": ["resume", "discard"],
+    }
+
+
+def _default_scene():
+    return {
+        "paused": False, "lighting": "on",
+        "seats": [
+            {"id": "worker-1", "label": "Assento 1", "state": "working",
+             "role_label": "Implementação",
+             "text": "Executando MISS-RUN · agente A",
+             "mission_id": "MISS-RUN", "mission_state": "RUNNING",
+             "agent": "A", "model": "openrouter/exemplo:free",
+             "attempt": 1, "live_available": True, "dirty": False,
+             "timeline": [{"mission_id": "MISS-RUN", "state": "RUNNING",
+                           "when": "2027-01-01T12:00:00+00:00",
+                           "role_label": "Implementação"}]},
+            {"id": "worker-2", "label": "Assento 2", "state": "idle",
+             "role_label": "Sem missão", "text": "Ocioso",
+             "mission_id": "", "mission_state": None, "agent": None,
+             "model": None, "attempt": None, "live_available": False,
+             "dirty": False, "timeline": []},
+        ],
+        "program": {
+            "steps": [
+                {"num": "01", "label": "DIAG", "key": "diagnostico",
+                 "full": "Diagnóstico", "current": False},
+                {"num": "02", "label": "IMPL", "key": "implementacao",
+                 "full": "Implementação", "current": True},
+                {"num": "03", "label": "REV", "key": "revisao",
+                 "full": "Revisão", "current": False},
+            ],
+            "waiting": False, "current_step": "02", "current_key": "implementacao",
+            "stage": "implementacao", "label": "02 IMPL",
+        },
+        "tasks_tv": {
+            "active": [{"mission_id": "MISS-RUN", "seat": "worker-1",
+                        "role_label": "Implementação", "state_label": "Executando"}],
+            "queued": 0,
+            "today": {"date": "2027-01-01", "total": 1, "running": 1,
+                      "done": 0, "attention": 0, "queued": 0},
+        },
+        "tasks_today": {"items": [
+            {"mission_id": "MISS-RUN", "state": "RUNNING",
+             "state_label": "Executando", "role_label": "Implementação",
+             "seat": "worker-1"},
+        ]},
+    }
+
+
 def _ctx(**overrides):
+    registry = overrides.pop("registry", {
+        "default_project": "bt",
+        "projects": [
+            {"id": "bt", "name": "Better Talker", "monogram": "BT",
+             "capabilities": {"automation": True, "actions": True,
+                              "budget": True}},
+            {"id": "ha", "name": "HealthAgentForms", "monogram": "HA",
+             "capabilities": {"automation": False, "actions": False,
+                              "budget": False},
+             "unavailable_reason": "automação não configurada"},
+        ],
+    })
+    decisions = overrides.pop("decisions", [
+        _decision_proposal(), _decision_info(),
+    ])
+    attention_items = overrides.pop("attention_items", [])
+    canonical = overrides.pop("canonical", None)
+    if canonical is None:
+        canonical = coord_panel_v2.canonical_chamados(
+            decisions, attention_items)
     ctx = {
-        "registry": {
-            "default_project": "bt",
-            "projects": [
-                {"id": "bt", "name": "Better Talker", "monogram": "BT",
-                 "capabilities": {"automation": True, "actions": True,
-                                  "budget": True}},
-                {"id": "ha", "name": "HealthAgentForms", "monogram": "HA",
-                 "capabilities": {"automation": False, "actions": False,
-                                  "budget": False},
-                 "unavailable_reason": "automação não configurada"},
-            ],
-        },
-        "project": {"id": "bt", "name": "Better Talker", "monogram": "BT"},
-        "snapshot": {"paused": False},
-        "scene": {
-            "paused": False,
-            "lighting": "bright",
-            "seats": [
-                {"id": "worker-1", "state": "working",
-                 "role_label": "Implementação",
-                 "text": "Executando MISS-1 · agente A",
-                 "model": "openrouter/exemplo:free"},
-                {"id": "worker-2", "state": "idle",
-                 "role_label": "Sem missão", "text": "Ocioso",
-                 "model": None},
-            ],
-        },
-        "config": {
-            "daily_usage": {
-                "percent": 12.5, "level": "normal",
-                "usage": {"missions": 2, "tokens": 1500, "paid_cost": 0.1},
-                "limits": {"missions": 80, "tokens": 5000000,
-                           "paid_cost": 0.5},
-            },
-        },
-        "attention_count": 2,
-        "info_count": 1,
+        "registry": registry,
+        "project": {"id": "bt", "name": "Better Talker", "monogram": "BT",
+                    "capabilities": {"automation": True, "actions": True,
+                                     "budget": True}},
+        "snapshot": {"results": [{
+            "file": "MISS-DONE.md", "mission_id": "MISS-DONE",
+            "verdict_line": "RESULTADO MISS-DONE — aprovado",
+            "when": "2027-01-01T12:00:00+00:00"}]},
+        "scene": _default_scene(),
+        "config": {"daily_usage": {
+            "percent": 12.5, "level": "normal",
+            "usage": {"missions": 2, "tokens": 1500, "paid_cost": 0.1},
+            "limits": {"missions": 80, "tokens": 5000000,
+                       "paid_cost": 0.5},
+        }},
+        "decisions": decisions,
+        "attention_items": attention_items,
+        "canonical": canonical,
         "generated_at": "2027-01-01T12:00:00+00:00",
     }
     ctx.update(overrides)
     return ctx
 
 
+class V2CanonicalTest(unittest.TestCase):
+    def test_unifies_decisions_and_attention_without_double_count(self):
+        decisions = [
+            _decision_proposal("p1.json", age=600),
+            {"id": "merge_pr:https://x/1", "kind": "merge_pr",
+             "kind_label": "PR pronto para merge", "severity": "warn",
+             "title": "pronto", "summary": "pr", "age_seconds": 300,
+             "project_id": "bt",
+             "target": {"pr_url": "https://x/1", "file": "esc-1.json"}},
+            {"id": "config:paused", "kind": "config_alert",
+             "config_key": "paused", "severity": "danger",
+             "title": "Fila pausada", "summary": "PAUSED", "age_seconds": 50,
+             "project_id": "bt", "target": {}},
+            _decision_info(),
+        ]
+        attention = [
+            {"id": "bt:proposal:p1.json", "kind": "proposal",
+             "severity": "warn", "title": "dup", "project_id": "bt",
+             "age_seconds": 600, "target": {"file": "p1.json"}},
+            {"id": "bt:escalation:esc-1.json", "kind": "escalation",
+             "severity": "warn", "title": "dup", "project_id": "bt",
+             "age_seconds": 300,
+             "target": {"pr_url": "https://x/1", "file": "esc-1.json"}},
+            _attention_model_limited("MISS-LIM", age=3600),
+            {"id": "bt:mentor_intent:intent-1", "kind": "mentor_intent",
+             "severity": "warn", "title": "intenção", "project_id": "bt",
+             "age_seconds": 120, "target": {"intent_id": "intent-1"}},
+        ]
+        result = coord_panel_v2.canonical_chamados(decisions, attention)
+        self.assertEqual(result["count"], 5)
+        self.assertEqual(result["attention_count"], 5)
+        self.assertEqual(result["info_count"], 1)
+        kinds = [item["kind"] for item in result["items"]]
+        self.assertEqual(kinds.count("proposal"), 1)
+        self.assertEqual(kinds.count("merge_pr"), 1)
+        self.assertNotIn("escalation", kinds)
+        self.assertIn("model_limited", kinds)
+        self.assertIn("mentor_intent", kinds)
+        self.assertIn("config_alert", kinds)
+        self.assertNotIn("info", [item["severity"] for item in result["items"]])
+        self.assertEqual(result["oldest"]["kind"], "model_limited")
+        self.assertEqual(result["oldest"]["id"],
+                         "bt:model_limited:MISS-LIM")
+        self.assertEqual(result["by_project"], {"bt": 5})
+        self.assertEqual(result["sources"]["decisions_attention"], 3)
+        self.assertEqual(result["sources"]["attention_only"], 2)
+        self.assertEqual(result["sources"]["attention_duplicates"], 2)
+
+    def test_empty_info_only_and_escalation_without_pr(self):
+        empty = coord_panel_v2.canonical_chamados([], [])
+        self.assertEqual(empty["count"], 0)
+        self.assertEqual(empty["info_count"], 0)
+        self.assertIsNone(empty["oldest"])
+        info_only = coord_panel_v2.canonical_chamados([_decision_info()], [])
+        self.assertEqual(info_only["count"], 0)
+        self.assertEqual(info_only["info_count"], 1)
+        self.assertIsNone(info_only["oldest"])
+        escalation = {"id": "bt:escalation:e2.json", "kind": "escalation",
+                      "severity": "warn", "title": "escalação sem PR",
+                      "age_seconds": 10, "project_id": "bt",
+                      "target": {"file": "e2.json", "pr_url": ""}}
+        result = coord_panel_v2.canonical_chamados([], [escalation])
+        self.assertEqual(result["count"], 1)
+        self.assertEqual(result["oldest"]["kind"], "escalation")
+        self.assertEqual(result["items"][0]["_v2_source"], "attention")
+
+    def test_dedup_keys_separate_projects_and_keep_oldest_fallback(self):
+        d_bt = _decision_proposal("same.json", age=None, project_id="bt")
+        d_ha = _decision_proposal("same.json", age=None, project_id="ha")
+        result = coord_panel_v2.canonical_chamados([d_bt, d_ha], [])
+        self.assertEqual(result["count"], 2)
+        self.assertEqual(result["by_project"], {"bt": 1, "ha": 1})
+        # sem age_seconds, mais antigo cai no primeiro item
+        self.assertEqual(result["oldest"]["project_id"], "bt")
+        duplicate = coord_panel_v2.canonical_chamados(
+            [_decision_proposal("p1.json"), _decision_proposal("p1.json")], [])
+        self.assertEqual(duplicate["count"], 1)
+
+
 class V2RenderTest(unittest.TestCase):
-    def test_shell_has_external_assets_and_no_inline_css_js(self):
+    def test_shell_external_assets_no_inline_css_js(self):
         page = coord_panel_v2.render_central(_ctx())
         version = coord_panel_v2.asset_version()
         self.assertIn("<!doctype html>", page)
         self.assertIn('lang="pt-BR"', page)
+        self.assertIn('data-v2-phase="F1"', page)
+        self.assertIn('data-v2-refresh-ms="8000"', page)
+        self.assertIn('data-v2-live-ms="1000"', page)
         self.assertIn(f'/static/v2/v2.css?v={version}', page)
         self.assertIn(f'/static/v2/v2.js?v={version}', page)
         self.assertIn(f'data-v2-version="{version}"', page)
         self.assertIn('href="/manifest.webmanifest"', page)
         self.assertIn('href="/icon.svg"', page)
-        # sem <style>, sem style=, sem handler inline, sem script inline
         self.assertNotRegex(page.lower(), r"<style\b")
         self.assertNotRegex(page.lower(), r"\sstyle\s*=")
         self.assertNotRegex(page.lower(), r"\son[a-z]+\s*=")
@@ -86,38 +252,77 @@ class V2RenderTest(unittest.TestCase):
         attrs, inline_body = scripts[0]
         self.assertIn('src="/static/v2/v2.js?v=', attrs)
         self.assertEqual(inline_body.strip(), "")
-        links = re.findall(r"<link[^>]*>", page)
-        self.assertTrue(any('rel="stylesheet"' in tag
-                            and "/static/v2/v2.css?v=" in tag
-                            for tag in links))
+        self.assertNotIn('method="post"', page.lower())
+        self.assertNotIn("fetch(", page)
 
-    def test_badge_uses_attention_only_never_info(self):
-        page = coord_panel_v2.render_central(
-            _ctx(attention_count=3, info_count=5))
+    def test_canonical_badge_unifies_and_info_never_counts(self):
+        decisions = [
+            _decision_proposal("p1.json", age=600),
+            {"id": "merge_pr:https://x/1", "kind": "merge_pr",
+             "kind_label": "PR pronto para merge", "severity": "warn",
+             "title": "pronto", "summary": "pr", "age_seconds": 300,
+             "project_id": "bt",
+             "target": {"pr_url": "https://x/1", "file": "esc-1.json"}},
+            _decision_info(),
+        ]
+        attention = [
+            {"id": "bt:proposal:p1.json", "kind": "proposal",
+             "severity": "warn", "title": "dup", "project_id": "bt",
+             "target": {"file": "p1.json"}},
+            {"id": "bt:escalation:esc-1.json", "kind": "escalation",
+             "severity": "warn", "title": "dup", "project_id": "bt",
+             "target": {"pr_url": "https://x/1", "file": "esc-1.json"}},
+            _attention_model_limited("MISS-LIM", age=3600),
+        ]
+        page = coord_panel_v2.render_central(_ctx(
+            decisions=decisions, attention_items=attention))
+        self.assertIn('data-v2-canonical-count="3"', page)
         self.assertIn('data-v2-attention-count="3"', page)
-        self.assertIn('data-v2-info-count="5"', page)
+        self.assertIn('data-v2-info-count="1"', page)
         self.assertRegex(page, r'class="v2-badge-num">3</strong>')
-        self.assertIn("Avisos informativos: 5", page)
+        self.assertIn("Avisos informativos: 1", page)
         self.assertIn("não contam como atenção", page)
-        self.assertNotIn('class="v2-badge-num">8', page)
-        self.assertIn("has-attention", page)
-        calm = coord_panel_v2.render_central(
-            _ctx(attention_count=0, info_count=4))
-        self.assertRegex(calm, r'class="v2-badge-num">0</strong>')
-        self.assertIn("nenhum chamado precisa de atenção", calm)
-        self.assertIn("is-calm", calm)
-        self.assertIn("Avisos informativos: 4", calm)
+        self.assertNotIn('class="v2-badge-num">4', page)
+        # mais antigo = model_limited; CTA presente no cartão do chamado
+        self.assertIn('data-v2-now-call="oldest"', page)
+        self.assertIn("Missão limitada · MISS-LIM", page)
+        self.assertIn('data-v2-cta="atender"', page)
+        self.assertIn("Atender", page)
+        self.assertIn('data-v2-door-count="3"', page)
 
-    def test_paused_and_active_state(self):
-        paused = coord_panel_v2.render_central(
-            _ctx(scene={"paused": True, "lighting": "off", "seats": []}))
-        self.assertIn('data-v2-paused="true"', paused)
-        self.assertIn("PAUSADA", paused)
-        self.assertIn("state-true", paused)
+    def test_paused_state_and_locked_button(self):
+        paused_scene = _default_scene()
+        paused_scene["paused"] = True
+        paused_scene["lighting"] = "off"
+        decisions = [
+            _decision_proposal(),
+            {"id": "config:paused", "kind": "config_alert",
+             "config_key": "paused", "severity": "danger",
+             "title": "Fila pausada", "summary": "PAUSED", "project_id": "bt",
+             "target": {}},
+            _decision_info(),
+        ]
+        page = coord_panel_v2.render_central(_ctx(
+            decisions=decisions, scene=paused_scene))
+        self.assertIn('data-v2-paused="true"', page)
+        self.assertIn("PAUSADA", page)
+        self.assertIn("state-true", page)
+        self.assertIn('data-v2-lighting="off"', page)
+        banner = re.search(r'<section[^>]*data-v2-paused-banner[^>]*>', page)
+        self.assertIsNotNone(banner)
+        self.assertNotIn(" hidden", banner.group(0))
+        self.assertIn("Ligar a central", page)
+        self.assertIn('data-v2-action-pending="/resume"', page)
+        self.assertRegex(page, r'data-v2-action-pending="/resume"[^>]*disabled')
+        self.assertIn('data-v2-canonical-count="2"', page)
         active = coord_panel_v2.render_central(_ctx())
+        active_banner = re.search(
+            r'<section[^>]*data-v2-paused-banner[^>]*>', active)
+        self.assertIsNotNone(active_banner)
+        self.assertIn(" hidden", active_banner.group(0))
         self.assertIn('data-v2-paused="false"', active)
         self.assertIn("ATIVA", active)
-        self.assertNotIn("PAUSADA", active)
+        self.assertIn("state-false", active)
 
     def test_usage_from_config_status(self):
         page = coord_panel_v2.render_central(_ctx())
@@ -138,88 +343,270 @@ class V2RenderTest(unittest.TestCase):
         self.assertIn('data-v2-usage-level="unavailable"', unavailable)
         self.assertIn("indisponível", unavailable)
 
-    def test_escapes_project_and_seat_text(self):
+    def test_escapes_project_seat_canonical_and_delivery(self):
         evil = '<img src=x onerror=alert(1)>'
+        decisions = [
+            {"id": "proposal:evil.json", "kind": "proposal",
+             "kind_label": "<b>tipo</b>", "severity": "warn",
+             "title": evil, "summary": "<script>x</script>",
+             "age_seconds": 60, "project_id": "bt",
+             "target": {"file": "evil.json"}},
+        ]
+        scene = _default_scene()
+        scene["seats"][0]["role_label"] = "<i>papel</i>"
+        scene["seats"][0]["text"] = evil
         page = coord_panel_v2.render_central(_ctx(
-            project={"id": "bt", "name": evil, "monogram": "BT"},
+            project={"id": "bt", "name": evil, "monogram": "BT",
+                     "capabilities": {"automation": True}},
             registry={"default_project": "bt", "projects": [
-                {"id": "bt", "name": evil, "monogram": "BT"}]},
-            scene={"paused": False, "lighting": "bright", "seats": [
-                {"id": "worker-1", "state": "working",
-                 "role_label": "<b>papel</b>", "text": evil,
-                 "model": "<i>m</i>"}]},
+                {"id": "bt", "name": evil, "monogram": "BT",
+                 "capabilities": {"automation": True}}]},
+            decisions=decisions, attention_items=[],
+            scene=scene,
+            snapshot={"results": [{
+                "file": evil, "mission_id": evil,
+                "verdict_line": evil, "when": "2027-01-01T12:00:00+00:00"}]},
         ))
         self.assertNotIn("<img src=x", page)
-        self.assertNotIn("<b>papel</b>", page)
+        self.assertNotIn("<b>tipo</b>", page)
+        self.assertNotIn("<script>x</script>", page)
+        self.assertNotIn("<i>papel</i>", page)
         self.assertIn("&lt;img src=x onerror=alert(1)&gt;", page)
-        self.assertIn("&lt;b&gt;papel&lt;/b&gt;", page)
-        self.assertIn("&lt;i&gt;m&lt;/i&gt;", page)
+        self.assertIn("&lt;b&gt;tipo&lt;/b&gt;", page)
 
-    def test_no_project_state_and_ha_unconfigured(self):
-        empty = coord_panel_v2.render_central(_ctx(project=None,
-                                                   snapshot=None, scene={},
-                                                   config=None))
-        self.assertIn("Escolha uma base", empty)
-        self.assertIn("data-v2-no-project", empty)
-        self.assertIn("SEM BASE", empty)
-        self.assertIn("indisponível", empty)
+    def test_no_project_and_unconfigured_states(self):
+        page = coord_panel_v2.render_central(_ctx(
+            project=None, snapshot=None, scene={}, config=None,
+            decisions=[], attention_items=[]))
+        self.assertIn("Escolha uma base", page)
+        self.assertIn("data-v2-no-project", page)
+        self.assertIn("SEM BASE", page)
+        self.assertIn("indisponível", page)
         ha = coord_panel_v2.render_central(_ctx(
             project={"id": "ha", "name": "HealthAgentForms",
-                     "monogram": "HA"},
-            snapshot=None, config=None,
-            scene={"paused": False, "lighting": "off", "seats": []}))
+                     "monogram": "HA",
+                     "capabilities": {"automation": False}},
+            snapshot=None, config=None, scene={
+                "paused": False, "lighting": "off", "seats": []},
+            decisions=[], attention_items=[]))
         self.assertIn("Projeto sem automação configurada", ha)
-        self.assertIn('data-project="ha"', ha)
         self.assertIn("data-v2-seats-empty", ha)
+        self.assertIn("Sem automação configurada nesta base.", ha)
+        self.assertIn("Sem leitura de entregas", ha)
+        self.assertIn('data-v2-paused="false"', ha)
 
-    def test_scene_placeholder_and_seat_states_not_color_only(self):
-        page = coord_panel_v2.render_central(_ctx(scene={
-            "paused": False, "lighting": "bright",
-            "seats": [
-                {"id": "worker-1", "state": "working",
-                 "role_label": "Implementação", "text": "Executando M1",
-                 "model": "m"},
-                {"id": "worker-2", "state": "dirty", "role_label": "Revisão",
-                 "text": "Worktree suja", "model": None},
-                {"id": "worker-3", "state": "limited",
-                 "role_label": "Sem missão", "text": "Limite do modelo",
-                 "model": "m"},
-                {"id": "worker-4", "state": "idle",
-                 "role_label": "Sem missão", "text": "Ocioso",
-                 "model": None},
-            ]}))
+    def test_isometric_scene_units_door_list_toggle_and_board(self):
+        scene = _default_scene()
+        scene["seats"] = [
+            {"id": "worker-1", "label": "Assento 1", "state": "working",
+             "role_label": "Implementação",
+             "text": "Executando MISS-RUN · agente A",
+             "mission_id": "MISS-RUN", "mission_state": "RUNNING",
+             "agent": "A", "model": "openrouter/exemplo:free",
+             "attempt": 1, "live_available": True, "dirty": False,
+             "timeline": []},
+            {"id": "worker-2", "label": "Assento 2", "state": "dirty",
+             "role_label": "Revisão", "text": "Worktree suja — reconciliar",
+             "mission_id": "MISS-DIRTY", "mission_state": "RUNNING",
+             "agent": "B", "model": "m", "attempt": 2,
+             "live_available": False, "dirty": True, "timeline": []},
+            {"id": "worker-3", "label": "Assento 3", "state": "limited",
+             "role_label": "Sem missão", "text": "Limite do modelo · MISS-LIM",
+             "mission_id": "MISS-LIM", "mission_state": "MODEL_LIMITED",
+             "agent": "C", "model": "m", "attempt": 3,
+             "live_available": False, "dirty": False, "timeline": []},
+            {"id": "worker-4", "label": "Assento 4", "state": "idle",
+             "role_label": "Sem missão", "text": "Ocioso",
+             "mission_id": "", "mission_state": None, "agent": None,
+             "model": None, "attempt": None, "live_available": False,
+             "dirty": False, "timeline": []},
+        ]
+        page = coord_panel_v2.render_central(_ctx(scene=scene))
         self.assertIn('data-v2-region="scene"', page)
-        self.assertIn('data-v2-placeholder="scene"', page)
-        self.assertIn('data-v2-seat-count="4"', page)
+        self.assertIn('data-v2-scene-stage', page)
+        self.assertIn("v2-room-svg", page)
+        self.assertIn('role="img"', page)
+        self.assertIn("Sala isométrica da base Better Talker", page)
         for state, icon, label in (("working", "⌨", "Trabalhando"),
                                    ("dirty", "⚠", "Worktree suja"),
                                    ("limited", "Zzz", "Limite do modelo"),
                                    ("idle", "☕", "Ocioso")):
-            self.assertIn(f'data-seat-state="{state}"', page, state)
+            self.assertIn(f'data-v2-unit="worker-{[s["state"] for s in scene["seats"]].index(state) + 1}"', page)
             self.assertIn(icon, page, state)
             self.assertIn(label, page, state)
-        self.assertIn("worker-1", page)
-        self.assertIn("Implementação", page)
+        self.assertIn('data-v2-slot="1"', page)
+        self.assertIn('data-v2-slot="4"', page)
+        self.assertIn("Executando MISS-RUN · agente A", page)
+        self.assertIn("openrouter/exemplo:free", page)
+        self.assertIn("v2-typing", page)
+        self.assertIn('data-v2-door-count="1"', page)
+        self.assertIn("Porta dos chamados", page)
+        # Ver em lista + alternativa em lista oculta inicialmente
+        self.assertIn('data-v2-list-toggle', page)
+        self.assertIn("Ver em lista", page)
+        self.assertIn('aria-controls="v2-scene-list"', page)
+        self.assertIn('aria-expanded="false"', page)
+        self.assertRegex(page, r'<ul class="v2-scene-list" id="v2-scene-list" '
+                               r'data-v2-scene-list hidden')
+        self.assertIn('data-v2-list-item="worker-1"', page)
+        self.assertIn('data-v2-list-open="worker-1"', page)
+        self.assertIn("Abrir ficha", page)
+        # quadro de missões com fases reais
+        self.assertIn('data-v2-region="mission-board"', page)
+        self.assertIn('data-v2-program-step="01"', page)
+        self.assertIn('data-v2-program-step="02"', page)
+        self.assertRegex(page, r'<li class="v2-step is-current"[^>]*'
+                               r'data-v2-program-step="02"[^>]*aria-current="step"')
+        self.assertIn("Etapa".lower(), page.lower())
+        self.assertIn('data-v2-task="MISS-RUN"', page)
+        self.assertIn("Hoje 1", page)
+        self.assertIn('data-v2-program-waiting="false"', page)
 
-    def test_nav_has_disabled_future_routes_and_active_central(self):
-        page = coord_panel_v2.render_central(_ctx())
-        self.assertIn('href="/central?project=bt"', page)
-        self.assertIn('aria-current="page"', page)
-        for route in ("/missoes", "/chamados", "/arquivo", "/inteligencia"):
-            self.assertIn(f'data-v2-route-pending="{route}"', page)
-        self.assertIn('aria-disabled="true"', page)
-        # F0 não cria links quebrados para rotas futuras
-        self.assertNotIn('href="/chamados"', page)
-        self.assertNotIn('href="/missoes"', page)
-        self.assertNotIn('href="/arquivo"', page)
-        self.assertNotIn('href="/inteligencia"', page)
+    def test_board_waiting_state_has_no_invented_current_step(self):
+        scene = _default_scene()
+        scene["program"] = {
+            "steps": [{"num": "01", "label": "DIAG", "key": "diagnostico",
+                       "full": "Diagnóstico", "current": False}],
+            "waiting": True, "current_step": "", "current_key": "",
+            "stage": "", "label": "aguardando",
+        }
+        scene["tasks_tv"] = {"active": [], "queued": 0,
+                             "today": {"total": 0, "running": 0, "done": 0,
+                                       "attention": 0, "queued": 0}}
+        page = coord_panel_v2.render_central(_ctx(scene=scene))
+        self.assertIn('data-v2-program-waiting="true"', page)
+        self.assertIn("aguardando", page)
+        self.assertNotIn('aria-current="step"', page)
+        self.assertIn("Nenhuma missão em execução agora.", page)
 
-    def test_form_has_only_get_with_project_field(self):
+    def test_now_strip_oldest_mission_delivery_and_calm(self):
         page = coord_panel_v2.render_central(_ctx())
-        self.assertIn('method="get" action="/central"', page)
-        self.assertIn('name="project"', page)
-        self.assertNotIn('method="post"', page.lower())
-        self.assertNotIn("fetch(", page)
+        self.assertIn('data-v2-now-call="oldest"', page)
+        self.assertIn("Chamado mais antigo", page)
+        self.assertIn("Proposta", page)
+        self.assertIn("há 10 min", page)
+        self.assertIn('data-v2-cta="atender"', page)
+        self.assertIn('data-v2-route-pending="/chamados"', page)
+        self.assertIn('data-v2-now-mission="active"', page)
+        self.assertIn("MISS-RUN", page)
+        self.assertIn('data-v2-now-delivery="latest"', page)
+        self.assertIn("MISS-DONE", page)
+        self.assertIn("MISS-DONE.md", page)
+        self.assertIn("01/01 09:00", page)  # 12:00 UTC -> 09:00 São Paulo
+        calm = coord_panel_v2.render_central(_ctx(
+            decisions=[_decision_info()], attention_items=[]))
+        self.assertIn('data-v2-now-call="calm"', calm)
+        self.assertIn("Nenhum chamado. A central está tranquila.", calm)
+        self.assertNotIn('data-v2-cta="atender"', calm)
+        self.assertIn('data-v2-canonical-count="0"', calm)
+        empty = coord_panel_v2.render_central(_ctx(
+            scene={"paused": False, "lighting": "on", "seats": [],
+                   "program": {"steps": [], "waiting": True},
+                   "tasks_tv": {"active": [], "queued": 0,
+                                "today": {"total": 0, "running": 0,
+                                          "done": 0, "attention": 0,
+                                          "queued": 0}},
+                   "tasks_today": {"items": []}},
+            snapshot={"results": []}))
+        self.assertIn('data-v2-now-mission="empty"', empty)
+        self.assertIn("Nenhuma missão em curso.", empty)
+        self.assertIn('data-v2-now-delivery="empty"', empty)
+        self.assertIn("Nenhuma entrega registrada.", empty)
+
+    def test_unit_panel_fields_actions_and_contextual_pending(self):
+        scene = _default_scene()
+        scene["seats"] = [
+            {"id": "worker-1", "label": "Assento 1", "state": "working",
+             "role_label": "Implementação",
+             "text": "Executando MISS-RUN · agente A",
+             "mission_id": "MISS-RUN", "mission_state": "RUNNING",
+             "agent": "A", "model": "openrouter/exemplo:free",
+             "attempt": 2, "live_available": True, "dirty": False,
+             "timeline": [{"mission_id": "MISS-RUN", "state": "RUNNING",
+                           "when": "2027-01-01T12:00:00+00:00",
+                           "role_label": "Implementação"}]},
+            {"id": "worker-2", "label": "Assento 2", "state": "limited",
+             "role_label": "Execução", "text": "Limite do modelo · MISS-LIM",
+             "mission_id": "MISS-LIM", "mission_state": "MODEL_LIMITED",
+             "agent": "B", "model": "m", "attempt": 3,
+             "live_available": False, "dirty": False, "timeline": []},
+            {"id": "worker-3", "label": "Assento 3", "state": "dirty",
+             "role_label": "Revisão", "text": "Worktree suja",
+             "mission_id": "MISS-DIRTY", "mission_state": "RUNNING",
+             "agent": "C", "model": "m", "attempt": 1,
+             "live_available": False, "dirty": True, "timeline": []},
+        ]
+        page = coord_panel_v2.render_central(_ctx(scene=scene))
+        self.assertIn('id="v2-unit-panel"', page)
+        self.assertIn('role="dialog"', page)
+        self.assertIn('aria-modal="true"', page)
+        self.assertIn('aria-labelledby="v2-unit-title"', page)
+        self.assertIn('data-v2-panel-close', page)
+        self.assertIn('aria-label="Fechar ficha da unidade"', page)
+        self.assertRegex(page, r'data-v2-unit-detail="worker-1" '
+                               r'data-seat-state="working" hidden')
+        self.assertIn('data-v2-unit-role>Implementação<', page)
+        self.assertIn('data-v2-unit-state data-state="working"', page)
+        self.assertIn('data-v2-unit-mission>', page)
+        self.assertIn("MISS-RUN", page)
+        self.assertIn("tentativa 2", page)
+        self.assertIn('data-v2-unit-activity>', page)
+        self.assertRegex(page, r'<time datetime="2027-01-01T12:00:00\+00:00">'
+                               r'01/01 09:00</time>')
+        self.assertIn('data-v2-session-open="MISS-RUN"', page)
+        self.assertIn('data-v2-session-seat="worker-1"', page)
+        self.assertIn('aria-expanded="false"', page)
+        self.assertIn('data-v2-dossier-open="worker-1"', page)
+        self.assertIn('data-v2-session-region hidden', page)
+        self.assertIn('data-v2-dossier-region hidden', page)
+        # limited: sessão desabilitada com motivo + Acordar pendente F2
+        self.assertIn("Sem sessão registrada para esta unidade.", page)
+        self.assertRegex(page, r'data-v2-action-pending="/resume-mission"'
+                               r'[^>]*disabled')
+        self.assertIn("Acordar", page)
+        # dirty: Ver chamado pendente F2
+        self.assertRegex(page, r'data-v2-action-pending="/chamados"'
+                               r'[^>]*disabled')
+        self.assertIn("Ver chamado", page)
+        self.assertIn("Somente leitura", page)
+
+    def test_banners_config_error_read_error_and_conn(self):
+        page = coord_panel_v2.render_central(_ctx(config={
+            "config_error": "auto.json inválido; nada despachado",
+            "daily_usage": None}))
+        self.assertIn('data-v2-warning="config_error"', page)
+        self.assertIn("auto.json inválido; nada despachado", page)
+        read_error = coord_panel_v2.render_central(_ctx(
+            snapshot=None, config=None,
+            project={"id": "bt", "name": "Better Talker", "monogram": "BT",
+                     "capabilities": {"automation": True}}))
+        self.assertIn("data-v2-read-error", read_error)
+        self.assertIn("Leitura indisponível", read_error)
+        self.assertIn("id=\"v2-conn\"", page)
+        self.assertIn('data-v2-conn data-state="online"', page)
+        self.assertIn('role="status" aria-live="polite"', page)
+        self.assertIn('data-v2-last-updated data-datetime="'
+                      '2027-01-01T12:00:00+00:00"', page)
+        self.assertIn("atualizado 01/01 09:00", page)
+        self.assertIn("data-v2-fragment=\"hud-status\"", page)
+        self.assertIn("data-v2-fragment=\"usage\"", page)
+        self.assertIn("data-v2-fragment=\"banners-wrap\"", page)
+        self.assertIn("data-v2-fragment=\"scene\"", page)
+        self.assertIn("data-v2-fragment=\"now\"", page)
+        self.assertIn("data-v2-projects-data hidden", page)
+        self.assertIn('data-project-id="ha"', page)
+        self.assertIn('data-automation="false"', page)
+
+    def test_fmt_local_and_age_helpers(self):
+        self.assertEqual(
+            coord_panel_v2._fmt_local("2027-01-01T12:00:00+00:00"),
+            "01/01 09:00")
+        self.assertEqual(coord_panel_v2._fmt_local(None), "—")
+        self.assertEqual(coord_panel_v2._age_text(30), "agora")
+        self.assertEqual(coord_panel_v2._age_text(600), "há 10 min")
+        self.assertEqual(coord_panel_v2._age_text(7200), "há 2 h")
+        self.assertEqual(coord_panel_v2._age_text(172800), "há 2 d")
+        self.assertEqual(coord_panel_v2._age_text(None), "—")
 
 
 class V2AssetsAndCspTest(unittest.TestCase):
@@ -236,10 +623,8 @@ class V2AssetsAndCspTest(unittest.TestCase):
 
     def test_asset_response_whitelist(self):
         css = coord_panel_v2.asset_response("v2.css")
-        self.assertIsNotNone(css)
-        body, content_type = css
-        self.assertEqual(content_type, "text/css; charset=utf-8")
-        self.assertEqual(body,
+        self.assertEqual(css[1], "text/css; charset=utf-8")
+        self.assertEqual(css[0],
                          (coord_panel_v2.ASSET_DIR / "v2.css").read_bytes())
         js = coord_panel_v2.asset_response("v2.js")
         self.assertEqual(js[1], "text/javascript; charset=utf-8")
@@ -249,20 +634,38 @@ class V2AssetsAndCspTest(unittest.TestCase):
                     "coord_panel.py", "v2.css.map", None):
             self.assertIsNone(coord_panel_v2.asset_response(bad), bad)
 
-    def test_css_and_js_meet_f0_contract(self):
+    def test_css_and_js_meet_f1_contract(self):
         css = (coord_panel_v2.ASSET_DIR / "v2.css").read_text()
         js = (coord_panel_v2.ASSET_DIR / "v2.js").read_text()
         self.assertIn(":focus-visible", css)
         self.assertIn("prefers-reduced-motion", css)
         self.assertIn("min-height:44px", css.replace(" ", ""))
         self.assertIn("prefers-contrast: more", css)
+        sizes = [float(value) for value in
+                 re.findall(r"font-size:\s*([0-9.]+)px", css)]
+        self.assertTrue(sizes)
+        self.assertGreaterEqual(min(sizes), 11, sizes)
         self.assertNotRegex(css.lower(), r"(^|[;{]\s*)opacity\s*:")
+        self.assertIn("v2-typing", css)
+        self.assertIn("prefers-reduced-motion", css)
         self.assertIn("REFRESH_MS = 8000", js)
         self.assertIn("LIVE_MS = 1000", js)
-        self.assertNotIn("fetch(", js)
-        self.assertNotIn("XMLHttpRequest", js)
+        self.assertIn("document.hidden", js)
+        self.assertIn("visibilitychange", js)
+        self.assertIn("DOMParser", js)
+        self.assertIn("fetch(", js)
+        self.assertIn("method: 'GET'", js)
+        self.assertIn("/central", js)
+        self.assertIn("/api/session", js)
+        self.assertIn("/api/seat-dossier", js)
+        self.assertIn("aria-expanded", js)
+        self.assertIn("Escape", js)
+        self.assertIn("Sem conexão", js)
         self.assertNotIn("method: 'POST'", js)
         self.assertNotIn("method: \"POST\"", js)
+        self.assertNotIn("XMLHttpRequest", js)
+        self.assertNotIn("localStorage", js)
+        self.assertNotIn("set-default-model", js)
 
     def test_csp_and_security_headers(self):
         csp = coord_panel_v2.CSP_POLICY
@@ -283,7 +686,6 @@ class V2AssetsAndCspTest(unittest.TestCase):
         source = (SCRIPTS / "coord_panel_v2.py").read_text()
         self.assertNotIn("import coord_panel\n", source)
         self.assertNotIn("from coord_panel import", source)
-        # import isolado em subprocesso não carrega coord_panel
         proc = subprocess.run(
             [sys.executable, "-c",
              "import sys; sys.path.insert(0, '.'); "
@@ -328,22 +730,18 @@ class V2InventoryTest(unittest.TestCase):
         kinds = coord_panel_v2.INVENTORY["decision_kinds"]
         for kind, spec in kinds.items():
             for action, endpoint in (spec.get("endpoints") or {}).items():
-                self.assertIn(endpoint["path"], allowed,
-                              f"{kind}:{action}")
+                self.assertIn(endpoint["path"], allowed, f"{kind}:{action}")
         for spec in coord_panel_v2.INVENTORY["attention_only_kinds"].values():
             for action, endpoint in (spec.get("endpoints") or {}).items():
                 self.assertIn(endpoint["path"], allowed, action)
-        # dirty_worktree: ação reconcile NÃO tem endpoint POST real
         reconcile = kinds["dirty_worktree"]
         self.assertEqual(reconcile["actions"], ["reconcile"])
         self.assertEqual(reconcile["endpoints"], {})
         self.assertIn("coord_ops.py reconcile", reconcile["manual_command"])
         self.assertFalse(any("reconcile" in path for path in allowed))
-        # aviso info nunca é atenção
         info = kinds["config_alert"]["subkinds"]["default_model_ref"]
         self.assertEqual(info["severity"], "info")
         self.assertEqual(info["actions"], [])
-        # model_limited documentado fora de /api/decisions
         attention_only = coord_panel_v2.INVENTORY["attention_only_kinds"]
         self.assertIn("model_limited", attention_only)
         self.assertNotIn("model_limited", kinds)
@@ -354,6 +752,15 @@ class V2InventoryTest(unittest.TestCase):
         start = self.panel_source.index("def _decisions_from_snap(")
         end = self.panel_source.index("def pending_decisions(")
         self.assertNotIn('"model_limited"', self.panel_source[start:end])
+
+    def test_badge_rule_documents_canonical_union(self):
+        rule = coord_panel_v2.INVENTORY["badge_rule"]
+        hud = rule["hud_chamados"]
+        self.assertIn("canônico", hud)
+        self.assertIn("model_limited", hud)
+        self.assertIn("escalation", hud)
+        self.assertIn("NUNCA soma info_count", hud)
+        self.assertIn("canonical_chamados", rule["canonical_counter"])
 
     def test_get_inventory_paths_exist_in_source(self):
         combined = self.panel_source + "\n" + self.v2_source
@@ -378,9 +785,6 @@ class V2InventoryTest(unittest.TestCase):
                      "/api/building", "/api/mentor", "/api/timeline",
                      "/api/attention", "/api/agents", "/api/snapshot"):
             self.assertIn(path, get_routes)
-        rule = coord_panel_v2.INVENTORY["badge_rule"]["hud_chamados"]
-        self.assertIn("attention_count", rule)
-        self.assertIn("NUNCA soma info_count", rule)
 
 
 class V2HttpTest(unittest.TestCase):
@@ -407,6 +811,7 @@ class V2HttpTest(unittest.TestCase):
                     "model": {"ref": "openrouter/exemplo:free"},
                     "worktree": str(self.state / "worktrees" / "worker-1"),
                     "dispatched_at": now, "task_type": "implement",
+                    "session_id": "sess-run",
                 },
                 "MISS-LIM": {
                     "state": "MODEL_LIMITED", "agent": "B", "attempt": 2,
@@ -426,10 +831,10 @@ class V2HttpTest(unittest.TestCase):
         (self.state / "results" / "R1.md").write_text(
             "RESULTADO R1 — Veredito: APROVADO\n")
         (self.state / "proposals").mkdir()
-        (self.state / "proposals" / "p-f0.json").write_text(json.dumps({
+        (self.state / "proposals" / "p-f1.json").write_text(json.dumps({
             "action": "propose",
-            "mission": {"mission_id": "MISS-NEW", "item_id": "F0",
-                        "instructions": "Ajustar painel v2"},
+            "mission": {"mission_id": "MISS-NEW", "item_id": "F1",
+                        "instructions": "Ajustar Central v1"},
             "coordinator": {"stage": "Implementação"},
         }))
         (self.state / "escalations").mkdir()
@@ -465,6 +870,9 @@ class V2HttpTest(unittest.TestCase):
             mock.patch.object(coord_panel, "_open_prs", return_value=[]),
             mock.patch.object(coord_panel, "_pr_state", return_value="open"),
             mock.patch.object(coord_panel, "_dirty_worktrees_for_decisions",
+                              return_value=[]),
+            # evita lock/rede do question bridge no fixture hermético
+            mock.patch.object(coord_panel, "pending_questions",
                               return_value=[]),
         ]
         for patcher in self.patchers:
@@ -557,53 +965,75 @@ class V2HttpTest(unittest.TestCase):
         self.assertEqual(headers.get("x-content-type-options"), "nosniff")
         self.assertEqual(headers.get("referrer-policy"), "same-origin")
         version = coord_panel_v2.asset_version()
-        self.assertIn('data-v2-phase="F0"', body)
+        self.assertIn('data-v2-phase="F1"', body)
         self.assertIn('data-project="bt"', body)
         self.assertIn(f'/static/v2/v2.css?v={version}', body)
         self.assertIn(f'/static/v2/v2.js?v={version}', body)
         self.assertIn("Central · Better Talker", body)
-        self.assertIn("Better Talker", body)
         self.assertRegex(body, r'<option value="bt" selected>')
         self.assertIn('<option value="ha">', body)
         self.assertNotRegex(body.lower(), r"<style\b")
         self.assertNotRegex(body.lower(), r"\sstyle\s*=")
         self.assertNotRegex(body.lower(), r"\son[a-z]+\s*=")
+        self.assertNotIn('method="post"', body.lower())
         self.assertIn('data-v2-region="scene"', body)
-        self.assertIn('data-v2-seat="worker-1"', body)
-        self.assertIn('data-v2-seat="worker-2"', body)
-        # worker-1 trabalhando; worker-2 com a última missão limitada (Zzz)
+        self.assertIn("v2-room-svg", body)
+        self.assertIn('data-v2-unit="worker-1"', body)
+        self.assertIn('data-v2-unit="worker-2"', body)
         self.assertIn("Trabalhando", body)
         self.assertIn("Limite do modelo", body)
         self.assertIn("Zzz", body)
-
-        # counts do HUD == soma de /api/decisions (attention apenas; info fora)
-        _, _, decisions_raw = self.get("/api/decisions?project=bt")
-        decisions_bt = json.loads(decisions_raw)
+        self.assertIn('data-v2-unit-panel', body)
+        self.assertIn('data-v2-session-open="MISS-RUN"', body)
+        self.assertIn('data-v2-now-call="oldest"', body)
+        self.assertIn('data-v2-cta="atender"', body)
+        self.assertIn("Atender", body)
+        self.assertIn('data-v2-now-mission="active"', body)
+        self.assertIn("MISS-RUN", body)
+        self.assertIn('data-v2-now-delivery="latest"', body)
+        self.assertIn("R1", body)
+        # contador canônico = decisões de atenção + attention-only (dedup)
+        _, _, decisions_bt_raw = self.get("/api/decisions?project=bt")
+        decisions_bt = json.loads(decisions_bt_raw)
         _, _, decisions_ha_raw = self.get("/api/decisions?project=ha")
         decisions_ha = json.loads(decisions_ha_raw)
-        self.assertTrue(decisions_bt["ok"])
+        _, _, attention_raw = self.get("/api/attention")
+        attention = json.loads(attention_raw)
         self.assertEqual(decisions_bt["attention_count"], 2)
         self.assertEqual(decisions_bt["info_count"], 1)
         self.assertEqual(decisions_ha["attention_count"], 0)
-        total_attention = (decisions_bt["attention_count"]
-                           + decisions_ha["attention_count"])
-        total_info = decisions_bt["info_count"] + decisions_ha["info_count"]
-        self.assertIn(f'data-v2-attention-count="{total_attention}"', body)
-        self.assertIn(f'data-v2-info-count="{total_info}"', body)
-        self.assertRegex(body, r'class="v2-badge-num">2</strong>')
+        decisions_kinds = {i["kind"] for i in decisions_bt["items"]}
+        self.assertIn("proposal", decisions_kinds)
+        self.assertIn("merge_pr", decisions_kinds)
+        self.assertIn("config_alert", decisions_kinds)
+        self.assertNotIn("model_limited", decisions_kinds)
+        attention_kinds = {i["kind"] for i in attention["items"]}
+        self.assertIn("proposal", attention_kinds)
+        self.assertIn("escalation", attention_kinds)
+        self.assertIn("model_limited", attention_kinds)
+        canonical_expected = (decisions_bt["attention_count"]
+                              + decisions_ha["attention_count"]
+                              + 1)  # model_limited só em /api/attention
+        self.assertEqual(canonical_expected, 3)
+        self.assertIn(f'data-v2-canonical-count="{canonical_expected}"',
+                      body)
+        self.assertIn(f'data-v2-attention-count="{canonical_expected}"',
+                      body)
+        self.assertIn(f'data-v2-info-count="{sum([decisions_bt["info_count"], decisions_ha["info_count"]])}"',
+                      body)
+        self.assertRegex(body, r'class="v2-badge-num">3</strong>')
         self.assertIn("Avisos informativos: 1", body)
-        kinds = {item["kind"] for item in decisions_bt["items"]}
-        self.assertIn("proposal", kinds)
-        self.assertIn("merge_pr", kinds)
-        self.assertIn("config_alert", kinds)
+        self.assertIn('data-v2-door-count="3"', body)
         # uso do dia real
         self.assertIn('data-v2-usage-level="normal"', body)
         self.assertIn("1/80", body)
         self.assertIn("1 mil/5 mi", body)
         self.assertIn("US$ 0,00/US$ 0,50", body)
-        # ativa (sem PAUSED no fixture)
         self.assertIn('data-v2-paused="false"', body)
         self.assertIn("ATIVA", body)
+        # ficha da unidade com sessão habilitada
+        self.assertIn('data-v2-dossier-open="worker-1"', body)
+        self.assertIn('data-v2-session-region hidden', body)
 
     def test_central_other_base_unconfigured_and_unknown(self):
         status, _, body = self.get("/central?project=ha")
@@ -612,8 +1042,9 @@ class V2HttpTest(unittest.TestCase):
         self.assertIn('data-v2-usage-level="unavailable"', body)
         self.assertIn("Projeto sem automação configurada", body)
         self.assertIn("data-v2-seats-empty", body)
-        # badge é global (independe da base selecionada)
-        self.assertIn('data-v2-attention-count="2"', body)
+        self.assertIn("Sem leitura de entregas", body)
+        # badge canônico é global
+        self.assertIn('data-v2-canonical-count="3"', body)
         status, _, body = self.get("/central?project=desconhecido")
         self.assertEqual(status, 404)
         status, _, body = self.get("/central")
@@ -627,13 +1058,20 @@ class V2HttpTest(unittest.TestCase):
             status, _, body = self.get("/central")
             self.assertEqual(status, 200)
             self.assertIn('data-v2-paused="true"', body)
+            self.assertIn('data-v2-lighting="off"', body)
             self.assertIn("PAUSADA", body)
             self.assertIn("state-true", body)
-            # pausa é config_alert danger -> entra em attention_count
+            self.assertRegex(body, r'data-v2-action-pending="/resume"[^>]*disabled')
+            banner = re.search(r'<section[^>]*data-v2-paused-banner[^>]*>',
+                               body)
+            self.assertIsNotNone(banner)
+            self.assertNotIn(" hidden", banner.group(0))
             _, _, raw = self.get("/api/decisions?project=bt")
             decisions = json.loads(raw)
             self.assertEqual(decisions["attention_count"], 3)
-            self.assertIn('data-v2-attention-count="3"', body)
+            # canônico = 3 decisões de atenção + model_limited (attention)
+            self.assertIn('data-v2-canonical-count="4"', body)
+            self.assertRegex(body, r'class="v2-badge-num">4</strong>')
         finally:
             paused_file.unlink()
 
@@ -646,7 +1084,7 @@ class V2HttpTest(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertNotIn("ok", raw)
         status, raw = self.post_form("/central?project=bt",
-                                     {"project": "bt", "file": "p-f0.json"})
+                                     {"project": "bt", "file": "p-f1.json"})
         self.assertEqual(status, 404)
         after = self._tree_hash()
         self.assertEqual(before, after)
@@ -705,6 +1143,7 @@ class V2HttpTest(unittest.TestCase):
             ("/api/decisions?project=bt", ("ok", "items", "count",
                                            "attention_count",
                                            "info_count")),
+            ("/api/attention", ("items", "count")),
             ("/api/scene?project=bt", ("ok", "paused", "seats", "lighting",
                                        "coordination", "tasks_tv",
                                        "tasks_today", "program")),
@@ -712,6 +1151,9 @@ class V2HttpTest(unittest.TestCase):
             ("/api/snapshot?project=bt", ("paused", "usage",
                                           "config_status",
                                           "pending_decisions")),
+            ("/api/seat-dossier?project=bt&seat=worker-1",
+             ("ok", "project_id", "items")),
+            ("/api/timeline?project=bt", ("ok", "events", "count")),
         ):
             status, headers, body = self.get(path)
             self.assertEqual(status, 200, path)

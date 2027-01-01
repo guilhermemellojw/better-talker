@@ -50,6 +50,11 @@ class SnapshotTest(unittest.TestCase):
             coord_panel, "_pr_state", return_value="open")
         self._pr_patch.start()
         self.addCleanup(self._pr_patch.stop)
+        # hermético: não consulta gh/rede para PRs abertos reais
+        self._open_prs_patch = mock.patch.object(
+            coord_panel, "_open_prs", return_value=[])
+        self._open_prs_patch.start()
+        self.addCleanup(self._open_prs_patch.stop)
 
     def tearDown(self):
         self.tmp.cleanup()

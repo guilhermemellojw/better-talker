@@ -1,21 +1,35 @@
 #!/usr/bin/env python3
-"""Painel Better Talker v2 — esqueleto F0 (experimental, somente leitura).
+"""Painel Better Talker v2 — Central F1 (experimental, somente leitura).
 
-Esta fatia entrega apenas a casca v2 e a rota experimental `/central`:
+Rotas desta fatia:
 
-    GET /central?project=<id>       shell v2 read-only (dados reais)
+    GET /central?project=<id>       Central v2 read-only (dados reais)
     GET /static/v2/v2.css?v=<hash>  asset versionado (Cache-Control: no-store)
     GET /static/v2/v2.js?v=<hash>   asset versionado (Cache-Control: no-store)
 
-Contratos desta fatia (F0):
+Contratos F1 (read-only; sem POST/FAB Mentor ainda):
 - Este módulo NÃO importa `coord_panel` (evita ciclo). A cola mínima em
   `coord_panel.py` coleta snapshot/overview/scene/config com as funções
   existentes e entrega um contexto pronto para `render_central(ctx)`.
-- Nenhum POST, nenhuma escrita, nenhum estado novo: tudo é derivado do
-  estado real existente. Ações (Briefing/Chamados/Mentor) ficam para F2+.
+- Contador canônico de Chamados (`canonical_chamados`): união/deduplicação
+  de pending_decisions de atenção (/api/decisions; severity != info) com
+  overview.attention (/api/attention; inclui model_limited e escalation).
+  Avisos `info` nunca entram no badge; ficam em "Avisos informativos".
+- Cena isométrica com unidades reais (`scene.seats`), papel/estado/balão,
+  porta dos chamados (contagem canônica), quadro de missões
+  (`program`/`tasks_tv`/`tasks_today`) e alternativa "Ver em lista".
+- Faixa "Agora": chamado mais antigo (CTA Atender pendente de rota até F2),
+  missão em curso e última entrega; estados calmo/rodando/pausado/limitado/
+  erro/sem base/sem conexão.
+- Ficha da unidade (painel/sheet) read-only com papel, estado, missão,
+  modelo, última atividade, Sessão ao vivo (`GET /api/session`, 1s enquanto
+  aberta e visível) e Dossiê (`GET /api/seat-dossier`); Esc fecha, foco
+  preso/devolvido. Ações contextuais (Acordar/Ver chamado/Ligar a central)
+  ficam desabilitadas com motivo até F2.
 - HTML v2 sem CSS/JS inline: apenas `/static/v2/v2.css` e
   `/static/v2/v2.js` (versão por hash) + CSP restritiva em
-  `SECURITY_HEADERS`.
+  `SECURITY_HEADERS`. Refresh de 8s busca `GET /central?project=` (mesmo
+  SSR/contador canônico) e pausa em `document.hidden`; nenhum POST/escrita.
 - Rotas legadas (`/`, `/projetos`, `/atencao`, `/historico`, `/hoje`,
   `/agentes`) permanecem intactas e sem CSP (comportamento antigo).
 
@@ -413,10 +427,11 @@ INVENTORY = {
                 "discard": {"method": "POST", "path": "/discard-mission",
                             "fields": ["project", "mission_id", "reason"]},
             },
-            "note": "NÃO sai em /api/decisions (pending_decisions). Para F2, "
-                    "decidir explicitamente se Chamados agrega também "
-                    "/api/attention; o badge do HUD em F0 usa somente "
-                    "attention_count de /api/decisions, como o plano pede.",
+            "note": "NÃO sai em /api/decisions (pending_decisions). Desde a "
+                    "F1 entra no contador canônico de Chamados via união "
+                    "com overview.attention (/api/attention), deduplicado; "
+                    "info continua fora. F2 deve manter a mesma regra na "
+                    "lista de Chamados.",
         },
         "escalation": {
             "source": "/api/attention",
@@ -430,8 +445,15 @@ INVENTORY = {
         },
     },
     "badge_rule": {
-        "hud_chamados": "soma de attention_count de /api/decisions por "
-                        "base (severity != info); NUNCA soma info_count",
+        "hud_chamados": "contador canônico (F1): união/deduplicação de "
+                        "pending_decisions de atenção (/api/decisions; "
+                        "severity != info) + overview.attention "
+                        "(/api/attention; inclui model_limited e escalation). "
+                        "Chave de dedup: (project_id, kind normalizado, alvo). "
+                        "NUNCA soma info_count",
+        "canonical_counter": "canonical_chamados() em coord_panel_v2.py; "
+                             "mesma regra no render SSR e no refresh de "
+                             "/central (o refresh busca /central?project=)",
         "info": "severidade info fica fora do badge (Avisos informativos)",
         "paused": "scene.paused (/api/scene) ou snapshot.paused",
         "usage": "config_status.daily_usage (percent/level/usage/limits)",
@@ -613,6 +635,70 @@ _SEAT_STATE_META = {
     "idle": ("☕", "Ocioso", "is-idle"),
 }
 
+_MISSION_STATE_LABELS = {
+    "DISPATCHING": "Iniciando",
+    "RUNNING": "Executando",
+    "COMPLETED": "Concluída",
+    "MODEL_LIMITED": "Limite do modelo",
+    "BLOCKED_LIMIT": "Limite do modelo (bloqueada)",
+    "BLOCKED": "Bloqueada",
+    "CLOSED_UNKNOWN": "Fechada sem resultado",
+    "DISCARDED": "Descartada",
+    "FAILED": "Falhou",
+    "QUEUED": "Na fila",
+    "UNKNOWN": "Indeterminada",
+    "RESULT_NOT_OBSERVED": "Resultado não observado",
+}
+_ACTIVE_MISSION_STATES = ("DISPATCHING", "RUNNING", "UNKNOWN",
+                          "RESULT_NOT_OBSERVED")
+
+
+def _mission_state_label(state) -> str:
+    raw = str(state or "")
+    if not raw:
+        return "—"
+    return _MISSION_STATE_LABELS.get(
+        raw, raw.replace("_", " ").title() if raw else "—")
+
+
+def _fmt_local(value) -> str:
+    """ISO/epoch -> dd/mm HH:MM em America/Sao_Paulo (determinístico)."""
+    if value in (None, ""):
+        return "—"
+    try:
+        import datetime as _dt
+        from zoneinfo import ZoneInfo
+        if isinstance(value, (int, float)):
+            dt = _dt.datetime.fromtimestamp(float(value),
+                                            tz=_dt.timezone.utc)
+        else:
+            raw = str(value).strip()
+            if raw.endswith("Z"):
+                raw = raw[:-1] + "+00:00"
+            dt = _dt.datetime.fromisoformat(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return dt.astimezone(ZoneInfo("America/Sao_Paulo")).strftime(
+            "%d/%m %H:%M")
+    except Exception:
+        return str(value)[:16].replace("T", " ") or "—"
+
+
+def _age_text(value) -> str:
+    try:
+        seconds = int(float(value))
+    except (TypeError, ValueError):
+        return "—"
+    if seconds < 0:
+        return "—"
+    if seconds < 60:
+        return "agora"
+    if seconds < 3600:
+        return f"há {seconds // 60} min"
+    if seconds < 86400:
+        return f"há {seconds // 3600} h"
+    return f"há {seconds // 86400} d"
+
 
 def _seat_model_text(model) -> str:
     if isinstance(model, dict):
@@ -620,105 +706,830 @@ def _seat_model_text(model) -> str:
     return str(model or "")
 
 
-def _seats_html(scene: dict | None, configured: bool) -> str:
-    if not configured:
-        return ('<p class="v2-empty" data-v2-seats-empty>'
-                'Projeto sem automação configurada — nenhuma unidade '
-                'para exibir.</p>')
-    seats = (scene or {}).get("seats") if isinstance(scene, dict) else None
-    seats = [seat for seat in (seats or []) if isinstance(seat, dict)]
+def _seat_meta(seat: dict) -> tuple[str, str, str, str]:
+    state_name = str(seat.get("state") or "idle")
+    icon, state_label, state_cls = _SEAT_STATE_META.get(
+        state_name, ("•", state_name, "is-idle"))
+    return state_name, icon, state_label, state_cls
+
+
+def _is_attention_item(item: dict) -> bool:
+    return str(item.get("severity") or "warn").lower() != "info"
+
+
+def _canonical_key(item: dict) -> tuple:
+    """Chave estável para unir /api/decisions e /api/attention sem duplicar."""
+    kind = str(item.get("kind") or "")
+    target = item.get("target") if isinstance(item.get("target"), dict) else {}
+    pid = str(item.get("project_id") or "")
+    if kind == "proposal":
+        return (pid, "proposal", str(target.get("file") or item.get("id") or ""))
+    if kind == "question":
+        return (pid, "question",
+                str(target.get("session_id") or ""),
+                str(target.get("form_id") or ""))
+    if kind == "mentor_intent":
+        return (pid, "mentor_intent",
+                str(target.get("intent_id") or item.get("id") or ""))
+    if kind in ("merge_pr", "escalation"):
+        return (pid, "merge_pr",
+                str(target.get("pr_url") or target.get("file")
+                    or item.get("id") or ""))
+    if kind == "dirty_worktree":
+        return (pid, "dirty_worktree",
+                str(target.get("seat") or item.get("id") or ""))
+    if kind == "config_alert":
+        return (pid, "config_alert",
+                str(item.get("config_key") or target.get("config_key")
+                    or item.get("id") or ""))
+    if kind == "model_limited":
+        return (pid, "model_limited",
+                str(target.get("mission_id") or item.get("mission_id")
+                    or item.get("id") or ""))
+    return (pid, kind, str(item.get("id") or ""))
+
+
+def _oldest_item(items: list[dict]) -> dict | None:
+    if not items:
+        return None
+    scored = []
+    for index, item in enumerate(items):
+        age = item.get("age_seconds")
+        try:
+            age_num = float(age)
+        except (TypeError, ValueError):
+            age_num = None
+        scored.append((age_num is not None,
+                       age_num if age_num is not None else -1.0,
+                       -index, item))
+    best = max(scored, key=lambda row: (row[0], row[1], row[2]))
+    return best[3]
+
+
+def canonical_chamados(decisions: list[dict] | None = None,
+                       attention_items: list[dict] | None = None) -> dict:
+    """Contador canônico de Chamados (F1): atenção real, sem info, sem dup.
+
+    União/deduplicação de:
+    - pending_decisions de atenção (/api/decisions; severity != info)
+    - overview.attention (/api/attention; inclui model_limited e escalation)
+    """
+    decisions = [item for item in (decisions or []) if isinstance(item, dict)]
+    attention_items = [item for item in (attention_items or [])
+                       if isinstance(item, dict)]
+    seen: set[tuple] = set()
+    items: list[dict] = []
+    info_count = 0
+    decisions_attention = 0
+    attention_only = 0
+    for item in decisions:
+        if not _is_attention_item(item):
+            info_count += 1
+            continue
+        key = _canonical_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = dict(item)
+        entry["_v2_source"] = "decisions"
+        items.append(entry)
+        decisions_attention += 1
+    for item in attention_items:
+        if not _is_attention_item(item):
+            continue
+        key = _canonical_key(item)
+        if key in seen:
+            continue
+        seen.add(key)
+        entry = dict(item)
+        entry["_v2_source"] = "attention"
+        items.append(entry)
+        attention_only += 1
+    by_project: dict[str, int] = {}
+    for item in items:
+        pid = str(item.get("project_id") or "")
+        by_project[pid] = by_project.get(pid, 0) + 1
+    return {
+        "items": items,
+        "count": len(items),
+        "attention_count": len(items),
+        "info_count": info_count,
+        "oldest": _oldest_item(items),
+        "by_project": by_project,
+        "sources": {
+            "decisions_attention": decisions_attention,
+            "attention_only": attention_only,
+            "attention_duplicates": len(attention_items) - attention_only,
+        },
+    }
+
+
+def _project_name_map(projects: list[dict]) -> dict[str, str]:
+    mapping = {}
+    for item in projects or []:
+        if isinstance(item, dict) and item.get("id"):
+            mapping[str(item["id"])] = str(
+                item.get("name") or item.get("id"))
+    return mapping
+
+
+def _unit_tile_html(seat: dict, index: int, project: dict | None) -> str:
+    state_name, icon, state_label, state_cls = _seat_meta(seat)
+    seat_id = str(seat.get("id") or "")
+    label = str(seat.get("label") or seat_id)
+    role_label = str(seat.get("role_label") or "Sem missão")
+    text = str(seat.get("text") or state_label)
+    model_text = _seat_model_text(seat.get("model"))
+    aria = (f"{label} ({seat_id}) · {role_label} · {state_label} · {text} "
+            "— abrir ficha")
+    typing = ""
+    if state_name in ("working", "dispatching"):
+        typing = ('<span class="v2-typing" aria-hidden="true">'
+                  '<span></span><span></span><span></span></span>')
+    model_html = (f'<span class="v2-unit-model" title="{_esc(model_text)}">'
+                  f'{_esc(model_text)}</span>' if model_text else "")
+    return (
+        f'<button type="button" class="v2-unit state-{_esc(state_name)}" '
+        f'data-v2-unit="{_esc(seat_id)}" data-seat-state="{_esc(state_name)}" '
+        f'data-v2-slot="{int(index)}" aria-haspopup="dialog" '
+        f'aria-controls="v2-unit-panel" aria-label="{_esc(aria)}">'
+        '<span class="v2-unit-top">'
+        f'<span class="v2-unit-id">{_esc(seat_id)}</span>'
+        f'<span class="v2-state-chip {state_cls}">'
+        f'<span aria-hidden="true">{_esc(icon)}</span> '
+        f'{_esc(state_label)}</span></span>'
+        f'<span class="v2-unit-role">{_esc(role_label)}</span>'
+        f'<span class="v2-unit-balloon">{_esc(text)}</span>'
+        f'{typing}{model_html}</button>')
+
+
+def _scene_list_html(seats: list[dict]) -> str:
     if not seats:
-        return ('<p class="v2-empty" data-v2-seats-empty>'
-                'Nenhuma unidade ativa nesta base.</p>')
+        return ('<ul class="v2-scene-list" id="v2-scene-list" '
+                'data-v2-scene-list hidden aria-label="Unidades em lista">'
+                '<li class="v2-empty">Nenhuma unidade para listar.</li></ul>')
     rows = []
     for seat in seats:
-        state_name = str(seat.get("state") or "idle")
-        icon, state_label, state_cls = _SEAT_STATE_META.get(
-            state_name, ("•", state_name, "is-idle"))
+        state_name, icon, state_label, state_cls = _seat_meta(seat)
         seat_id = str(seat.get("id") or "")
+        label = str(seat.get("label") or seat_id)
         role_label = str(seat.get("role_label") or "Sem missão")
         text = str(seat.get("text") or state_label)
         model_text = _seat_model_text(seat.get("model"))
-        model_html = (f'<span class="v2-seat-model" title="{_esc(model_text)}">'
+        model_html = (f'<span class="v2-list-model" title="{_esc(model_text)}">'
                       f'{_esc(model_text)}</span>' if model_text else "")
         rows.append(
-            f'<li class="v2-seat" data-v2-seat="{_esc(seat_id)}" '
+            f'<li class="v2-list-item" data-v2-list-item="{_esc(seat_id)}" '
             f'data-seat-state="{_esc(state_name)}">'
-            '<span class="v2-seat-head">'
-            f'<span class="v2-seat-id">{_esc(seat_id)}</span>'
+            '<span class="v2-list-head">'
+            f'<span class="v2-unit-id">{_esc(label)}</span>'
             f'<span class="v2-state-chip {state_cls}">'
             f'<span aria-hidden="true">{_esc(icon)}</span> '
             f'{_esc(state_label)}</span></span>'
-            f'<span class="v2-seat-role">{_esc(role_label)}</span>'
-            f'<span class="v2-seat-text">{_esc(text)}</span>'
-            f'{model_html}</li>')
-    return f'<ul class="v2-seat-list" data-v2-seat-list>{"".join(rows)}</ul>'
+            f'<span class="v2-list-role">{_esc(role_label)}</span>'
+            f'<span class="v2-list-text">{_esc(text)}</span>'
+            f'{model_html}'
+            f'<button type="button" class="v2-btn v2-btn-secondary" '
+            f'data-v2-list-open="{_esc(seat_id)}" '
+            f'aria-label="Abrir ficha de {_esc(seat_id)}">Abrir ficha</button>'
+            '</li>')
+    return ('<ul class="v2-scene-list" id="v2-scene-list" '
+            'data-v2-scene-list hidden aria-label="Unidades em lista">'
+            f'{"".join(rows)}</ul>')
+
+
+def _door_html(canonical_count: int) -> str:
+    count = max(0, int(canonical_count or 0))
+    return (
+        '<div class="v2-door is-pending" data-v2-door '
+        'data-v2-route-pending="/chamados" '
+        f'data-v2-door-count="{count}" '
+        'title="Porta dos chamados — a rota /chamados chega na F2">'
+        '<span class="v2-door-icon" aria-hidden="true">🚪</span>'
+        '<span class="v2-door-label">Porta dos chamados</span>'
+        f'<strong class="v2-door-count" data-v2-door-count-num>{count}'
+        '</strong>'
+        '<span class="v2-door-note">somente leitura</span>'
+        '</div>')
+
+
+def _lighting_label(lighting: str, paused: bool, configured: bool) -> str:
+    if not configured:
+        return "sem automação"
+    if paused or lighting == "off":
+        return "Luzes apagadas"
+    if lighting == "warn":
+        return "Luz de alerta"
+    if lighting == "dim":
+        return "Luz baixa"
+    return "Luz acesa"
+
+
+def _board_html(scene: dict | None, configured: bool) -> str:
+    if not configured:
+        return (
+            '<section class="v2-card v2-board" '
+            'data-v2-region="mission-board" '
+            'aria-labelledby="v2-board-title">'
+            '<div class="v2-board-head"><h3 id="v2-board-title">'
+            'Quadro de missões</h3></div>'
+            '<p class="v2-empty" data-v2-board-empty>'
+            'Sem automação configurada — sem missões para mostrar.</p>'
+            '</section>')
+    scene = scene if isinstance(scene, dict) else {}
+    program = scene.get("program") if isinstance(
+        scene.get("program"), dict) else {}
+    steps = [step for step in (program.get("steps") or [])
+             if isinstance(step, dict)]
+    waiting = bool(program.get("waiting"))
+    program_label = str(program.get("label") or "")
+    steps_html = []
+    for step in steps:
+        num = str(step.get("num") or "")
+        label = str(step.get("label") or "")
+        full = str(step.get("full") or label)
+        key = str(step.get("key") or "")
+        current = bool(step.get("current"))
+        cls = "v2-step is-current" if current else "v2-step"
+        aria = ' aria-current="step"' if current else ""
+        title = f"{num} {label} — {full}"
+        steps_html.append(
+            f'<li class="{cls}" data-v2-program-step="{_esc(num)}" '
+            f'data-program-key="{_esc(key)}" title="{_esc(title)}"{aria}>'
+            f'<span class="v2-step-num">{_esc(num)}</span>'
+            f'<span class="v2-step-label">{_esc(label)}</span></li>')
+    tasks_tv = scene.get("tasks_tv") if isinstance(
+        scene.get("tasks_tv"), dict) else {}
+    active = [item for item in (tasks_tv.get("active") or [])
+              if isinstance(item, dict)]
+    today = tasks_tv.get("today") if isinstance(
+        tasks_tv.get("today"), dict) else {}
+    queued = tasks_tv.get("queued")
+    if queued is None:
+        queued = today.get("queued") or 0
+    try:
+        total = int(today.get("total") or 0)
+        running = int(today.get("running") or 0)
+        done = int(today.get("done") or 0)
+        attention = int(today.get("attention") or 0)
+        queued_n = int(queued or 0)
+    except (TypeError, ValueError):
+        total = running = done = attention = queued_n = 0
+    active_html = "".join(
+        f'<li class="v2-board-task" data-v2-task="{_esc(item.get("mission_id"))}">'
+        f'<span class="v2-mono">{_esc(item.get("mission_id"))}</span> '
+        f'<span class="v2-chip">{_esc(item.get("role_label") or "Execução")}</span> '
+        f'<span class="v2-board-task-meta">{_esc(item.get("seat"))} · '
+        f'{_esc(item.get("state_label") or "Executando")}</span></li>'
+        for item in active[:3])
+    if not active_html:
+        active_html = ('<li class="v2-board-empty" data-v2-board-empty>'
+                       'Nenhuma missão em execução agora.</li>')
+    wait_text = ""
+    if waiting:
+        wait_text = ('<span class="v2-board-waiting" '
+                     'data-v2-program-waiting="true">aguardando</span>')
+    elif program_label:
+        wait_text = (f'<span class="v2-board-stage" data-v2-program-current>'
+                     f'etapa {_esc(program_label)}</span>')
+    steps_block = ""
+    if steps_html:
+        steps_block = (
+            '<ol class="v2-steps" data-v2-program-steps '
+            f'data-v2-program-waiting="{"true" if waiting else "false"}">'
+            f'{"".join(steps_html)}</ol>')
+    return (
+        '<section class="v2-card v2-board" '
+        'data-v2-region="mission-board" aria-labelledby="v2-board-title">'
+        '<div class="v2-board-head">'
+        '<h3 id="v2-board-title">Quadro de missões</h3>'
+        f'{wait_text}'
+        '<span class="v2-board-counts" data-v2-board-counts>'
+        f'Hoje {total} · execução {running} · concluídas {done} · '
+        f'atenção {attention} · fila {queued_n}</span>'
+        '</div>'
+        f'{steps_block}'
+        f'<ul class="v2-board-tasks" data-v2-board-tasks>'
+        f'{active_html}</ul>'
+        '</section>')
+
+
+def _unit_fields_html(seat: dict, project: dict | None) -> str:
+    state_name, icon, state_label, state_cls = _seat_meta(seat)
+    seat_id = str(seat.get("id") or "")
+    role_label = str(seat.get("role_label") or "Sem missão")
+    mission_id = str(seat.get("mission_id") or "")
+    mission_state = seat.get("mission_state")
+    mission_label = (_mission_state_label(mission_state)
+                     if mission_id else "Sem missão atual")
+    agent = str(seat.get("agent") or "")
+    model_text = _seat_model_text(seat.get("model"))
+    attempt = seat.get("attempt")
+    timeline = [entry for entry in (seat.get("timeline") or [])
+                if isinstance(entry, dict)]
+    last = timeline[0] if timeline else None
+    if last:
+        when = str(last.get("when") or "")
+        last_mission = str(last.get("mission_id") or "")
+        last_state = _mission_state_label(last.get("state"))
+        last_role = str(last.get("role_label") or "")
+        last_bits = []
+        if last_mission:
+            last_bits.append(f'<span class="v2-mono">{_esc(last_mission)}</span>')
+        last_bits.append(_esc(last_state))
+        if last_role:
+            last_bits.append(_esc(last_role))
+        activity_html = (
+            f'<time datetime="{_esc(when)}">{_esc(_fmt_local(when))}</time>'
+            f' · {" · ".join(last_bits)}')
+    else:
+        activity_html = "Sem atividade registrada."
+    mission_bits = [f'<span class="v2-mono">{_esc(mission_id)}</span>',
+                    _esc(mission_label)] if mission_id else []
+    if agent:
+        mission_bits.append(f'agente {_esc(agent)}')
+    mission_html = " · ".join(mission_bits) if mission_bits else "Sem missão atual"
+    model_bits = []
+    if model_text:
+        model_bits.append(f'<span class="v2-mono">{_esc(model_text)}</span>')
+    if attempt not in (None, ""):
+        model_bits.append(f'tentativa {_esc(attempt)}')
+    model_html = " · ".join(model_bits) if model_bits else "—"
+    project_line = ""
+    if project:
+        monogram = str(project.get("monogram") or "")
+        name = str(project.get("name") or project.get("id") or "")
+        label = f"{monogram} · {name}" if monogram else name
+        project_line = (
+            f'<div class="v2-field" data-v2-unit-field="base">'
+            '<span class="v2-field-label">Base</span>'
+            f'<span class="v2-field-value">{_esc(label)}</span></div>')
+    return (
+        project_line +
+        '<div class="v2-field" data-v2-unit-field="role">'
+        '<span class="v2-field-label">Papel</span>'
+        f'<span class="v2-field-value" data-v2-unit-role>'
+        f'{_esc(role_label)}</span></div>'
+        '<div class="v2-field" data-v2-unit-field="state">'
+        '<span class="v2-field-label">Estado</span>'
+        f'<span class="v2-field-value"><span class="v2-state-chip '
+        f'{state_cls}" data-v2-unit-state data-state="{_esc(state_name)}">'
+        f'<span aria-hidden="true">{_esc(icon)}</span> '
+        f'{_esc(state_label)}</span></span></div>'
+        '<div class="v2-field" data-v2-unit-field="mission">'
+        '<span class="v2-field-label">Missão atual</span>'
+        f'<span class="v2-field-value" data-v2-unit-mission>'
+        f'{mission_html}</span></div>'
+        '<div class="v2-field" data-v2-unit-field="model">'
+        '<span class="v2-field-label">Modelo</span>'
+        f'<span class="v2-field-value" data-v2-unit-model>'
+        f'{model_html}</span></div>'
+        '<div class="v2-field" data-v2-unit-field="activity">'
+        '<span class="v2-field-label">Última atividade</span>'
+        f'<span class="v2-field-value" data-v2-unit-activity>'
+        f'{activity_html}</span></div>')
+
+
+def _unit_context_html(seat: dict) -> str:
+    state_name = str(seat.get("state") or "idle")
+    mission_state = str(seat.get("mission_state") or "")
+    buttons = []
+    if state_name == "limited":
+        buttons.append(
+            '<button type="button" class="v2-btn v2-btn-warn" '
+            'data-v2-action-pending="/resume-mission" aria-disabled="true" '
+            'disabled title="Ação disponível na F2 (retomar missão limitada)">'
+            'Acordar</button>'
+            '<span class="v2-reason">Ação de retomar a missão chega na F2; '
+            'somente leitura agora.</span>')
+    if state_name == "dirty" or seat.get("dirty") or mission_state in (
+            "FAILED", "BLOCKED", "BLOCKED_LIMIT", "CLOSED_UNKNOWN"):
+        buttons.append(
+            '<button type="button" class="v2-btn v2-btn-secondary" '
+            'data-v2-action-pending="/chamados" aria-disabled="true" '
+            'disabled title="A rota /chamados chega na F2">'
+            'Ver chamado</button>'
+            '<span class="v2-reason">Chamados chega na F2; somente leitura '
+            'agora.</span>')
+    if not buttons:
+        return '<p class="v2-empty" data-v2-unit-context-empty>Sem ação ' \
+               'contextual pendente para esta unidade.</p>'
+    return "".join(buttons)
+
+
+def _unit_actions_html(seat: dict, project: dict | None) -> str:
+    seat_id = str(seat.get("id") or "")
+    mission_id = str(seat.get("mission_id") or "")
+    live_available = bool(seat.get("live_available") and mission_id)
+    if live_available:
+        session_btn = (
+            '<button type="button" class="v2-btn v2-btn-secondary" '
+            f'data-v2-session-open="{_esc(mission_id)}" '
+            f'data-v2-session-seat="{_esc(seat_id)}" '
+            'aria-expanded="false">Sessão ao vivo</button>')
+    else:
+        session_btn = (
+            '<button type="button" class="v2-btn v2-btn-secondary" '
+            'data-v2-session-open="" aria-disabled="true" disabled '
+            'title="Sem sessão registrada para esta unidade">'
+            'Sessão ao vivo</button>'
+            '<span class="v2-reason" data-v2-session-reason>'
+            'Sem sessão registrada para esta unidade.</span>')
+    dossier_btn = (
+        '<button type="button" class="v2-btn v2-btn-secondary" '
+        f'data-v2-dossier-open="{_esc(seat_id)}" '
+        'aria-expanded="false">Dossiê</button>')
+    return session_btn + dossier_btn
+
+
+def _unit_panel_html(project: dict | None, seats: list[dict]) -> str:
+    if project is None:
+        return (
+            '<div class="v2-panel-backdrop" data-v2-panel-backdrop hidden>'
+            '</div>'
+            '<aside id="v2-unit-panel" class="v2-unit-panel" role="dialog" '
+            'aria-modal="true" aria-labelledby="v2-unit-title" '
+            'data-v2-unit-panel hidden>'
+            '<div class="v2-panel-head"><div>'
+            '<p class="v2-panel-kicker" data-v2-unit-project>—</p>'
+            '<h2 id="v2-unit-title" data-v2-unit-title>Ficha da unidade</h2>'
+            '</div><button type="button" class="v2-panel-close" '
+            'data-v2-panel-close aria-label="Fechar ficha da unidade">✕'
+            '</button></div>'
+            '<div class="v2-panel-body"><p class="v2-empty">'
+            'Escolha uma base para abrir a ficha de uma unidade.</p>'
+            '</div></aside>')
+    monogram = str(project.get("monogram") or "")
+    name = str(project.get("name") or project.get("id") or "")
+    label = f"{monogram} · {name}" if monogram else name
+    if seats:
+        details = "".join(
+            f'<section class="v2-unit-detail" '
+            f'data-v2-unit-detail="{_esc(seat.get("id"))}" '
+            f'data-seat-state="{_esc(seat.get("state") or "idle")}" hidden>'
+            f'<div class="v2-unit-fields" data-v2-unit-fields>'
+            f'{_unit_fields_html(seat, project)}</div>'
+            f'<div class="v2-unit-context" data-v2-unit-context>'
+            f'{_unit_context_html(seat)}</div>'
+            f'<div class="v2-unit-actions" data-v2-unit-actions>'
+            f'{_unit_actions_html(seat, project)}</div>'
+            '<section class="v2-live-region" data-v2-session-region hidden '
+            'aria-label="Sessão ao vivo"></section>'
+            '<section class="v2-dossier-region" data-v2-dossier-region '
+            'hidden aria-label="Dossiê da unidade"></section>'
+            '</section>'
+            for seat in seats)
+        body = details
+    else:
+        body = ('<p class="v2-empty" data-v2-unit-empty>Nenhuma unidade '
+                'para abrir ficha nesta base.</p>')
+    return (
+        '<div class="v2-panel-backdrop" data-v2-panel-backdrop hidden></div>'
+        '<aside id="v2-unit-panel" class="v2-unit-panel" role="dialog" '
+        'aria-modal="true" aria-labelledby="v2-unit-title" '
+        'data-v2-unit-panel hidden>'
+        '<div class="v2-panel-head"><div>'
+        f'<p class="v2-panel-kicker" data-v2-unit-project>{_esc(label)}</p>'
+        '<h2 id="v2-unit-title" data-v2-unit-title>Ficha da unidade</h2>'
+        '</div><button type="button" class="v2-panel-close" '
+        'data-v2-panel-close aria-label="Fechar ficha da unidade">✕'
+        '</button></div>'
+        f'<div class="v2-panel-body">{body}</div>'
+        '</aside>')
+
+
+def _banners_html(project: dict | None, snapshot: dict | None,
+                  config: dict | None, paused: bool) -> str:
+    if project is None:
+        return ""
+    parts = []
+    hidden = "" if paused else " hidden"
+    parts.append(
+        f'<section class="v2-banner v2-banner-paused" '
+        f'data-v2-paused-banner role="status"{hidden}>'
+        '<div class="v2-banner-text"><strong>PAUSADA</strong>'
+        '<span>A fila está pausada; as luzes da central estão apagadas.'
+        '</span></div>'
+        '<button type="button" class="v2-btn v2-btn-warn" '
+        'data-v2-action-pending="/resume" aria-disabled="true" disabled '
+        'title="Ação disponível na F2 (mesma confirmação da Configuração)">'
+        'Ligar a central</button>'
+        '</section>')
+    if isinstance(config, dict) and config.get("config_error"):
+        parts.append(
+            '<section class="v2-banner v2-banner-warn" '
+            'data-v2-warning="config_error" role="status">'
+            '<div class="v2-banner-text"><strong>Configuração</strong>'
+            f'<span>{_esc(config.get("config_error"))}</span></div>'
+            '</section>')
+    caps = project.get("capabilities") or {}
+    if caps.get("automation") and snapshot is None:
+        parts.append(
+            '<section class="v2-banner v2-banner-error" '
+            'data-v2-read-error role="alert">'
+            '<div class="v2-banner-text"><strong>Leitura indisponível</strong>'
+            '<span>Não foi possível ler o estado desta base '
+            '(state_dir ausente ou ilegível).</span></div>'
+            '</section>')
+    return f'<div class="v2-banners" data-v2-fragment="banners">' \
+           f'{"".join(parts)}</div>'
+
+
+def _now_html(project: dict | None, canonical: dict, scene: dict | None,
+              snapshot: dict | None, configured: bool,
+              projects_map: dict[str, str]) -> str:
+    oldest = canonical.get("oldest") if isinstance(
+        canonical.get("oldest"), dict) else None
+    if oldest:
+        pid = str(oldest.get("project_id") or "")
+        pname = str(oldest.get("project_name") or projects_map.get(pid, pid))
+        kind_label = str(oldest.get("kind_label") or oldest.get("kind")
+                         or "Chamado")
+        title = str(oldest.get("title") or "Chamado pendente")
+        summary = str(oldest.get("summary") or "")
+        age = _age_text(oldest.get("age_seconds"))
+        severity = str(oldest.get("severity") or "warn").lower()
+        sev_cls = "danger" if severity == "danger" else "warn"
+        target_id = str(oldest.get("id") or "")
+        kind = str(oldest.get("kind") or "")
+        mission_id = str(oldest.get("mission_id") or "")
+        meta_bits = [_esc(pname)]
+        if mission_id:
+            meta_bits.append(f'<span class="v2-mono">{_esc(mission_id)}</span>')
+        call_inner = (
+            '<div class="v2-now-card-top">'
+            '<span class="v2-now-kicker">Chamado mais antigo</span>'
+            f'<span class="v2-chip sev-{sev_cls}">{_esc(kind_label)}</span>'
+            '</div>'
+            f'<h3 class="v2-now-card-title">{_esc(title)}</h3>'
+            f'<p class="v2-now-card-text">{_esc(summary)}</p>'
+            f'<p class="v2-now-card-meta">{" · ".join(meta_bits)}</p>'
+            '<div class="v2-now-card-foot">'
+            f'<span class="v2-now-age">{_esc(age)}</span>'
+            '<span class="v2-cta is-pending" data-v2-cta="atender" '
+            'data-v2-route-pending="/chamados" '
+            f'data-v2-target-id="{_esc(target_id)}" aria-disabled="true" '
+            'title="Chamados chega na F2">Atender</span>'
+            '</div>')
+        call_html = (
+            f'<article class="v2-now-card v2-call-card severity-{sev_cls}" '
+            f'data-v2-now-call="oldest" data-v2-call-id="{_esc(target_id)}" '
+            f'data-v2-call-kind="{_esc(kind)}">{call_inner}</article>')
+    else:
+        call_html = (
+            '<article class="v2-now-card v2-call-calm" '
+            'data-v2-now-call="calm">'
+            '<div class="v2-now-card-top">'
+            '<span class="v2-now-kicker">Chamado mais antigo</span>'
+            '<span class="v2-chip is-calm">em dia</span></div>'
+            '<p class="v2-now-card-text" data-v2-now-calm>'
+            'Nenhum chamado. A central está tranquila.</p></article>')
+
+    scene = scene if isinstance(scene, dict) else {}
+    seats = [seat for seat in (scene.get("seats") or [])
+             if isinstance(seat, dict)] if configured else []
+    active_seat = next(
+        (seat for seat in seats
+         if seat.get("state") in ("working", "dispatching")
+         and seat.get("mission_id")), None)
+    if active_seat:
+        state_name, state_icon, state_label, state_cls = _seat_meta(
+            active_seat)
+        mission_meta = []
+        role = str(active_seat.get("role_label") or "")
+        if role:
+            mission_meta.append(_esc(role))
+        seat_id = str(active_seat.get("id") or "")
+        if seat_id:
+            mission_meta.append(f'<span class="v2-mono">{_esc(seat_id)}</span>')
+        agent = str(active_seat.get("agent") or "")
+        if agent:
+            mission_meta.append(f'agente {_esc(agent)}')
+        mission_html = (
+            '<article class="v2-now-card" data-v2-now-mission="active">'
+            '<div class="v2-now-card-top">'
+            '<span class="v2-now-kicker">Missão em curso</span>'
+            f'<span class="v2-state-chip {state_cls}">'
+            f'<span aria-hidden="true">{_esc(state_icon)}</span> '
+            f'{_esc(state_label)}</span></div>'
+            f'<h3 class="v2-now-card-title v2-mono">'
+            f'{_esc(active_seat.get("mission_id"))}</h3>'
+            f'<p class="v2-now-card-meta">{" · ".join(mission_meta)}</p>'
+            f'<p class="v2-now-card-text">{_esc(active_seat.get("text") or "")}'
+            '</p></article>')
+    else:
+        active_task = None
+        tasks_today = scene.get("tasks_today") if isinstance(
+            scene.get("tasks_today"), dict) else {}
+        for item in tasks_today.get("items") or []:
+            if isinstance(item, dict) and item.get("state") in _ACTIVE_MISSION_STATES:
+                active_task = item
+                break
+        if active_task:
+            mission_id = str(active_task.get("mission_id") or "")
+            role = str(active_task.get("role_label") or "")
+            state_label = str(active_task.get("state_label")
+                              or _mission_state_label(active_task.get("state")))
+            seat_id = str(active_task.get("seat") or "")
+            meta = [part for part in (role, seat_id) if part]
+            mission_html = (
+                '<article class="v2-now-card" data-v2-now-mission="active">'
+                '<div class="v2-now-card-top">'
+                '<span class="v2-now-kicker">Missão em curso</span>'
+                f'<span class="v2-chip">{_esc(state_label)}</span></div>'
+                f'<h3 class="v2-now-card-title v2-mono">{_esc(mission_id)}</h3>'
+                f'<p class="v2-now-card-meta">{_esc(" · ".join(meta))}</p>'
+                '</article>')
+        else:
+            empty_msg = ("Nenhuma missão em curso." if configured
+                         else "Sem automação configurada nesta base.")
+            mission_html = (
+                '<article class="v2-now-card v2-now-empty" '
+                'data-v2-now-mission="empty">'
+                '<div class="v2-now-card-top">'
+                '<span class="v2-now-kicker">Missão em curso</span></div>'
+                f'<p class="v2-now-card-text">{_esc(empty_msg)}</p>'
+                '</article>')
+
+    results = snapshot.get("results") if isinstance(snapshot, dict) else None
+    latest = next((item for item in (results or [])
+                   if isinstance(item, dict)), None)
+    if latest:
+        when = str(latest.get("when") or "")
+        mission_id = str(latest.get("mission_id") or "")
+        verdict_line = str(latest.get("verdict_line") or "")
+        file_name = str(latest.get("file") or "")
+        delivery_html = (
+            '<article class="v2-now-card" data-v2-now-delivery="latest">'
+            '<div class="v2-now-card-top">'
+            '<span class="v2-now-kicker">Última entrega</span>'
+            f'<time datetime="{_esc(when)}">{_esc(_fmt_local(when))}</time>'
+            '</div>'
+            f'<h3 class="v2-now-card-title v2-mono">{_esc(mission_id)}</h3>'
+            f'<p class="v2-now-card-text">{_esc(verdict_line or "Resultado registrado")}</p>'
+            f'<p class="v2-now-card-meta v2-mono">{_esc(file_name)}</p>'
+            '</article>')
+    else:
+        empty_msg = ("Nenhuma entrega registrada." if configured
+                     else "Sem leitura de entregas (projeto sem automação).")
+        delivery_html = (
+            '<article class="v2-now-card v2-now-empty" '
+            'data-v2-now-delivery="empty">'
+            '<div class="v2-now-card-top">'
+            '<span class="v2-now-kicker">Última entrega</span></div>'
+            f'<p class="v2-now-card-text">{_esc(empty_msg)}</p>'
+            '</article>')
+    return (
+        '<section class="v2-card v2-now" data-v2-region="now" '
+        'aria-labelledby="v2-now-title">'
+        '<div class="v2-card-head"><h2 id="v2-now-title">Agora</h2>'
+        '<span class="v2-pill v2-pill-subtle">relance</span></div>'
+        '<div class="v2-now-grid">'
+        f'<div class="v2-now-col" data-v2-now-col="call">{call_html}</div>'
+        f'<div class="v2-now-col" data-v2-now-col="mission">'
+        f'{mission_html}</div>'
+        f'<div class="v2-now-col" data-v2-now-col="delivery">'
+        f'{delivery_html}</div>'
+        '</div></section>')
 
 
 def _scene_html(project: dict | None, snapshot: dict | None,
-                scene: dict | None) -> str:
+                scene: dict | None, canonical_count: int = 0) -> str:
     if project is None:
         return (
             '<section class="v2-card v2-scene" data-v2-region="scene" '
-            'data-v2-placeholder="scene" aria-labelledby="v2-scene-title">'
+            'data-v2-paused="false" data-v2-lighting="dim" '
+            'aria-labelledby="v2-scene-title">'
             '<div class="v2-card-head"><h2 id="v2-scene-title">Cena</h2>'
             '</div>'
             '<p class="v2-empty" data-v2-no-project>'
             'Escolha uma base no seletor acima para ver a cena e as '
             'unidades.</p></section>')
     configured = isinstance(snapshot, dict)
-    lighting = str((scene or {}).get("lighting") or "off")
-    paused = bool((scene or {}).get("paused"))
-    seats_count = len((scene or {}).get("seats") or []) if configured else 0
-    state_note = "PAUSADA · luzes apagadas" if paused else (
-        "ATIVA" if configured else "sem automação")
-    note = (
-        "Estrutura reservada para a cena isométrica e a faixa “Agora” "
-        "(F1). Abaixo, o estado real e somente leitura das unidades."
-        if configured else
-        "Projeto sem automação configurada; a cena ficará vazia.")
+    scene = scene if isinstance(scene, dict) else {}
+    seats = [seat for seat in (scene.get("seats") or [])
+             if isinstance(seat, dict)] if configured else []
+    lighting = str(scene.get("lighting") or "off")
+    paused = bool(scene.get("paused"))
+    paused_attr = "true" if paused else "false"
+    state_note = _lighting_label(lighting, paused, configured)
+    project_name = str(project.get("name") or project.get("id") or "")
+    if configured:
+        scene_note = ("Somente leitura · clique numa unidade para abrir a "
+                      "ficha.")
+        empty_msg = "Nenhuma unidade ativa nesta base."
+    elif (project.get("capabilities") or {}).get("automation"):
+        scene_note = ("Não foi possível ler o estado desta base — a cena "
+                      "aparece vazia, sem dados inventados.")
+        empty_msg = "Leitura do estado indisponível."
+    else:
+        scene_note = "Projeto sem automação configurada; a cena fica vazia."
+        empty_msg = "Projeto sem automação configurada — nenhuma unidade para exibir."
+    if seats:
+        units_html = "".join(
+            _unit_tile_html(seat, index, project)
+            for index, seat in enumerate(seats, start=1))
+    else:
+        units_html = (f'<p class="v2-empty" data-v2-seats-empty>'
+                      f'{_esc(empty_msg)}</p>')
+    svg_aria = f"Sala isométrica da base {project_name} — {state_note}"
     return (
         '<section class="v2-card v2-scene" data-v2-region="scene" '
-        'data-v2-placeholder="scene" '
-        f'data-v2-lighting="{_esc(lighting)}" '
-        f'data-v2-paused="{_esc("true" if paused else "false")}" '
-        f'data-v2-seat-count="{seats_count}" '
+        f'data-v2-lighting="{_esc(lighting)}" data-v2-paused="{paused_attr}" '
+        f'data-v2-seat-count="{len(seats)}" '
         'aria-labelledby="v2-scene-title">'
         '<div class="v2-card-head">'
-        '<h2 id="v2-scene-title">Cena da base</h2>'
-        f'<span class="v2-pill v2-pill-subtle">{_esc(state_note)}</span>'
+        '<div class="v2-card-title"><h2 id="v2-scene-title">Cena da base</h2>'
+        f'<span class="v2-pill v2-pill-subtle" data-v2-lighting-label>'
+        f'{_esc(state_note)}</span></div>'
+        '<button type="button" class="v2-btn v2-btn-secondary v2-list-toggle" '
+        'data-v2-list-toggle aria-expanded="false" '
+        'aria-controls="v2-scene-list">Ver em lista</button>'
         '</div>'
-        f'<p class="v2-placeholder-note">{_esc(note)}</p>'
-        f'{_seats_html(scene, configured)}'
+        f'<p class="v2-scene-note">{_esc(scene_note)}</p>'
+        '<div class="v2-stage" data-v2-scene-stage>'
+        '<svg class="v2-room-svg" viewBox="0 0 760 380" '
+        'preserveAspectRatio="xMidYMid meet" role="img" '
+        f'aria-label="{_esc(svg_aria)}">'
+        '<title>Sala isométrica da base</title>'
+        '<desc>Palco visual somente leitura; as unidades reais ficam nos '
+        'cartões sobre a sala.</desc>'
+        '<polygon class="v2-room-wall-l" points="40,190 380,30 380,110 40,270"/>'
+        '<polygon class="v2-room-wall-r" points="720,190 380,30 380,110 720,270"/>'
+        '<polygon class="v2-room-floor" points="380,30 720,190 380,350 40,190"/>'
+        '<polygon class="v2-room-rug" points="380,90 590,190 380,290 170,190"/>'
+        '<g class="v2-room-grid-lines">'
+        '<line x1="380" y1="60" x2="100" y2="190"/>'
+        '<line x1="380" y1="60" x2="660" y2="190"/>'
+        '<line x1="380" y1="330" x2="100" y2="190"/>'
+        '<line x1="380" y1="330" x2="660" y2="190"/>'
+        '<line x1="240" y1="125" x2="520" y2="125"/>'
+        '<line x1="190" y1="160" x2="570" y2="160"/>'
+        '<line x1="190" y1="220" x2="570" y2="220"/>'
+        '<line x1="240" y1="255" x2="520" y2="255"/>'
+        '</g>'
+        '<g class="v2-room-lamps">'
+        '<circle class="v2-lamp" cx="190" cy="110" r="26"/>'
+        '<circle class="v2-lamp" cx="570" cy="110" r="26"/>'
+        '<circle class="v2-lamp" cx="380" cy="190" r="34"/>'
+        '</g>'
+        '</svg>'
+        '<div class="v2-stage-overlay">'
+        '<div class="v2-stage-top">'
+        f'{_door_html(canonical_count)}'
+        '<span class="v2-lights" data-v2-lights role="img" '
+        f'aria-label="{_esc(state_note)}">'
+        '<span class="v2-lights-icon" aria-hidden="true">💡</span> '
+        f'{_esc(state_note)}</span>'
+        '</div>'
+        f'<div class="v2-units" data-v2-units>{units_html}</div>'
+        '</div>'
+        '</div>'
+        f'{_scene_list_html(seats)}'
         '</section>')
 
 
 def render_central(ctx: dict | None = None) -> str:
-    """Renderiza a casca v2 read-only com dados reais já coletados."""
+    """Renderiza a Central v2 (F1) read-only com dados reais já coletados."""
     ctx = ctx if isinstance(ctx, dict) else {}
     registry = ctx.get("registry") if isinstance(
         ctx.get("registry"), dict) else {}
     projects = registry.get("projects") if isinstance(
         registry.get("projects"), list) else []
-    project = ctx.get("project") if isinstance(ctx.get("project"), dict) else None
-    snapshot = ctx.get("snapshot") if isinstance(ctx.get("snapshot"), dict) else None
+    project = ctx.get("project") if isinstance(
+        ctx.get("project"), dict) else None
+    snapshot = ctx.get("snapshot") if isinstance(
+        ctx.get("snapshot"), dict) else None
     scene = ctx.get("scene") if isinstance(ctx.get("scene"), dict) else {}
     config = ctx.get("config") if isinstance(ctx.get("config"), dict) else None
+    canonical = ctx.get("canonical") if isinstance(
+        ctx.get("canonical"), dict) else None
+    if canonical is None:
+        canonical = canonical_chamados(
+            ctx.get("decisions") if isinstance(ctx.get("decisions"), list)
+            else [],
+            ctx.get("attention_items")
+            if isinstance(ctx.get("attention_items"), list) else [])
     try:
-        attention_count = max(0, int(ctx.get("attention_count") or 0))
+        canonical_count = max(
+            0, int(canonical.get("attention_count")
+                   or canonical.get("count") or 0))
     except (TypeError, ValueError):
-        attention_count = 0
+        canonical_count = 0
     try:
-        info_count = max(0, int(ctx.get("info_count") or 0))
+        info_count = max(0, int(canonical.get("info_count") or 0))
     except (TypeError, ValueError):
         info_count = 0
     generated_at = str(ctx.get("generated_at") or "")
     version = asset_version()
+    projects_map = _project_name_map(projects)
+    configured = isinstance(snapshot, dict)
 
     current_id = str(project.get("id") or "") if project else ""
     current_name = str(project.get("name") or current_id) if project else ""
     current_monogram = str(project.get("monogram") or "") if project else ""
-    paused = bool((scene or {}).get("paused")) if project is not None else False
+    paused = bool(scene.get("paused")) if project is not None else False
+    paused_attr = "true" if paused else "false"
     if project is None:
         paused_state = "unavailable"
         state_label = "SEM BASE"
@@ -732,10 +1543,10 @@ def render_central(ctx: dict | None = None) -> str:
         state_label = "● ATIVA"
         state_title = "Fila ativa — luzes acesas"
 
-    if attention_count:
+    if canonical_count:
         count_label = (
-            f"Chamados: {attention_count} "
-            f"{'precisa' if attention_count == 1 else 'precisam'} de atenção")
+            f"Chamados: {canonical_count} "
+            f"{'precisa' if canonical_count == 1 else 'precisam'} de atenção")
         badge_cls = "v2-hud-badge has-attention"
     else:
         count_label = "Chamados: nenhum chamado precisa de atenção"
@@ -755,12 +1566,32 @@ def render_central(ctx: dict | None = None) -> str:
     else:
         page_title = f"Central — {current_name}"
         heading = f"Central · {current_name}"
-        sub = ("Esqueleto v2 (F0) · somente leitura · dados reais das APIs "
-               "do painel.")
+        sub = "Somente leitura · dados reais do painel, atualizados sozinhos."
         eyebrow = (f"Central · Base {current_monogram}"
                    if current_monogram else "Central")
     options = _base_options(projects, current_id)
-    paused_attr = _esc(paused_state)
+    if project is not None:
+        seats = [seat for seat in (scene.get("seats") or [])
+                 if isinstance(seat, dict)] if configured else []
+        scene_html = (_scene_html(project, snapshot, scene, canonical_count)
+                      + _board_html(scene, configured))
+        now_html = _now_html(project, canonical, scene, snapshot, configured,
+                             projects_map)
+        banners_html = _banners_html(project, snapshot, config, paused)
+        panel_html = _unit_panel_html(project, seats)
+    else:
+        scene_html = (_scene_html(None, None, {}, canonical_count)
+                      + _board_html({}, False))
+        now_html = _now_html(None, canonical, {}, None, False, projects_map)
+        banners_html = ""
+        panel_html = _unit_panel_html(None, [])
+    projects_meta = "".join(
+        f'<span data-v2-project-meta data-project-id="{_esc(item.get("id"))}" '
+        f'data-project-name="{_esc(item.get("name") or item.get("id"))}" '
+        f'data-project-monogram="{_esc(item.get("monogram") or "")}" '
+        f'data-automation="{"true" if (item.get("capabilities") or {}).get("automation") else "false"}">'
+        '</span>'
+        for item in projects if isinstance(item, dict) and item.get("id"))
     return f"""<!doctype html>
 <html lang="pt-BR"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -769,9 +1600,9 @@ def render_central(ctx: dict | None = None) -> str:
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/v2/v2.css?v={version}">
-</head><body class="v2-body" data-page="central" data-v2-phase="F0" data-v2-version="{version}" data-project="{_esc(current_id)}">
+</head><body class="v2-body" data-page="central" data-v2-phase="F1" data-v2-version="{version}" data-project="{_esc(current_id)}" data-v2-refresh-ms="8000" data-v2-live-ms="1000">
 <a class="v2-skip" href="#v2-main">Pular para o conteúdo</a>
-<div class="v2-shell">
+<div class="v2-shell" data-v2-shell data-v2-paused="{paused_attr}">
 <header class="v2-hud" data-v2-region="hud">
  <div class="v2-hud-base">
   <form class="v2-base-form" method="get" action="/central">
@@ -780,21 +1611,28 @@ def render_central(ctx: dict | None = None) -> str:
    <noscript><button class="v2-btn" type="submit">Abrir</button></noscript>
   </form>
  </div>
- <div class="v2-hud-status">
-  <span class="{badge_cls}" data-v2-chamados data-v2-attention-count="{attention_count}" data-v2-info-count="{info_count}" role="status" aria-label="{_esc(count_label)}" title="{_esc(count_label)}"><span class="v2-ico" aria-hidden="true">🔔</span> <span class="v2-hud-badge-label">Chamados</span> <strong class="v2-badge-num">{attention_count}</strong></span>
-  <span class="v2-pill v2-pill-state state-{paused_attr}" data-v2-paused="{paused_attr}" title="{_esc(state_title)}">{_esc(state_label)}</span>
+ <div class="v2-hud-status" data-v2-fragment="hud-status">
+  <span class="{badge_cls}" data-v2-chamados data-v2-canonical-count="{canonical_count}" data-v2-attention-count="{canonical_count}" data-v2-info-count="{info_count}" role="status" aria-label="{_esc(count_label)}" title="{_esc(count_label)}"><span class="v2-ico" aria-hidden="true">🔔</span> <span class="v2-hud-badge-label">Chamados</span> <strong class="v2-badge-num">{canonical_count}</strong></span>
+  <span class="v2-pill v2-pill-state state-{paused_state}" data-v2-paused="{paused_state}" title="{_esc(state_title)}">{_esc(state_label)}</span>
   {info_note}
  </div>
- {_usage_html(config if project is not None else None)}
+ <div class="v2-hud-usage-wrap" data-v2-fragment="usage">{_usage_html(config if project is not None else None)}</div>
+ <span class="v2-conn" id="v2-conn" data-v2-conn data-state="online" role="status" aria-live="polite"><span class="v2-conn-dot" aria-hidden="true"></span><span data-v2-conn-label>Ao vivo</span><span class="v2-conn-sep" aria-hidden="true"> · </span><span data-v2-last-updated data-datetime="{_esc(generated_at)}">atualizado {_esc(_fmt_local(generated_at))}</span></span>
 </header>
-{_rail_html(current_id, attention_count)}
+{_rail_html(current_id, canonical_count)}
 <main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
  <header class="v2-page-head">
   <p class="v2-eyebrow">{_esc(eyebrow)}</p>
   <h1>{_esc(heading)}</h1>
   <p class="v2-sub">{_esc(sub)}</p>
  </header>
- {_scene_html(project, snapshot, scene)}
+ <div class="v2-fragment-banners" data-v2-fragment="banners-wrap">{banners_html}</div>
+ <div class="v2-central-main" data-v2-central-main>
+  <div class="v2-fragment v2-fragment-scene" data-v2-fragment="scene">{scene_html}</div>
+  <div class="v2-fragment v2-fragment-now" data-v2-fragment="now">{now_html}</div>
+ </div>
+ {panel_html}
+ <div class="v2-projects-meta" data-v2-projects-data hidden>{projects_meta}</div>
 </main>
 </div>
 <script src="/static/v2/v2.js?v={version}" defer></script>
