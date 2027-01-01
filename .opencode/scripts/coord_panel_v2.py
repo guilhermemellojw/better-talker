@@ -141,11 +141,6 @@ INVENTORY = {
             "query": ["project"],
             "note": "Central v2 (canônico). /index.html alias.",
         },
-        "/legado": {
-            "status": "legado read-only (1 versão)",
-            "query": ["project"],
-            "note": "UI antiga preservada sem links na UI nova",
-        },
         "/index.html": {"status": "legado", "note": "alias de /"},
         "/hoje": {"status": "302 -> /", "note": "redirect temporário"},
         "/projetos": {"status": "legado", "note": "lista de bases"},

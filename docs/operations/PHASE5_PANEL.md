@@ -707,3 +707,18 @@ Mobile/PWA:
 - Manifest v2 (shortcuts Central/Chamados/Missões/Arquivo). SW `bt-panel-v2-*` cacheia só casca/assets versionados (`/static/v2/*`, `/static/panel.*`, manifest/icon/offline); **nunca** `/api/*` nem POST/estado sensível. Navegação: network-first com fallback `/offline`.
 
 Validação: 11 suítes + `test_coord_panel_v2.py` (130). CI verde.
+
+## Painel v2 — F7 `ux/panel-v2-cleanup` (limpeza final, 2027-01-01)
+
+Pré-condição: F6 deployado/smoke PASS em `origin/main=0efadfe2` (invariantes confirmados).
+
+Removido:
+- rota `/legado` e `_legacy_home()` (UI antiga inacessível após cutover).
+- renderers mortos: `_render_overview_page`, `_render_attention_page`, `_render_history_page`, `_render_project_page` (sem consumidores; /projetos usa `_render_projects_page`).
+- testes de UI legada substituídos por cobertura v2 (mantida cobertura de /api/* e POSTs).
+
+Mantido:
+- `/` Central v2 canônica; `/central` alias; redirects 302 F6; `/projetos` (lista Bases compatível) e `/projetos/<id>` (Central v2); `/api/*`, todos os POSTs, helpers snapshot/decisões/ação; `/static/panel.*` (consumidor real: /projetos); PWA/manifest/sw/offline/icon.
+- `_history_summary` preservado (usado por v2).
+
+Estado final: sem `/legado`, sem vazamento de UI antiga em `/`.

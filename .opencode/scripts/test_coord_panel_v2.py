@@ -1697,9 +1697,9 @@ class V2CutoverF6ExtraTest(unittest.TestCase):
         self.assertEqual(inv["/historico"]["status"], "302 -> /arquivo")
         self.assertEqual(inv["/hoje"]["status"], "302 -> /")
 
-    def test_legacy_page_present(self):
+    def test_legacy_page_absent(self):
         inv = coord_panel_v2.INVENTORY["get_routes"]
-        self.assertIn("/legado", inv)
+        self.assertNotIn("/legado", inv)
 
 
 class V2AssetsAndCspTest(unittest.TestCase):
@@ -2279,7 +2279,7 @@ class V2CutoverF6Test(unittest.TestCase):
         self.assertIn("302", inv["/atencao"]["status"])
         self.assertIn("302", inv["/historico"]["status"])
         self.assertIn("302", inv["/agentes"]["status"])
-        self.assertIn("legado", inv["/legado"]["status"].lower())
+        self.assertNotIn("/legado", inv)
 
     def test_bottom_nav_present(self):
         ctx = {"registry":{"projects":[{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}}],"default_project":"bt"},"project":{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}},"snapshot":None,"scene":{"paused":False,"seats":[],"projects":[]},"config":None,"canonical":coord_panel_v2.canonical_chamados([],[]),"attention_count":0,"info_count":0,"generated_at":"2027-01-01T12:00:00+00:00"}
@@ -2664,14 +2664,13 @@ class V2HttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
 
     def test_legacy_routes_and_assets_unchanged(self):
-        # F6 cutover: / e /central são v2; legados redirecionam; /legado preserva UI antiga.
-        for path in ("/projetos", "/legado"):
-            status, headers, body = self.get(path)
-            self.assertEqual(status, 200, path)
-            self.assertIn("Central", body, path)
-            self.assertNotIn("data-v2-version", body, path)
-            self.assertNotIn("/static/v2/", body, path)
-            self.assertNotIn("content-security-policy", headers, path)
+        # F7: /legado removido; /projetos mantém lista Bases compatível (legado).
+        status, headers, body = self.get("/projetos")
+        self.assertEqual(status, 200)
+        self.assertIn("Central", body)
+        self.assertNotIn("data-v2-version", body)
+        status, _, body = self.get("/legado")
+        self.assertEqual(status, 404)
         # /projetos/<id> compatível => Central v2 daquela base
         for path in ("/projetos/bt", "/projetos/ha"):
             status, headers, body = self.get(path)
