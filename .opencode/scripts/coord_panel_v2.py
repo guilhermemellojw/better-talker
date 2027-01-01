@@ -1,13 +1,23 @@
 #!/usr/bin/env python3
-"""Painel Better Talker v2 — Central F1/F1.1 (experimental, somente leitura).
+"""Painel Better Talker v2 — Central F1/F1.1 + Chamados F2 (experimental).
 
 Rotas desta fatia:
 
     GET /central?project=<id>       Central v2 read-only (dados reais)
+    GET /chamados?project=<id>      Chamados globais + Briefing (F2)
     GET /static/v2/v2.css?v=<hash>  asset versionado (Cache-Control: no-store)
     GET /static/v2/v2.js?v=<hash>   asset versionado (Cache-Control: no-store)
 
-Contratos F1/F1.1 (read-only; sem POST/FAB Mentor ainda):
+Contratos F2 (Briefing/ações só com gesto + endpoints existentes):
+- `render_chamados` usa `canonical_chamados` (sem info), seções Agora /
+  Aguardando / Avisos, filtros por tipo/base, limite + "Ver mais", âncoras
+  estáveis `#<id-estavel>`; `INVENTORY["briefing_actions"]` mapeia kinds a
+  POSTs reais, confirmação, erro real, HOLD (GET de reconciliação, sem
+  reenvio automático), obsoleto e `allowed=false`.
+- Ações explícitas da Central (Acordar/Ver chamado/Ligar a central) passam a
+  apontar aos Chamados ou ao POST /resume com confirmação única.
+
+Contratos F1/F1.1 (Central read-only; sem FAB Mentor ainda):
 - Este módulo NÃO importa `coord_panel` (evita ciclo). A cola mínima em
   `coord_panel.py` coleta snapshot/overview/scene/config com as funções
   existentes e entrega um contexto pronto para `render_central(ctx)`.
@@ -24,14 +34,14 @@ Contratos F1/F1.1 (read-only; sem POST/FAB Mentor ainda):
   (sem canvas/rAF); pausa congela tudo; `prefers-reduced-motion` desliga
   animação/typing; refresh compara estados, aplica `v2-seat-changed`/
   `v2-delivery-changed` e anuncia só mudanças reais via `#v2-announcer`.
-- Faixa "Agora": chamado mais antigo (CTA Atender pendente de rota até F2),
+- Faixa "Agora": chamado mais antigo (CTA Atender → `/chamados#<id>`),
   missão em curso e última entrega; estados calmo/rodando/pausado/limitado/
   erro/sem base/sem conexão.
 - Ficha da unidade (painel/sheet) read-only com papel, estado, missão,
   modelo, última atividade, Sessão ao vivo (`GET /api/session`, 1s enquanto
   aberta e visível) e Dossiê (`GET /api/seat-dossier`); Esc fecha, foco
-  preso/devolvido. Ações contextuais (Acordar/Ver chamado/Ligar a central)
-  ficam desabilitadas com motivo até F2.
+  preso/devolvido. Ações contextuais (Acordar/Ver chamado) apontam ao
+  chamado correspondente; Ligar a central usa POST /resume com confirmação.
 - HTML v2 sem CSS/JS inline: apenas `/static/v2/v2.css` e
   `/static/v2/v2.js` (versão por hash) + CSP restritiva em
   `SECURITY_HEADERS`. Refresh de 8s busca `GET /central?project=` (mesmo
@@ -88,9 +98,15 @@ INVENTORY = {
     "base_commit": "58b698fafa86bbfb2ebd47a4b8cfe1cc16956c99",
     "get_routes": {
         "/central": {
-            "status": "v2-F0 experimental",
+            "status": "v2-F1 experimental",
             "query": ["project"],
-            "note": "shell v2 somente leitura; lazy import de coord_panel_v2",
+            "note": "Central v2 read-only (HUD/cena/animações/Faixa Agora)",
+        },
+        "/chamados": {
+            "status": "v2-F2 experimental",
+            "query": ["project", "base"],
+            "note": "lista global (todas as bases) + Briefing; canonical_chamados; "
+                    "filtro ?project=/base= opcional; âncora #<id-estavel>",
         },
         "/": {
             "status": "legado",
@@ -464,6 +480,84 @@ INVENTORY = {
         "paused": "scene.paused (/api/scene) ou snapshot.paused",
         "usage": "config_status.daily_usage (percent/level/usage/limits)",
     },
+    "briefing_actions": {
+        "formato": "POST application/x-www-form-urlencoded, campo project "
+                   "obrigatório, Accept: application/json + "
+                   "X-Requested-With: fetch; só endpoints de post_routes",
+        "consequencias": "texto derivado do tipo/ação real: 'Se você aceitar…' "
+                         "e 'Se reter…'; sem efeito inventado",
+        "confirmacao": "toda ação forte pede confirmação explícita mostrando "
+                       "o efeito; botão desabilita durante POST (anti-duplo)",
+        "resultado": "sucesso -> cartão sai + toast + link Ver no diário "
+                     "(/historico); erro -> erro real; timeout/5xx/rede -> "
+                     "HOLD explícito + reconciliação via GET (sem reenvio "
+                     "automático); item sumido -> já resolvido",
+        "allowed_false": "sem formulário; mostra motivo de somente leitura "
+                         "(capabilities.actions=false ou item.read_only)",
+        "proposal": {
+            "approve": {"method": "POST", "path": "/approve",
+                        "fields": ["project", "file"], "confirm": True},
+        },
+        "mentor_intent": {
+            "forward": {"method": "POST", "path": "/mentor-forward",
+                        "fields": ["project", "intent_id"], "confirm": True},
+        },
+        "question": {
+            "reply_question": {
+                "method": "POST", "path": "/reply-question",
+                "fields": ["project", "mission_id", "session_id", "form_id",
+                           "campos dinâmicos de target.fields"],
+                "confirm": True,
+            },
+            "interrupt_question": {
+                "method": "POST", "path": "/interrupt-question",
+                "fields": ["project", "mission_id", "session_id", "form_id"],
+                "confirm": True,
+            },
+        },
+        "merge_pr": {
+            "merge": {"method": "POST", "path": "/merge",
+                      "fields": ["project", "pr_url"], "confirm": True},
+            "close_pr": {
+                "method": "POST", "path": "/close-pr",
+                "fields": ["project", "pr_url"], "confirm": True,
+                "note": "endpoint real, mas fora de actions[] do tipo "
+                        "merge_pr; não é oferecido como ação do Briefing",
+            },
+        },
+        "dirty_worktree": {
+            "reconcile": {
+                "method": None, "path": None,
+                "note": "sem POST de reconciliação no painel; só orientação "
+                        "manual com target.reconcile_command",
+            },
+        },
+        "config_alert": {
+            "paused": {
+                "resume": {"method": "POST", "path": "/resume",
+                           "fields": ["project"], "confirm": True,
+                           "note": "mesma função lógica de /central e F5"},
+            },
+            "dev_window": {"note": "informativo operacional; sem ação"},
+            "coordinator_auto_answer": {"note": "AUTO-12; sem ação"},
+            "config_error": {"note": "configuração inválida; sem ação"},
+            "default_model_ref": {
+                "note": "severidade info; nunca entra no contador canônico"},
+        },
+        "model_limited": {
+            "resume": {"method": "POST", "path": "/resume-mission",
+                       "fields": ["project", "mission_id"], "confirm": True},
+            "discard": {"method": "POST", "path": "/discard-mission",
+                        "fields": ["project", "mission_id", "reason"],
+                        "confirm": True},
+        },
+        "escalation": {
+            "merge": {"method": "POST", "path": "/merge",
+                      "fields": ["project", "pr_url"], "confirm": True,
+                      "note": "apenas quando há pr_url; se não houver, "
+                              "orientação manual sem POST"},
+        },
+    },
     "animation_states": {
         "typing": "seat.state=working (missão ativa RUNNING) — digitação, "
                   "monitor ativo, luz da mesa e badge de estágio",
@@ -570,15 +664,22 @@ def _base_options(projects: list[dict], current_id: str) -> str:
     return "".join(options)
 
 
-def _rail_html(project_id: str, attention_count: int) -> str:
+def _rail_html(project_id: str, attention_count: int,
+               active: str = "central") -> str:
     query = f"?project={urllib.parse.quote(project_id)}" if project_id else ""
     count_html = ""
     if attention_count:
         count_html = (f'<span class="v2-rail-count" '
                       f'data-v2-rail-attention>{attention_count}</span>')
+    chamados_cls = "v2-rail-link v2-rail-chamados" + (
+        " is-active" if active == "chamados" else "")
+    chamados_aria = ' aria-current="page"' if active == "chamados" else ""
+    chamados_html = (
+        f'<a class="{chamados_cls}" href="/chamados" '
+        f'data-v2-route="/chamados"{chamados_aria}>Chamados '
+        f'{count_html}</a>')
     pending = [
         ("/missoes", "Missões", "F3"),
-        ("/chamados", "Chamados", "F2"),
         ("/arquivo", "Arquivo", "F4"),
         ("/inteligencia", "Inteligência", "F5"),
     ]
@@ -586,15 +687,16 @@ def _rail_html(project_id: str, attention_count: int) -> str:
         f'<span class="v2-rail-link is-pending" '
         f'data-v2-route-pending="{_esc(route)}" aria-disabled="true" '
         f'title="Disponível na fatia {_esc(phase)}">'
-        f'{_esc(label)}'
-        f'{" " + count_html if route == "/chamados" and count_html else ""}'
-        '</span>'
+        f'{_esc(label)}</span>'
         for route, label, phase in pending)
+    central_cls = "v2-rail-link" + (
+        " is-active" if active == "central" else "")
+    central_aria = ' aria-current="page"' if active == "central" else ""
     return (
         '<nav class="v2-rail" aria-label="Navegação principal">'
-        f'<a class="v2-rail-link is-active" href="/central{_esc(query)}" '
-        'aria-current="page">Central</a>'
-        f'{pending_html}</nav>')
+        f'<a class="{central_cls}" href="/central{_esc(query)}"'
+        f'{central_aria}>Central</a>'
+        f'{chamados_html}{pending_html}</nav>')
 
 
 def _usage_html(config: dict | None) -> str:
@@ -1037,6 +1139,20 @@ def canonical_chamados(decisions: list[dict] | None = None,
         entry["_v2_source"] = "attention"
         items.append(entry)
         attention_only += 1
+    # IDs de decisions não são prefixados pela base; se duas bases tiverem
+    # ids iguais, o identificador estável global recebe o prefixo do projeto.
+    raw_counts: dict[str, int] = {}
+    for item in items:
+        raw_id = str(item.get("id") or "")
+        raw_counts[raw_id] = raw_counts.get(raw_id, 0) + 1
+    for item in items:
+        raw_id = str(item.get("id") or "")
+        pid = str(item.get("project_id") or "")
+        if raw_counts.get(raw_id, 0) > 1 and pid and not raw_id.startswith(
+                pid + ":"):
+            item["stable_id"] = f"{pid}:{raw_id}"
+        else:
+            item["stable_id"] = raw_id
     by_project: dict[str, int] = {}
     for item in items:
         pid = str(item.get("project_id") or "")
@@ -1167,13 +1283,12 @@ def _door_html(canonical_count: int, paused: bool = False) -> str:
     cls = "v2-door is-pending" + (" has-attention" if pulse else "")
     pulse_ring = ('<span class="v2-door-pulse" aria-hidden="true"></span>'
                   if pulse else "")
-    title = ("Porta dos chamados — a rota /chamados chega na F2")
+    title = "Abrir Chamados — contagem global de atenção real"
     if count > 0 and paused:
-        title = ("Porta dos chamados (pulso congelado: fila pausada) — "
-                 "a rota /chamados chega na F2")
+        title = "Abrir Chamados (pulso congelado: fila pausada)"
     return (
-        f'<div class="{cls}" data-v2-door '
-        'data-v2-route-pending="/chamados" '
+        f'<a class="{cls}" href="/chamados" data-v2-door '
+        'data-v2-route="/chamados" '
         f'data-v2-door-count="{count}" '
         f'data-v2-door-pulse="{"true" if pulse else "false"}" '
         f'title="{_esc(title)}">'
@@ -1182,8 +1297,8 @@ def _door_html(canonical_count: int, paused: bool = False) -> str:
         '<span class="v2-door-label">Porta dos chamados</span>'
         f'<strong class="v2-door-count" data-v2-door-count-num>{count}'
         '</strong>'
-        '<span class="v2-door-note">somente leitura</span>'
-        '</div>')
+        '<span class="v2-door-note">abrir</span>'
+        '</a>')
 
 
 def _lighting_label(lighting: str, paused: bool, configured: bool) -> str:
@@ -1381,27 +1496,28 @@ def _unit_fields_html(seat: dict, project: dict | None) -> str:
         f'{activity_html}</span></div>')
 
 
-def _unit_context_html(seat: dict) -> str:
+def _unit_context_html(seat: dict, *, acordar_href: str = "",
+                       ver_chamado_href: str = "") -> str:
     state_name = str(seat.get("state") or "idle")
     mission_state = str(seat.get("mission_state") or "")
     buttons = []
     if state_name == "limited":
-        buttons.append(
-            '<button type="button" class="v2-btn v2-btn-warn" '
-            'data-v2-action-pending="/resume-mission" aria-disabled="true" '
-            'disabled title="Ação disponível na F2 (retomar missão limitada)">'
-            'Acordar</button>'
-            '<span class="v2-reason">Ação de retomar a missão chega na F2; '
-            'somente leitura agora.</span>')
+        if acordar_href:
+            buttons.append(
+                f'<a class="v2-btn v2-btn-warn" href="{_esc(acordar_href)}" '
+                'data-v2-action="open-chamado">Acordar</a>')
+        else:
+            buttons.append(
+                '<button type="button" class="v2-btn v2-btn-warn" '
+                'aria-disabled="true" disabled '
+                'title="Sem chamado de missão limitada associado">'
+                'Acordar</button>')
     if state_name == "dirty" or seat.get("dirty") or mission_state in (
             "FAILED", "BLOCKED", "BLOCKED_LIMIT", "CLOSED_UNKNOWN"):
+        href = ver_chamado_href or "/chamados"
         buttons.append(
-            '<button type="button" class="v2-btn v2-btn-secondary" '
-            'data-v2-action-pending="/chamados" aria-disabled="true" '
-            'disabled title="A rota /chamados chega na F2">'
-            'Ver chamado</button>'
-            '<span class="v2-reason">Chamados chega na F2; somente leitura '
-            'agora.</span>')
+            f'<a class="v2-btn v2-btn-secondary" href="{_esc(href)}" '
+            'data-v2-action="open-chamado">Ver chamado</a>')
     if not buttons:
         return '<p class="v2-empty" data-v2-unit-context-empty>Sem ação ' \
                'contextual pendente para esta unidade.</p>'
@@ -1433,7 +1549,30 @@ def _unit_actions_html(seat: dict, project: dict | None) -> str:
     return session_btn + dossier_btn
 
 
-def _unit_panel_html(project: dict | None, seats: list[dict]) -> str:
+def _chamado_href_for_seat(seat: dict, canonical_items: list[dict] | None,
+                           kind: str) -> str:
+    if not canonical_items:
+        return ""
+    seat_id = str(seat.get("id") or "")
+    mission_id = str(seat.get("mission_id") or "")
+    for item in canonical_items:
+        if not isinstance(item, dict) or item.get("kind") != kind:
+            continue
+        target = item.get("target") if isinstance(item.get("target"), dict) else {}
+        if kind == "model_limited" and mission_id and (
+                str(target.get("mission_id") or "") == mission_id
+                or str(item.get("id") or "").endswith(mission_id)):
+            return "/chamados#" + urllib.parse.quote(
+                str(item.get("stable_id") or item.get("id") or ""), safe="")
+        if kind == "dirty_worktree" and seat_id and (
+                str(target.get("seat") or "") == seat_id):
+            return "/chamados#" + urllib.parse.quote(
+                str(item.get("stable_id") or item.get("id") or ""), safe="")
+    return ""
+
+
+def _unit_panel_html(project: dict | None, seats: list[dict],
+                     canonical_items: list[dict] | None = None) -> str:
     if project is None:
         return (
             '<div class="v2-panel-backdrop" data-v2-panel-backdrop hidden>'
@@ -1454,23 +1593,30 @@ def _unit_panel_html(project: dict | None, seats: list[dict]) -> str:
     name = str(project.get("name") or project.get("id") or "")
     label = f"{monogram} · {name}" if monogram else name
     if seats:
-        details = "".join(
-            f'<section class="v2-unit-detail" '
-            f'data-v2-unit-detail="{_esc(seat.get("id"))}" '
-            f'data-seat-state="{_esc(seat.get("state") or "idle")}" hidden>'
-            f'<div class="v2-unit-fields" data-v2-unit-fields>'
-            f'{_unit_fields_html(seat, project)}</div>'
-            f'<div class="v2-unit-context" data-v2-unit-context>'
-            f'{_unit_context_html(seat)}</div>'
-            f'<div class="v2-unit-actions" data-v2-unit-actions>'
-            f'{_unit_actions_html(seat, project)}</div>'
-            '<section class="v2-live-region" data-v2-session-region hidden '
-            'aria-label="Sessão ao vivo"></section>'
-            '<section class="v2-dossier-region" data-v2-dossier-region '
-            'hidden aria-label="Dossiê da unidade"></section>'
-            '</section>'
-            for seat in seats)
-        body = details
+        details = []
+        for seat in seats:
+            acordar = _chamado_href_for_seat(
+                seat, canonical_items, "model_limited")
+            ver_chamado = _chamado_href_for_seat(
+                seat, canonical_items, "dirty_worktree")
+            context_html = _unit_context_html(
+                seat, acordar_href=acordar, ver_chamado_href=ver_chamado)
+            details.append(
+                f'<section class="v2-unit-detail" '
+                f'data-v2-unit-detail="{_esc(seat.get("id"))}" '
+                f'data-seat-state="{_esc(seat.get("state") or "idle")}" hidden>'
+                f'<div class="v2-unit-fields" data-v2-unit-fields>'
+                f'{_unit_fields_html(seat, project)}</div>'
+                f'<div class="v2-unit-context" data-v2-unit-context>'
+                f'{context_html}</div>'
+                f'<div class="v2-unit-actions" data-v2-unit-actions>'
+                f'{_unit_actions_html(seat, project)}</div>'
+                '<section class="v2-live-region" data-v2-session-region hidden '
+                'aria-label="Sessão ao vivo"></section>'
+                '<section class="v2-dossier-region" data-v2-dossier-region '
+                'hidden aria-label="Dossiê da unidade"></section>'
+                '</section>')
+        body = "".join(details)
     else:
         body = ('<p class="v2-empty" data-v2-unit-empty>Nenhuma unidade '
                 'para abrir ficha nesta base.</p>')
@@ -1502,9 +1648,14 @@ def _banners_html(project: dict | None, snapshot: dict | None,
         '<span>A fila está pausada; as luzes da central estão apagadas.'
         '</span></div>'
         '<button type="button" class="v2-btn v2-btn-warn" '
-        'data-v2-action-pending="/resume" aria-disabled="true" disabled '
-        'title="Ação disponível na F2 (mesma confirmação da Configuração)">'
-        'Ligar a central</button>'
+        'data-v2-post-url="/resume" '
+        f'data-v2-post-project="{_esc(str(project.get("id") or ""))}" '
+        'data-v2-confirm-text="Retomar a fila? O arquivo PAUSED será '
+        'removido e novas missões poderão iniciar; ação registrada no diário '
+        'via /resume." '
+        'data-v2-effect="A fila volta a despachar; nenhuma missão é '
+        'enfileirada por esta ação, que usa o endpoint existente /resume." '
+        'data-v2-action-label="Ligar a central">Ligar a central</button>'
         '</section>')
     if isinstance(config, dict) and config.get("config_error"):
         parts.append(
@@ -1541,7 +1692,7 @@ def _now_html(project: dict | None, canonical: dict, scene: dict | None,
         age = _age_text(oldest.get("age_seconds"))
         severity = str(oldest.get("severity") or "warn").lower()
         sev_cls = "danger" if severity == "danger" else "warn"
-        target_id = str(oldest.get("id") or "")
+        target_id = str(oldest.get("stable_id") or oldest.get("id") or "")
         kind = str(oldest.get("kind") or "")
         mission_id = str(oldest.get("mission_id") or "")
         meta_bits = [_esc(pname)]
@@ -1557,10 +1708,10 @@ def _now_html(project: dict | None, canonical: dict, scene: dict | None,
             f'<p class="v2-now-card-meta">{" · ".join(meta_bits)}</p>'
             '<div class="v2-now-card-foot">'
             f'<span class="v2-now-age">{_esc(age)}</span>'
-            '<span class="v2-cta is-pending" data-v2-cta="atender" '
-            'data-v2-route-pending="/chamados" '
-            f'data-v2-target-id="{_esc(target_id)}" aria-disabled="true" '
-            'title="Chamados chega na F2">Atender</span>'
+            f'<a class="v2-cta" href="/chamados#'
+            f'{urllib.parse.quote(target_id, safe="") if target_id else ""}" '
+            'data-v2-cta="atender" data-v2-route="/chamados" '
+            f'data-v2-target-id="{_esc(target_id)}">Atender</a>'
             '</div>')
         call_html = (
             f'<article class="v2-now-card v2-call-card severity-{sev_cls}" '
@@ -1897,7 +2048,8 @@ def render_central(ctx: dict | None = None) -> str:
         now_html = _now_html(project, canonical, scene, snapshot, configured,
                              projects_map)
         banners_html = _banners_html(project, snapshot, config, paused)
-        panel_html = _unit_panel_html(project, seats)
+        panel_html = _unit_panel_html(
+            project, seats, canonical.get("items") or [])
     else:
         scene_html = (_scene_html(None, None, {}, canonical_count)
                       + _board_html({}, False, False))
@@ -1931,7 +2083,7 @@ def render_central(ctx: dict | None = None) -> str:
   </form>
  </div>
  <div class="v2-hud-status" data-v2-fragment="hud-status">
-  <span class="{badge_cls}" data-v2-chamados data-v2-canonical-count="{canonical_count}" data-v2-attention-count="{canonical_count}" data-v2-info-count="{info_count}" role="status" aria-label="{_esc(count_label)}" title="{_esc(count_label)}"><span class="v2-ico" aria-hidden="true">🔔</span> <span class="v2-hud-badge-label">Chamados</span> <strong class="v2-badge-num">{canonical_count}</strong></span>
+  <a class="{badge_cls}" href="/chamados" data-v2-chamados data-v2-route="/chamados" data-v2-canonical-count="{canonical_count}" data-v2-attention-count="{canonical_count}" data-v2-info-count="{info_count}" role="status" aria-label="{_esc(count_label)}" title="{_esc(count_label)}"><span class="v2-ico" aria-hidden="true">🔔</span> <span class="v2-hud-badge-label">Chamados</span> <strong class="v2-badge-num">{canonical_count}</strong></a>
   <span class="v2-pill v2-pill-state state-{paused_state}" data-v2-paused="{paused_state}" title="{_esc(state_title)}">{_esc(state_label)}</span>
   {info_note}
  </div>
@@ -1953,7 +2105,699 @@ def render_central(ctx: dict | None = None) -> str:
  {panel_html}
  <div class="v2-projects-meta" data-v2-projects-data hidden>{projects_meta}</div>
  <div id="v2-announcer" class="v2-sr-only" role="status" aria-live="polite" aria-atomic="true" data-v2-announcer></div>
+ <div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
 </main>
 </div>
+<script src="/static/v2/v2.js?v={version}" defer></script>
+</body></html>"""
+
+# ---------------------------------------------------------------------------
+# F2 — Chamados globais + Briefing (somente endpoints POST existentes).
+# ---------------------------------------------------------------------------
+_STALE_SECONDS = 3600
+_CALLODS_LIMIT = 8
+_ACTIONABLE_KINDS = {
+    "proposal", "mentor_intent", "question", "merge_pr", "model_limited",
+    "escalation", "dirty_worktree",
+}
+
+
+def _severity_rank(item: dict) -> int:
+    return 0 if str(item.get("severity") or "warn").lower() == "danger" else 1
+
+
+def _age_num(item: dict) -> float:
+    try:
+        return float(item.get("age_seconds"))
+    except (TypeError, ValueError):
+        return -1.0
+
+
+def _sort_chamados(items: list[dict]) -> list[dict]:
+    return sorted(items,
+                  key=lambda item: (_severity_rank(item), -_age_num(item)))
+
+
+def _classify_chamados(canonical_items: list[dict], info_items: list[dict],
+                       filter_project: str = "") -> dict[str, list[dict]]:
+    def match(item: dict) -> bool:
+        return not filter_project or str(
+            item.get("project_id") or "") == filter_project
+
+    agora: list[dict] = []
+    aguardando: list[dict] = []
+    for item in canonical_items:
+        if not isinstance(item, dict) or not match(item):
+            continue
+        severity = str(item.get("severity") or "warn").lower()
+        age = _age_num(item)
+        if severity == "danger" or age >= _STALE_SECONDS:
+            agora.append(item)
+        else:
+            aguardando.append(item)
+    avisos = [item for item in info_items
+              if isinstance(item, dict) and match(item)]
+    return {
+        "agora": _sort_chamados(agora),
+        "aguardando": _sort_chamados(aguardando),
+        "avisos": sorted(avisos, key=lambda item: -_age_num(item)),
+    }
+
+
+def _consequence_text(kind: str, actions: list[str], target: dict) -> tuple[str, str]:
+    """Efeitos reais derivados do tipo/ação; sem progresso/efeito inventado."""
+    file_name = str(target.get("file") or "")
+    intent_id = str(target.get("intent_id") or "")
+    mission_id = str(target.get("mission_id") or "")
+    pr_url = str(target.get("pr_url") or "")
+    config_key = str(target.get("config_key") or "")
+    if kind == "proposal":
+        return (
+            f"Se você aceitar: a proposta {file_name or 'aguardando'} é "
+            "aprovada pelo endpoint /approve e registrada no diário; nada é "
+            "enfileirado automaticamente pela aprovação.",
+            "Se você reter: a proposta continua aguardando decisão e nada é "
+            "enfileirado.",
+        )
+    if kind == "mentor_intent":
+        return (
+            f"Se você aceitar: a intenção {intent_id or 'pendente'} é "
+            "encaminhada ao coordenador via /mentor-forward; nada é "
+            "enfileirado sem aprovação humana.",
+            "Se você reter: a intenção permanece registrada sem "
+            "encaminhamento.",
+        )
+    if kind == "question":
+        parts = []
+        if "reply_question" in actions:
+            parts.append("responder via /reply-question encaminha a resposta "
+                         "à sessão pendente")
+        if "interrupt_question" in actions:
+            parts.append("interromper via /interrupt-question encerra a "
+                         "sessão e a missão sem reenvio")
+        return (
+            "Se você aceitar: " + ("; ".join(parts) or "ação registrada no "
+                                   "diário") + ".",
+            "Se você reter: a pergunta segue pendente; nenhuma resposta ou "
+            "interrupção é enviada.",
+        )
+    if kind in ("merge_pr", "escalation"):
+        if pr_url and "merge" in actions:
+            return (
+                f"Se você aceitar: o PR {pr_url} é mergeado via /merge e "
+                "registrado no diário.",
+                "Se você reter: o PR permanece aberto; nenhum merge é feito.",
+            )
+        return (
+            "Sem PR aberto confirmado: não há endpoint de merge disponível "
+            "para este item; use a verificação manual do PR.",
+            "Se você reter: o item segue pendente sem ação automática.",
+        )
+    if kind == "dirty_worktree":
+        cmd = str(target.get("reconcile_command") or
+                  "python3 .opencode/scripts/coord_ops.py reconcile "
+                  "--worktree <path> --against origin/main")
+        return (
+            "Não existe POST de reconciliação no painel: a resolução é "
+            f"manual no terminal com `{cmd}`.",
+            "Se você reter: a worktree permanece suja e não é usada antes da "
+            "reconciliação.",
+        )
+    if kind == "config_alert" and config_key == "paused":
+        return (
+            "Se você aceitar: o arquivo PAUSED é removido via /resume, a "
+            "central volta a acender e novas missões podem iniciar.",
+            "Se você reter: a fila segue pausada e nenhuma missão nova "
+            "inicia.",
+        )
+    if kind == "model_limited":
+        parts = []
+        if "resume" in actions:
+            parts.append(f"retomar {mission_id or 'a missão'} via "
+                         "/resume-mission reconcilia a sessão e renova o "
+                         "teto sob auditoria")
+        if "discard" in actions:
+            parts.append(f"descartar {mission_id or 'a missão'} via "
+                         "/discard-mission encerra sem resultado e sem "
+                         "reenvio")
+        return (
+            "Se você aceitar: " + ("; ".join(parts) or "ação registrada no "
+                                   "diário") + ".",
+            "Se você reter: a missão segue limitada (Zzz), sem despacho.",
+        )
+    return (
+        "Aviso informativo: não há efeito de aprovação; nenhuma ação é "
+        "exigida.",
+        "Se você reter: o aviso permanece visível na seção Avisos e não "
+        "conta como atenção.",
+    )
+
+
+def _action_form(*, item: dict, endpoint: str, fields: dict, label: str,
+                 effect: str, confirm_text: str,
+                 btn_cls: str = "v2-btn", extra_html: str = "") -> str:
+    item_id = str(item.get("stable_id") or item.get("id") or "")
+    kind = str(item.get("kind") or "")
+    project = str(item.get("project_id") or "")
+    hidden = "".join(
+        f'<input type="hidden" name="{_esc(key)}" value="{_esc(value)}">'
+        for key, value in fields.items())
+    return (
+        f'<form class="v2-action-form" method="post" action="{_esc(endpoint)}" '
+        f'data-v2-post-url="{_esc(endpoint)}" '
+        f'data-v2-confirm-text="{_esc(confirm_text)}" '
+        f'data-v2-effect="{_esc(effect)}" '
+        f'data-v2-item-id="{_esc(item_id)}" '
+        f'data-v2-item-kind="{_esc(kind)}" '
+        f'data-v2-project="{_esc(project)}">'
+        f'{hidden}{extra_html}'
+        f'<button type="submit" class="{btn_cls}" '
+        f'data-v2-action-label="{_esc(label)}" '
+        f'data-v2-endpoint="{_esc(endpoint)}">{_esc(label)}</button>'
+        '</form>')
+
+
+def _question_fields_html(fields: list[dict] | None) -> str:
+    parts = []
+    for field in fields or []:
+        if not isinstance(field, dict):
+            continue
+        key = str(field.get("id") or "")
+        if not key:
+            continue
+        label = str(field.get("label") or key)
+        kind = str(field.get("type") or "string")
+        required = field.get("required", True) is not False
+        req = " required" if required else ""
+        options = field.get("options") or []
+        if kind in ("select", "multiselect"):
+            multiple = " multiple" if kind == "multiselect" else ""
+            opt_html = []
+            for opt in options:
+                if isinstance(opt, dict):
+                    value = str(opt.get("value") or opt.get("id") or "")
+                    label = str(opt.get("label") or value)
+                else:
+                    value = label = str(opt)
+                opt_html.append(
+                    f'<option value="{_esc(value)}">{_esc(label)}</option>')
+            opts = "".join(opt_html)
+            parts.append(
+                f'<label class="v2-field"><span class="v2-field-label">'
+                f'{_esc(label)}</span><select name="{_esc(key)}"{multiple}'
+                f'{req}>{opts}</select></label>')
+            if field.get("custom"):
+                parts.append(
+                    f'<label class="v2-field"><span class="v2-field-label">'
+                    f'{_esc(label)} — personalizado</span>'
+                    f'<input type="text" name="{_esc(key)}__custom"></label>')
+        elif kind == "number":
+            parts.append(
+                f'<label class="v2-field"><span class="v2-field-label">'
+                f'{_esc(label)}</span><input type="number" '
+                f'name="{_esc(key)}"{req}></label>')
+        else:
+            parts.append(
+                f'<label class="v2-field"><span class="v2-field-label">'
+                f'{_esc(label)}</span><input type="text" '
+                f'name="{_esc(key)}"{req}></label>')
+    return '<div class="v2-question-fields">' + "".join(parts) + '</div>'
+
+
+def _briefing_actions_html(item: dict, read_only_reason: str) -> str:
+    kind = str(item.get("kind") or "")
+    actions = [str(a) for a in (item.get("actions") or [])]
+    target = item.get("target") if isinstance(item.get("target"), dict) else {}
+    item_id = str(item.get("id") or "")
+    project = str(item.get("project_id") or "")
+    title = str(item.get("title") or item_id)
+    mission_id = str(item.get("mission_id") or
+                     target.get("mission_id") or "")
+    file_name = str(target.get("file") or "")
+    intent_id = str(target.get("intent_id") or "")
+    pr_url = str(target.get("pr_url") or "")
+    severity = str(item.get("severity") or "warn").lower()
+    accept_text, retain_text = _consequence_text(kind, actions, target)
+    dismiss = ('<button type="button" class="v2-btn v2-btn-secondary" '
+               'data-v2-briefing-dismiss>Reter / Depois</button>')
+    forms: list[str] = []
+    if read_only_reason:
+        return (
+            f'<p class="v2-readonly-reason" data-v2-readonly-reason>'
+            f'{_esc(read_only_reason)}</p>{dismiss}')
+    if kind == "proposal" and "approve" in actions:
+        effects = ("Aprovar a proposta, registrando a decisão no diário; "
+                   "nada é enfileirado automaticamente.")
+        forms.append(_action_form(
+            item=item, endpoint="/approve",
+            fields={"project": project, "file": file_name,
+                    "mission_id": mission_id},
+            label="Aprovar proposta", btn_cls="v2-btn v2-btn-primary",
+            effect=effects,
+            confirm_text=f"Confirmar aprovação da proposta "
+                         f"{file_name or item_id}? {effects}"))
+    elif kind == "mentor_intent" and "forward" in actions:
+        effects = ("Encaminhar a intenção ao coordenador via /mentor-forward; "
+                   "nada é enfileirado sem aprovação humana.")
+        forms.append(_action_form(
+            item=item, endpoint="/mentor-forward",
+            fields={"project": project, "intent_id": intent_id},
+            label="Encaminhar ao coordenador",
+            btn_cls="v2-btn v2-btn-primary", effect=effects,
+            confirm_text=f"Confirmar encaminhamento da intenção "
+                         f"{intent_id or item_id}? {effects}"))
+    elif kind == "question":
+        base_fields = {
+            "project": project, "mission_id": mission_id,
+            "session_id": str(target.get("session_id") or ""),
+            "form_id": str(target.get("form_id") or ""),
+        }
+        if "reply_question" in actions:
+            effects = ("Enviar a resposta ao formulário pendente via "
+                       "/reply-question e registrar no diário.")
+            forms.append(_action_form(
+                item=item, endpoint="/reply-question", fields=base_fields,
+                label="Responder pergunta", btn_cls="v2-btn v2-btn-primary",
+                effect=effects,
+                confirm_text=f"Confirmar resposta à pergunta "
+                             f"{base_fields['form_id'] or item_id}? {effects}",
+                extra_html=_question_fields_html(target.get("fields"))))
+        if "interrupt_question" in actions:
+            effects = ("Interromper a sessão e encerrar a missão via "
+                       "/interrupt-question, sem reenvio.")
+            forms.append(_action_form(
+                item=item, endpoint="/interrupt-question",
+                fields=base_fields, label="Interromper sessão",
+                btn_cls="v2-btn v2-btn-danger", effect=effects,
+                confirm_text=f"Confirmar interrupção da sessão "
+                             f"{base_fields['session_id'] or item_id}? "
+                             f"{effects}"))
+    elif kind in ("merge_pr", "escalation"):
+        if "merge" in actions and pr_url:
+            effects = f"Fazer merge do PR {pr_url} via /merge e registrar no diário."
+            forms.append(_action_form(
+                item=item, endpoint="/merge",
+                fields={"project": project, "pr_url": pr_url},
+                label="Fazer merge", btn_cls="v2-btn v2-btn-primary",
+                effect=effects,
+                confirm_text=f"Confirmar merge do PR {pr_url}? {effects}"))
+        elif not pr_url:
+            forms.append('<p class="v2-empty" data-v2-manual-note>'
+                         'Sem PR aberto associado: nenhuma ação de merge '
+                         'disponível no painel.</p>')
+    elif kind == "dirty_worktree":
+        cmd = str(target.get("reconcile_command") or
+                  "python3 .opencode/scripts/coord_ops.py reconcile "
+                  "--worktree <path> --against origin/main")
+        forms.append(
+            '<div class="v2-manual-command" data-v2-manual-command>'
+            '<p class="v2-field-label">Sem endpoint POST de reconciliação '
+            'no painel — comando manual:</p>'
+            f'<code class="v2-mono">{_esc(cmd)}</code></div>')
+    elif kind == "config_alert" and str(
+            item.get("config_key") or "") == "paused" and "resume" in actions:
+        effects = ("Retomar a fila (remover PAUSED) via /resume; novas "
+                   "missões poderão iniciar.")
+        forms.append(_action_form(
+            item=item, endpoint="/resume", fields={"project": project},
+            label="Ligar a central", btn_cls="v2-btn v2-btn-primary",
+            effect=effects, confirm_text=f"Confirmar retomada da fila? "
+                                         f"{effects}"))
+    elif kind == "model_limited":
+        if "resume" in actions:
+            effects = (f"Retomar a missão {mission_id or item_id} via "
+                       "/resume-mission: reconcilia a sessão e renova o teto "
+                       "de tentativas sob auditoria.")
+            forms.append(_action_form(
+                item=item, endpoint="/resume-mission",
+                fields={"project": project, "mission_id": mission_id},
+                label="Acordar / retomar", btn_cls="v2-btn v2-btn-primary",
+                effect=effects,
+                confirm_text=f"Confirmar retomada da missão "
+                             f"{mission_id or item_id}? {effects}"))
+        if "discard" in actions:
+            effects = (f"Descartar a missão {mission_id or item_id} via "
+                       "/discard-mission: encerra sem resultado e não será "
+                       "reexecutada.")
+            forms.append(_action_form(
+                item=item, endpoint="/discard-mission",
+                fields={"project": project, "mission_id": mission_id},
+                label="Descartar missão", btn_cls="v2-btn v2-btn-danger",
+                effect=effects,
+                confirm_text=f"Confirmar descarte da missão "
+                             f"{mission_id or item_id}? {effects}",
+                extra_html=('<label class="v2-field">'
+                            '<span class="v2-field-label">Motivo '
+                            '(opcional)</span>'
+                            '<input type="text" name="reason"></label>')))
+    if not forms:
+        if severity == "info" or kind == "config_alert":
+            forms.append('<p class="v2-empty" data-v2-info-note>'
+                         'Aviso informativo: nenhuma ação disponível; '
+                         'não bloqueia a fila nem entra no badge.</p>')
+        else:
+            forms.append('<p class="v2-empty" data-v2-no-action>'
+                         'Nenhuma ação disponível para este item no painel '
+                         '(somente leitura).</p>')
+    consequences = (
+        '<section class="v2-briefing-section" data-v2-consequences>'
+        '<h3>Consequências</h3>'
+        '<div class="v2-consequence-grid">'
+        f'<div class="v2-consequence"><h4>Se você aceitar…</h4>'
+        f'<p>{_esc(accept_text)}</p></div>'
+        f'<div class="v2-consequence"><h4>Se você reter…</h4>'
+        f'<p>{_esc(retain_text)}</p></div>'
+        '</div></section>')
+    action_block = (
+        '<section class="v2-briefing-section" data-v2-briefing-actions>'
+        '<h3>Ações</h3>'
+        f'<div class="v2-action-list">{"".join(forms)}{dismiss}</div>'
+        '</section>')
+    return consequences + action_block
+
+
+def _briefing_html(item: dict, projects_map: dict[str, str],
+                   projects: list[dict] | None = None,
+                   *, info: bool = False) -> str:
+    item_id = str(item.get("stable_id") or item.get("id") or "")
+    kind = str(item.get("kind") or "config_alert")
+    kind_label = str(item.get("kind_label") or kind)
+    severity = ("info" if info else
+                str(item.get("severity") or "warn").lower())
+    sev_label = {"danger": "Urgente", "warn": "Atenção",
+                 "info": "Informativo"}.get(severity, severity)
+    age = _age_text(item.get("age_seconds"))
+    pid = str(item.get("project_id") or "")
+    pname = projects_map.get(pid, pid or "Global")
+    mission_id = str(item.get("mission_id") or "")
+    target = item.get("target") if isinstance(item.get("target"), dict) else {}
+    title = str(item.get("title") or item_id)
+    summary = str(item.get("summary") or "")
+    caps_by_id = {
+        str(p.get("id") or ""): (p.get("capabilities") or {})
+        for p in (projects or []) if isinstance(p, dict)}
+    allowed = bool((caps_by_id.get(pid) or {}).get("actions"))
+    read_only_reason = ""
+    if not allowed and (info or kind in _ACTIONABLE_KINDS or
+                        (kind == "config_alert" and
+                         str(item.get("config_key") or "") == "paused")):
+        read_only_reason = (
+            f"Somente leitura: projeto {pname} tem ações desabilitadas "
+            "(allowed=false).")
+    elif item.get("read_only") is True and kind in _ACTIONABLE_KINDS:
+        read_only_reason = (
+            "Somente leitura: este chamado não permite ações no painel "
+            "(allowed=false).")
+    links = []
+    if mission_id:
+        links.append(
+            f'<a class="v2-btn v2-btn-secondary" '
+            f'href="/central?project={urllib.parse.quote(pid)}#v2-now" '
+            'data-v2-link-pending="/missoes" '
+            'title="Página Missões chega na F3; abre a Central da base">'
+            'Ver missão</a>')
+        links.append(
+            f'<a class="v2-btn v2-btn-secondary" '
+            f'href="/api/session?project={urllib.parse.quote(pid)}&mission='
+            f'{urllib.parse.quote(mission_id)}" target="_blank" '
+            'rel="noopener">Ver sessão</a>')
+    seat = str(target.get("seat") or "")
+    if seat:
+        links.append(
+            f'<a class="v2-btn v2-btn-secondary" '
+            f'href="/api/seat-dossier?project={urllib.parse.quote(pid)}'
+            f'&seat={urllib.parse.quote(seat)}" target="_blank" '
+            'rel="noopener">Dossiê</a>')
+    header = (
+        '<div class="v2-briefing-meta">'
+        f'<span class="v2-chip sev-{sev_label.lower()}">{_esc(kind_label)}</span>'
+        f'<span class="v2-chip">{_esc(sev_label)}</span>'
+        f'<span class="v2-now-age">{_esc(age)}</span>'
+        f'<span>{_esc(pname)}</span>'
+        + (f'<span class="v2-mono">{_esc(mission_id)}</span>'
+           if mission_id else "")
+        + '</div>'
+        f'<h3 class="v2-briefing-title">{_esc(title)}</h3>'
+        f'<p class="v2-briefing-id v2-mono">{_esc(item_id)}</p>')
+    situation = (
+        '<section class="v2-briefing-section" data-v2-situation>'
+        '<h3>Situação</h3>'
+        f'<p class="v2-briefing-summary">{_esc(summary)}</p>'
+        f'<div class="v2-briefing-links">{"".join(links)}</div>'
+        '</section>')
+    actions = _briefing_actions_html(item, read_only_reason)
+    return (
+        f'<div class="v2-briefing-content" data-v2-item-id="{_esc(item_id)}" '
+        f'data-v2-item-kind="{_esc(kind)}" data-v2-project="{_esc(pid)}" '
+        f'data-v2-severity="{_esc(severity)}" '
+        f'data-v2-allowed="{"true" if allowed else "false"}">'
+        f'{header}{situation}{actions}</div>')
+
+
+def _call_card_html(item: dict, projects_map: dict[str, str],
+                    projects: list[dict], extra: bool = False) -> str:
+    item_id = str(item.get("stable_id") or item.get("id") or "")
+    kind = str(item.get("kind") or "config_alert")
+    kind_label = str(item.get("kind_label") or kind)
+    severity = str(item.get("severity") or "warn").lower()
+    sev_cls = "danger" if severity == "danger" else "warn"
+    pid = str(item.get("project_id") or "")
+    pname = projects_map.get(pid, pid or "Global")
+    mission_id = str(item.get("mission_id") or "")
+    title = str(item.get("title") or item_id)
+    summary = str(item.get("summary") or "")
+    age = _age_text(item.get("age_seconds"))
+    caps = next((p.get("capabilities") or {} for p in (projects or [])
+                 if isinstance(p, dict) and str(p.get("id")) == pid), {})
+    ro = " <span class=\"v2-chip\">somente leitura</span>" if not caps.get(
+        "actions") else ""
+    href = "/chamados#" + urllib.parse.quote(item_id, safe="")
+    extra_attr = ' hidden data-v2-extra="true"' if extra else ""
+    return (
+        f'<li class="v2-call-card severity-{sev_cls}" id="{_esc(item_id)}" '
+        f'data-v2-call-id="{_esc(item_id)}" data-v2-kind="{_esc(kind)}" '
+        f'data-v2-project="{_esc(pid)}" data-v2-severity="{_esc(severity)}" '
+        f'data-v2-age="{_esc(age)}"{extra_attr}>'
+        '<div class="v2-call-head">'
+        f'<span class="v2-chip sev-{sev_cls}">{_esc(kind_label)}</span>'
+        f'{ro}<span class="v2-now-age">{_esc(age)}</span></div>'
+        f'<h3 class="v2-call-title">{_esc(title)}</h3>'
+        f'<p class="v2-call-summary" title="{_esc(summary)}">'
+        f'{_esc(summary)}</p>'
+        f'<p class="v2-call-meta">{_esc(pname)}'
+        + (f' · <span class="v2-mono">{_esc(mission_id)}</span>'
+           if mission_id else "")
+        + '</p>'
+        f'<a class="v2-btn v2-btn-primary v2-call-cta" href="{_esc(href)}" '
+        f'data-v2-open-briefing="{_esc(item_id)}">Atender</a>'
+        f'<template data-v2-briefing-for="{_esc(item_id)}">'
+        f'{_briefing_html(item, projects_map, projects)}</template>'
+        '</li>')
+
+
+def _info_card_html(item: dict, projects_map: dict[str, str],
+                    projects: list[dict], extra: bool = False) -> str:
+    item_id = str(item.get("stable_id") or item.get("id") or "")
+    pid = str(item.get("project_id") or "")
+    pname = projects_map.get(pid, pid or "Global")
+    title = str(item.get("title") or item_id)
+    summary = str(item.get("summary") or "")
+    extra_attr = ' hidden data-v2-extra="true"' if extra else ""
+    href = "/chamados#" + urllib.parse.quote(item_id, safe="")
+    return (
+        f'<li class="v2-call-card severity-info" id="{_esc(item_id)}" '
+        f'data-v2-call-id="{_esc(item_id)}" '
+        f'data-v2-kind="{_esc(item.get("kind") or "config_alert")}" '
+        f'data-v2-project="{_esc(pid)}" data-v2-severity="info"{extra_attr}>'
+        '<div class="v2-call-head">'
+        '<span class="v2-chip is-calm">Aviso informativo</span>'
+        f'<span class="v2-now-age">{_esc(_age_text(item.get("age_seconds")))}'
+        '</span></div>'
+        f'<h3 class="v2-call-title">{_esc(title)}</h3>'
+        f'<p class="v2-call-summary">{_esc(summary)}</p>'
+        f'<p class="v2-call-meta">{_esc(pname)}</p>'
+        f'<button type="button" class="v2-btn v2-btn-secondary" '
+        f'data-v2-open-briefing="{_esc(item_id)}" '
+        f'data-v2-href="{_esc(href)}">Ver aviso</button>'
+        f'<template data-v2-briefing-for="{_esc(item_id)}">'
+        f'{_briefing_html(item, projects_map, projects, info=True)}'
+        '</template>'
+        '</li>')
+
+
+def _section_html(key: str, title: str, items: list[dict],
+                  projects_map: dict[str, str], projects: list[dict],
+                  *, info: bool = False) -> str:
+    limit = _CALLODS_LIMIT
+    shown = items[:limit]
+    extra = items[limit:]
+    renderer = _info_card_html if info else _call_card_html
+    cards = "".join(renderer(item, projects_map, projects, extra=False)
+                    for item in shown)
+    cards += "".join(renderer(item, projects_map, projects, extra=True)
+                     for item in extra)
+    more = ""
+    if extra:
+        more = (f'<button type="button" class="v2-btn v2-btn-secondary '
+                f'data-v2-show-more="{key}" '
+                f'data-v2-remaining="{len(extra)}" '
+                f'aria-expanded="false">Ver mais ({len(extra)})</button>')
+    empty = ""
+    if not items:
+        empty = ('<p class="v2-empty" data-v2-section-empty>'
+                 + ("Nenhum aviso informativo." if info else
+                    "Nenhum chamado nesta seção.") + '</p>')
+    body = (
+        f'<ul class="v2-call-list" data-v2-list="{key}">'
+        f'{cards}</ul>{more}{empty}')
+    if info:
+        return (
+            f'<details class="v2-avisos" data-v2-section="avisos">'
+            f'<summary class="v2-avisos-summary">'
+            f'<span>{_esc(title)}</span>'
+            f'<span class="v2-chip is-calm" data-v2-section-count="{key}">'
+            f'{len(items)}</span></summary>'
+            f'<div class="v2-avisos-body">{body}</div>'
+            '</details>')
+    return (
+        f'<section class="v2-call-section severity-{key}" '
+        f'data-v2-section="{key}" aria-labelledby="v2-section-{key}">'
+        '<div class="v2-section-head">'
+        f'<h2 id="v2-section-{key}">{_esc(title)}</h2>'
+        f'<span class="v2-chip {"sev-danger" if key == "agora" else "sev-warn"}" '
+        f'data-v2-section-count="{key}">{len(items)}</span></div>'
+        f'{body}</section>')
+
+
+def render_chamados(ctx: dict | None = None) -> str:
+    """Lista global de Chamados + Briefing (F2), somente leitura até POST."""
+    ctx = ctx if isinstance(ctx, dict) else {}
+    registry = ctx.get("registry") if isinstance(
+        ctx.get("registry"), dict) else {}
+    projects = registry.get("projects") if isinstance(
+        registry.get("projects"), list) else []
+    canonical = ctx.get("canonical") if isinstance(
+        ctx.get("canonical"), dict) else canonical_chamados([], [])
+    info_items = [item for item in (ctx.get("info_items") or [])
+                  if isinstance(item, dict)]
+    filter_project = str(ctx.get("filter_project") or "")
+    generated_at = str(ctx.get("generated_at") or "")
+    version = asset_version()
+    projects_map = _project_name_map(projects)
+    try:
+        canonical_count = max(0, int(canonical.get("attention_count")
+                                     or canonical.get("count") or 0))
+    except (TypeError, ValueError):
+        canonical_count = 0
+    try:
+        info_count = max(0, int(canonical.get("info_count") or 0))
+    except (TypeError, ValueError):
+        info_count = 0
+    sections = _classify_chamados(
+        canonical.get("items") or [], info_items, filter_project)
+    total_filtered = (len(sections["agora"]) + len(sections["aguardando"]))
+    options = ['<option value=""'
+               + ("" if filter_project else " selected")
+               + '>Todas as bases</option>']
+    for item in projects:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        pid = str(item["id"])
+        selected = " selected" if pid == filter_project else ""
+        label = f"{item.get('monogram') or ''} · {item.get('name') or pid}".strip(" ·")
+        options.append(
+            f'<option value="{_esc(pid)}"{selected}>{_esc(label)}</option>')
+    kinds = []
+    for item in list(canonical.get("items") or []) + info_items:
+        if isinstance(item, dict):
+            kind = str(item.get("kind") or "config_alert")
+            if kind not in kinds:
+                kinds.append(kind)
+    kind_filters = (
+        '<button type="button" class="v2-filter-chip is-active" '
+        'data-v2-kind-filter="" aria-pressed="true">Todos</button>'
+        + "".join(
+            f'<button type="button" class="v2-filter-chip" '
+            f'data-v2-kind-filter="{_esc(kind)}" aria-pressed="false">'
+            f'{_esc(kind.replace("_", " ").title())}</button>'
+            for kind in kinds))
+    calm = ""
+    if canonical_count == 0:
+        calm = (
+            '<section class="v2-card v2-call-empty" data-v2-calm>'
+            '<h2>Nenhum chamado. A central está tranquila.</h2>'
+            '<p>Sem atenção real em todas as bases. Avisos informativos '
+            'ficam recolhidos abaixo e nunca entram no badge.</p>'
+            '</section>')
+    list_html = (
+        calm
+        + _section_html("agora", "Agora", sections["agora"],
+                        projects_map, projects)
+        + _section_html("aguardando", "Aguardando", sections["aguardando"],
+                        projects_map, projects)
+        + _section_html("avisos", "Avisos informativos", sections["avisos"],
+                        projects_map, projects, info=True))
+    status_html = (
+        f'<a class="v2-hud-badge {"has-attention" if canonical_count else "is-calm"}" '
+        'href="/chamados" data-v2-chamados data-v2-route="/chamados" '
+        f'data-v2-canonical-count="{canonical_count}" '
+        f'data-v2-attention-count="{canonical_count}" '
+        f'data-v2-info-count="{info_count}" role="status" '
+        f'aria-label="Chamados: {canonical_count} de atenção real" '
+        'title="Chamados: atenção real (sem info)">'
+        '<span class="v2-ico" aria-hidden="true">🔔</span>'
+        '<span class="v2-hud-badge-label">Chamados</span>'
+        f'<strong class="v2-badge-num">{canonical_count}</strong></a>'
+        '<span class="v2-pill v2-pill-subtle" data-v2-scope>'
+        'Todas as bases</span>'
+        + (f'<span class="v2-hud-info" data-v2-info-note>'
+           f'Avisos informativos: {info_count} (não contam como atenção)'
+           '</span>' if info_count else ""))
+    return f"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#070b10">
+<title>Chamados — Better Talker</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/v2/v2.css?v={version}">
+</head><body class="v2-body" data-page="chamados" data-v2-phase="F2" data-v2-version="{version}" data-project="{_esc(filter_project)}" data-v2-refresh-ms="8000" data-v2-live-ms="1000">
+<a class="v2-skip" href="#v2-main">Pular para o conteúdo</a>
+<div class="v2-shell" data-v2-shell data-v2-paused="false">
+<header class="v2-hud" data-v2-region="hud">
+ <div class="v2-hud-base">
+  <form class="v2-base-form" method="get" action="/chamados">
+   <label class="v2-base-label" for="v2-base-select">Base</label>
+   <select class="v2-base-select" id="v2-base-select" name="project" data-v2-base-select aria-label="Filtrar por base">{"".join(options)}</select>
+   <noscript><button class="v2-btn" type="submit">Abrir</button></noscript>
+  </form>
+ </div>
+ <div class="v2-hud-status" data-v2-fragment="hud-status">{status_html}</div>
+ <span class="v2-conn" id="v2-conn" data-v2-conn data-state="online" role="status" aria-live="polite"><span class="v2-conn-dot" aria-hidden="true"></span><span data-v2-conn-label>Ao vivo</span><span class="v2-conn-sep" aria-hidden="true"> · </span><span data-v2-last-updated data-datetime="{_esc(generated_at)}">atualizado {_esc(_fmt_local(generated_at))}</span></span>
+</header>
+{_rail_html(filter_project, canonical_count, active="chamados")}
+<main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
+ <header class="v2-page-head">
+  <p class="v2-eyebrow">Chamados · todas as bases</p>
+  <h1>Chamados</h1>
+  <p class="v2-sub">Atenção real de todas as bases, deduplicada. Avisos informativos não contam no badge.</p>
+ </header>
+ <div class="v2-filters" data-v2-filters>
+  <div class="v2-filter-row" role="group" aria-label="Filtrar por tipo">{kind_filters}</div>
+  <p class="v2-filter-summary" data-v2-filter-summary>{total_filtered} chamado(s) de atenção · {len(sections["avisos"])} aviso(s)</p>
+ </div>
+ <div class="v2-fragment" data-v2-fragment="chamados-list">{list_html}</div>
+ <div id="v2-announcer" class="v2-sr-only" role="status" aria-live="polite" aria-atomic="true" data-v2-announcer></div>
+</main>
+<div class="v2-panel-backdrop" data-v2-briefing-backdrop hidden></div>
+<section id="v2-briefing" class="v2-briefing" role="dialog" aria-modal="true" aria-labelledby="v2-briefing-title" data-v2-briefing-dialog hidden>
+ <div class="v2-briefing-head">
+  <div><p class="v2-briefing-kicker" data-v2-briefing-kicker>Briefing</p>
+   <h2 id="v2-briefing-title" data-v2-briefing-title>Chamado</h2></div>
+  <button type="button" class="v2-panel-close" data-v2-briefing-close aria-label="Fechar briefing">✕</button>
+ </div>
+ <div class="v2-briefing-body" data-v2-briefing-body tabindex="-1"></div>
+</section>
+<div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
 <script src="/static/v2/v2.js?v={version}" defer></script>
 </body></html>"""

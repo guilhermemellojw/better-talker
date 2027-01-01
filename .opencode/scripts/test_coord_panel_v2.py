@@ -375,8 +375,9 @@ class V2RenderTest(unittest.TestCase):
         self.assertIsNotNone(banner)
         self.assertNotIn(" hidden", banner.group(0))
         self.assertIn("Ligar a central", page)
-        self.assertIn('data-v2-action-pending="/resume"', page)
-        self.assertRegex(page, r'data-v2-action-pending="/resume"[^>]*disabled')
+        self.assertIn('data-v2-post-url="/resume"', page)
+        self.assertIn('data-v2-confirm-text=', page)
+        self.assertNotRegex(page, r'data-v2-post-url="/resume"[^>]*disabled')
         self.assertIn('data-v2-canonical-count="2"', page)
         active = coord_panel_v2.render_central(_ctx())
         active_banner = re.search(
@@ -549,7 +550,8 @@ class V2RenderTest(unittest.TestCase):
         self.assertIn("Proposta", page)
         self.assertIn("há 10 min", page)
         self.assertIn('data-v2-cta="atender"', page)
-        self.assertIn('data-v2-route-pending="/chamados"', page)
+        self.assertIn('data-v2-route="/chamados"', page)
+        self.assertRegex(page, r'href="/chamados#proposal%3Ap1\.json"')
         self.assertIn('data-v2-now-mission="active"', page)
         self.assertIn("MISS-RUN", page)
         self.assertIn('data-v2-now-delivery="latest"', page)
@@ -599,7 +601,10 @@ class V2RenderTest(unittest.TestCase):
              "agent": "C", "model": "m", "attempt": 1,
              "live_available": False, "dirty": True, "timeline": []},
         ]
-        page = coord_panel_v2.render_central(_ctx(scene=scene))
+        page = coord_panel_v2.render_central(_ctx(
+            scene=scene,
+            decisions=[_decision_proposal(), _decision_info()],
+            attention_items=[_attention_model_limited("MISS-LIM", age=300)]))
         self.assertIn('id="v2-unit-panel"', page)
         self.assertIn('role="dialog"', page)
         self.assertIn('aria-modal="true"', page)
@@ -624,13 +629,13 @@ class V2RenderTest(unittest.TestCase):
         self.assertIn('data-v2-dossier-region hidden', page)
         # limited: sessão desabilitada com motivo + Acordar pendente F2
         self.assertIn("Sem sessão registrada para esta unidade.", page)
-        self.assertRegex(page, r'data-v2-action-pending="/resume-mission"'
-                               r'[^>]*disabled')
+        self.assertIn('data-v2-action="open-chamado"', page)
+        self.assertIn('href="/chamados#bt%3Amodel_limited%3AMISS-LIM"', page)
         self.assertIn("Acordar", page)
-        # dirty: Ver chamado pendente F2
-        self.assertRegex(page, r'data-v2-action-pending="/chamados"'
-                               r'[^>]*disabled')
+        # dirty: Ver chamado aponta para /chamados (F2)
+        self.assertIn('href="/chamados"', page)
         self.assertIn("Ver chamado", page)
+        self.assertNotIn("data-v2-action-pending", page)
         self.assertIn("Somente leitura", page)
 
     def test_banners_config_error_read_error_and_conn(self):
@@ -959,6 +964,374 @@ class V2AnimationTest(unittest.TestCase):
         self.assertIn("data-v2-reduced-motion", js)
 
 
+class V2ChamadosTest(unittest.TestCase):
+    def _item(self, kind, *, severity="warn", age=60, project_id="bt",
+              actions=None, target=None, title="Título do chamado",
+              summary="Resumo real", mission_id="", config_key="",
+              read_only=False, item_id=None):
+        return {
+            "id": item_id or f"{kind}:{project_id}-{age}",
+            "kind": kind,
+            "kind_label": kind.replace("_", " ").title(),
+            "severity": severity,
+            "title": title,
+            "summary": summary,
+            "mission_id": mission_id,
+            "age_seconds": age,
+            "project_id": project_id,
+            "actions": actions if actions is not None else [],
+            "target": target if target is not None else {},
+            "config_key": config_key,
+            "read_only": read_only,
+        }
+
+    def _ctx(self, items=None, info=None, *, filter_project="",
+             projects=None):
+        registry = {"default_project": "bt", "projects": projects or [
+            {"id": "bt", "name": "Better Talker", "monogram": "BT",
+             "capabilities": {"automation": True, "actions": True,
+                              "budget": True}},
+            {"id": "ha", "name": "HealthAgentForms", "monogram": "HA",
+             "capabilities": {"automation": True, "actions": False,
+                              "budget": True}},
+        ]}
+        all_items = list(items or []) + list(info or [])
+        canonical = coord_panel_v2.canonical_chamados(all_items, [])
+        return {
+            "registry": registry,
+            "filter_project": filter_project,
+            "canonical": canonical,
+            "info_items": list(info or []),
+            "generated_at": "2027-01-01T12:00:00+00:00",
+        }
+
+    def test_chamados_shell_fragments_headers_and_no_inline(self):
+        page = coord_panel_v2.render_chamados(self._ctx())
+        version = coord_panel_v2.asset_version()
+        self.assertIn('data-page="chamados"', page)
+        self.assertIn('data-v2-phase="F2"', page)
+        self.assertIn(f'/static/v2/v2.css?v={version}', page)
+        self.assertIn(f'/static/v2/v2.js?v={version}', page)
+        self.assertNotRegex(page.lower(), r"<style\b")
+        self.assertNotRegex(page.lower(), r"\sstyle\s*=")
+        self.assertNotRegex(page.lower(), r"\son[a-z]+\s*=")
+        for fragment in ("hud-status", "chamados-list"):
+            self.assertIn(f'data-v2-fragment="{fragment}"', page)
+        for section in ("agora", "aguardando", "avisos"):
+            self.assertIn(f'data-v2-section="{section}"', page)
+        self.assertIn('data-v2-briefing-dialog', page)
+        self.assertIn('data-v2-briefing-backdrop', page)
+        self.assertIn('data-v2-toast', page)
+        self.assertIn('data-v2-announcer', page)
+        self.assertIn('role="dialog"', page)
+        self.assertIn('aria-modal="true"', page)
+        self.assertIn('<option value="" selected>Todas as bases</option>',
+                      page)
+        self.assertIn('data-v2-route="/chamados"', page)
+        self.assertNotIn('data-v2-route-pending="/chamados"', page)
+
+    def test_sections_order_severity_then_age_and_counts(self):
+        items = [
+            self._item("proposal", age=100, severity="warn",
+                       item_id="p:w100"),
+            self._item("merge_pr", age=5000, severity="warn",
+                       item_id="m:stale"),
+            self._item("config_alert", age=50, severity="danger",
+                       config_key="paused", item_id="c:paused"),
+            self._item("question", age=300, severity="warn",
+                       item_id="q:300"),
+            self._item("mentor_intent", age=10, severity="warn",
+                       item_id="mi:10"),
+        ]
+        page = coord_panel_v2.render_chamados(self._ctx(items=items))
+        agora = re.search(r'<ul class="v2-call-list" data-v2-list="agora">'
+                          r'(.*?)</ul>', page, re.S)
+        aguardando = re.search(r'<ul class="v2-call-list" '
+                               r'data-v2-list="aguardando">(.*?)</ul>',
+                               page, re.S)
+        self.assertIsNotNone(agora)
+        self.assertIsNotNone(aguardando)
+        agora_ids = re.findall(r'data-v2-call-id="([^"]+)"', agora.group(1))
+        aguardando_ids = re.findall(r'data-v2-call-id="([^"]+)"',
+                                    aguardando.group(1))
+        self.assertEqual(agora_ids, ["c:paused", "m:stale"])
+        self.assertEqual(aguardando_ids, ["q:300", "p:w100", "mi:10"])
+        self.assertIn('data-v2-section-count="agora">2<', page)
+        self.assertIn('data-v2-section-count="aguardando">3<', page)
+        self.assertIn('data-v2-canonical-count="5"', page)
+
+    def test_limit_and_ver_mais(self):
+        items = [self._item("proposal", age=100 + i,
+                            item_id=f"p:{i}") for i in range(12)]
+        page = coord_panel_v2.render_chamados(self._ctx(items=items))
+        hidden = re.findall(r'data-v2-extra="true"', page)
+        self.assertEqual(len(hidden), 4)
+        self.assertIn('data-v2-show-more="aguardando"', page)
+        self.assertIn('data-v2-remaining="4"', page)
+        self.assertIn('Ver mais (4)', page)
+        self.assertIn('data-v2-section-count="aguardando">12<', page)
+
+    def test_filter_by_kind_and_project_and_global_badge(self):
+        bt = self._item("proposal", project_id="bt", item_id="p:bt")
+        ha = self._item("model_limited", project_id="ha",
+                        actions=["resume"], item_id="m:ha")
+        info = self._item("config_alert", severity="info", project_id="bt",
+                          config_key="default_model_ref",
+                          item_id="config:default_model_ref")
+        ctx = self._ctx(items=[bt, ha], info=[info])
+        page = coord_panel_v2.render_chamados(ctx)
+        self.assertIn('data-v2-canonical-count="2"', page)
+        self.assertIn('data-v2-info-count="1"', page)
+        self.assertIn('data-v2-kind-filter=""', page)
+        self.assertIn('data-v2-kind-filter="proposal"', page)
+        self.assertIn('data-v2-kind-filter="model_limited"', page)
+        self.assertIn('data-v2-project="bt"', page)
+        self.assertIn('data-v2-project="ha"', page)
+        filtered = coord_panel_v2.render_chamados(
+            self._ctx(items=[bt, ha], info=[info], filter_project="ha"))
+        self.assertIn('<option value="ha" selected>', filtered)
+        self.assertIn('data-v2-canonical-count="2"', filtered)  # badge global
+        self.assertIn('data-v2-call-id="m:ha"', filtered)
+        self.assertNotIn('data-v2-call-id="p:bt"', filtered)
+        self.assertNotIn('data-v2-call-id="config:default_model_ref"',
+                         filtered)
+
+    def test_calm_empty_and_avisos_collapsed(self):
+        info = self._item("config_alert", severity="info",
+                          config_key="default_model_ref",
+                          item_id="config:default_model_ref",
+                          title="Modelo padrão fixo (informativo)")
+        page = coord_panel_v2.render_chamados(self._ctx(info=[info]))
+        self.assertIn('data-v2-canonical-count="0"', page)
+        self.assertIn('data-v2-info-count="1"', page)
+        self.assertIn('Nenhum chamado. A central está tranquila.', page)
+        self.assertIn('data-v2-calm', page)
+        self.assertIn('<details class="v2-avisos" data-v2-section="avisos">',
+                      page)
+        self.assertNotIn('<details class="v2-avisos" open', page)
+        self.assertIn('data-v2-call-id="config:default_model_ref"', page)
+        self.assertIn('Ver aviso', page)
+        self.assertNotIn('data-v2-open-briefing="config:default_model_ref" '
+                         'class="v2-btn v2-btn-primary', page)
+
+    def test_briefing_proposal_actions_and_links(self):
+        item = self._item("proposal", actions=["approve"],
+                          target={"file": "p-f1.json", "mission_id": "M-1"},
+                          mission_id="M-1", item_id="proposal:p-f1.json")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('<template data-v2-briefing-for="proposal:p-f1.json">',
+                      page)
+        self.assertIn('data-v2-post-url="/approve"', page)
+        self.assertIn('name="file" value="p-f1.json"', page)
+        self.assertIn('name="project" value="bt"', page)
+        self.assertIn('data-v2-confirm-text="Confirmar aprovação', page)
+        self.assertIn('Se você aceitar…', page)
+        self.assertIn('Se você reter…', page)
+        self.assertIn('>Ver missão</a>', page)
+        self.assertIn('>Ver sessão</a>', page)
+        self.assertNotIn('Dossiê</a>', page)  # sem assento no alvo
+        self.assertIn('data-v2-briefing-dismiss', page)
+        self.assertNotIn('/close-pr', page)
+
+    def test_briefing_mentor_intent(self):
+        item = self._item("mentor_intent", actions=["forward"],
+                          target={"intent_id": "intent-9"},
+                          item_id="mentor_intent:intent-9")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('data-v2-post-url="/mentor-forward"', page)
+        self.assertIn('name="intent_id" value="intent-9"', page)
+        self.assertIn('nada é enfileirado sem aprovação humana', page)
+
+    def test_briefing_question_reply_and_interrupt(self):
+        item = self._item(
+            "question", actions=["reply_question", "interrupt_question"],
+            target={"mission_id": "M-Q", "session_id": "S-Q",
+                    "form_id": "F-Q", "fields": [
+                        {"id": "choice", "label": "Opção",
+                         "type": "select", "options": ["A", "B"]},
+                        {"id": "detail", "label": "Detalhe",
+                         "type": "string", "required": False}]},
+            mission_id="M-Q", item_id="question:S-Q:F-Q")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('data-v2-post-url="/reply-question"', page)
+        self.assertIn('data-v2-post-url="/interrupt-question"', page)
+        self.assertIn('name="mission_id" value="M-Q"', page)
+        self.assertIn('name="session_id" value="S-Q"', page)
+        self.assertIn('name="form_id" value="F-Q"', page)
+        self.assertIn('name="choice"', page)
+        self.assertIn('name="detail"', page)
+        self.assertIn('Interromper sessão', page)
+        self.assertIn('Responder pergunta', page)
+
+    def test_briefing_merge_pr_only_existing_merge_action(self):
+        item = self._item("merge_pr", actions=["merge"],
+                          target={"pr_url": "https://example.invalid/pr/9"},
+                          item_id="merge_pr:https://example.invalid/pr/9")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('data-v2-post-url="/merge"', page)
+        self.assertIn('name="pr_url" value="https://example.invalid/pr/9"',
+                      page)
+        self.assertNotIn('data-v2-post-url="/close-pr"', page)
+        self.assertIn('Confirmar merge do PR', page)
+
+    def test_briefing_dirty_worktree_manual_guidance_no_post(self):
+        cmd = "python3 .opencode/scripts/coord_ops.py reconcile --worktree W --against origin/main"
+        item = self._item("dirty_worktree", actions=["reconcile"],
+                          target={"seat": "worker-1",
+                                  "reconcile_command": cmd},
+                          item_id="dirty_worktree:worker-1")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('data-v2-manual-command', page)
+        self.assertIn('Sem endpoint POST de reconciliação', page)
+        self.assertIn('coord_ops.py reconcile', page)
+        self.assertNotIn('<form class="v2-action-form"', page)
+        self.assertIn('data-v2-briefing-dismiss', page)
+
+    def test_briefing_config_paused_vs_info(self):
+        paused = self._item("config_alert", severity="danger",
+                            actions=["resume"], config_key="paused",
+                            item_id="config:paused")
+        info = self._item("config_alert", severity="info", actions=[],
+                          config_key="default_model_ref",
+                          item_id="config:default_model_ref")
+        page = coord_panel_v2.render_chamados(
+            self._ctx(items=[paused], info=[info]))
+        self.assertIn('data-v2-post-url="/resume"', page)
+        self.assertIn('Ligar a central', page)
+        self.assertIn('Aviso informativo: nenhuma ação disponível', page)
+        self.assertIn('data-v2-canonical-count="1"', page)
+        self.assertIn('data-v2-info-count="1"', page)
+        self.assertNotIn('data-v2-canonical-count="2"', page)
+
+    def test_briefing_model_limited_resume_and_discard(self):
+        item = self._item("model_limited", actions=["resume", "discard"],
+                          mission_id="MISS-L",
+                          target={"mission_id": "MISS-L"},
+                          item_id="bt:model_limited:MISS-L")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('data-v2-post-url="/resume-mission"', page)
+        self.assertIn('data-v2-post-url="/discard-mission"', page)
+        self.assertIn('name="mission_id" value="MISS-L"', page)
+        self.assertIn('name="reason"', page)
+        self.assertIn('Acordar / retomar', page)
+        self.assertIn('Descartar missão', page)
+        self.assertIn('sem reenvio', page)
+
+    def test_briefing_escalation_with_and_without_pr(self):
+        with_pr = self._item("escalation", actions=["merge"],
+                             target={"pr_url": "https://example.invalid/pr/7"},
+                             item_id="bt:escalation:e1.json")
+        without_pr = self._item("escalation", actions=["merge"],
+                                target={"file": "e2.json", "pr_url": ""},
+                                item_id="bt:escalation:e2.json")
+        page = coord_panel_v2.render_chamados(
+            self._ctx(items=[with_pr, without_pr]))
+        self.assertEqual(page.count('data-v2-post-url="/merge"'), 1)
+        self.assertIn('Sem PR aberto associado', page)
+        self.assertIn('data-v2-manual-note', page)
+
+    def test_allowed_false_shows_reason_and_no_form(self):
+        item = self._item("proposal", project_id="ha", actions=[],
+                          target={"file": "p-ro.json"},
+                          item_id="proposal:p-ro.json")
+        ctx = self._ctx(items=[item])
+        page = coord_panel_v2.render_chamados(ctx)
+        self.assertIn('data-v2-allowed="false"', page)
+        self.assertIn('data-v2-readonly-reason', page)
+        self.assertIn('allowed=false', page)
+        self.assertNotIn('<form class="v2-action-form"', page)
+        self.assertIn('data-v2-briefing-dismiss', page)
+        self.assertIn('somente leitura', page)
+
+    def test_read_only_item_flag_has_reason(self):
+        item = self._item("merge_pr", actions=[], read_only=True,
+                          target={"pr_url": "https://example.invalid/pr/3"},
+                          item_id="merge_pr:https://example.invalid/pr/3")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('data-v2-readonly-reason', page)
+        self.assertIn('não permite ações', page)
+        self.assertNotIn('data-v2-post-url="/merge"', page)
+
+    def test_stable_ids_unique_when_two_bases_share_decision_id(self):
+        a = self._item("proposal", project_id="bt", actions=["approve"],
+                       target={"file": "same.json"},
+                       item_id="proposal:same.json")
+        b = self._item("proposal", project_id="ha", actions=["approve"],
+                       target={"file": "same.json"},
+                       item_id="proposal:same.json")
+        canonical = coord_panel_v2.canonical_chamados([a, b], [])
+        self.assertEqual(canonical["count"], 2)
+        self.assertEqual([item["stable_id"] for item in canonical["items"]],
+                         ["bt:proposal:same.json", "ha:proposal:same.json"])
+        page = coord_panel_v2.render_chamados(
+            self._ctx(items=[a, b], projects=[
+                {"id": "bt", "name": "BT", "monogram": "BT",
+                 "capabilities": {"automation": True, "actions": True}},
+                {"id": "ha", "name": "HA", "monogram": "HA",
+                 "capabilities": {"automation": True, "actions": True}},
+            ]))
+        self.assertIn('id="bt:proposal:same.json"', page)
+        self.assertIn('id="ha:proposal:same.json"', page)
+        self.assertIn('data-v2-item-id="bt:proposal:same.json"', page)
+        self.assertIn('data-v2-item-id="ha:proposal:same.json"', page)
+
+    def test_question_normalized_dict_options_render_correctly(self):
+        item = self._item(
+            "question", actions=["reply_question"],
+            target={"mission_id": "M-Q", "session_id": "S-Q",
+                    "form_id": "F-Q", "fields": [
+                        {"id": "choice", "label": "Opção", "type": "select",
+                         "options": [{"value": "A", "label": "Opção A"},
+                                     {"value": "B", "label": "Opção B"}]}]},
+            mission_id="M-Q", item_id="question:S-Q:F-Q")
+        page = coord_panel_v2.render_chamados(self._ctx(items=[item]))
+        self.assertIn('<option value="A">Opção A</option>', page)
+        self.assertIn('<option value="B">Opção B</option>', page)
+        self.assertNotIn("{'value'", page)
+
+    def test_inventory_drift_chamados_and_briefing_actions(self):
+        inv = coord_panel_v2.INVENTORY
+        self.assertEqual(inv["get_routes"]["/chamados"]["status"],
+                         "v2-F2 experimental")
+        allowed = set(inv["post_routes"])
+        for kind, spec in inv["briefing_actions"].items():
+            if kind in ("formato", "consequencias", "confirmacao",
+                        "resultado", "allowed_false"):
+                continue
+            for action, endpoint in spec.items():
+                if not isinstance(endpoint, dict) or not endpoint.get("path"):
+                    continue
+                self.assertIn(endpoint["path"], allowed, f"{kind}:{action}")
+        self.assertEqual(inv["briefing_actions"]["dirty_worktree"]["reconcile"]["path"], None)
+        self.assertEqual(
+            inv["briefing_actions"]["config_alert"]["paused"]["resume"]["path"],
+            "/resume")
+        self.assertEqual(
+            inv["briefing_actions"]["model_limited"]["discard"]["path"],
+            "/discard-mission")
+
+    def test_js_and_css_contract_for_f2_confirmation_hold_and_sheet(self):
+        js = (coord_panel_v2.ASSET_DIR / "v2.js").read_text()
+        css = (coord_panel_v2.ASSET_DIR / "v2.css").read_text()
+        for needle in ("phase: 'F2'", "initChamados", "refreshChamados",
+                       "openBriefing", "closeBriefing", "showConfirmForForm",
+                       "postV2Form", "handleActionHold", "reconcileItem",
+                       "setFormBusy", "AbortController", "data-v2-posting",
+                       "data-v2-briefing-hold", "Ver no diário",
+                       "applyKindFilter", "data-v2-show-more", "onClickF2",
+                       "onKeyDownF2", "onSubmitF2", "Escape", "showToast"):
+            self.assertIn(needle, js)
+        self.assertNotIn("requestAnimationFrame", js)
+        self.assertNotIn("cancelAnimationFrame", js)
+        self.assertIn("@media (max-width: 899px)", css)
+        self.assertIn(".v2-briefing{", css)
+        self.assertIn("height:94dvh", css)
+        self.assertIn(".v2-toast{", css)
+        self.assertIn("scroll-margin-top:6rem", css)
+        self.assertIn("min-height:44px", css.replace(" ", ""))
+        self.assertIn("animation-play-state:paused !important", css)
+
+
 class V2AssetsAndCspTest(unittest.TestCase):
     def test_asset_version_is_hash_and_files_exist(self):
         version = coord_panel_v2.asset_version()
@@ -1041,10 +1414,17 @@ class V2AssetsAndCspTest(unittest.TestCase):
         self.assertIn("v2-doc-hidden", js)
         self.assertIn("data-v2-reduced-motion", js)
         self.assertIn("v2-offline", js)
-        self.assertIn("phase: 'F1.1'", js)
+        self.assertIn("document.body.getAttribute('data-v2-phase')", js)
+        self.assertIn("phase: 'F2'", js)
         self.assertNotIn("requestAnimationFrame", js)
         self.assertNotIn("cancelAnimationFrame", js)
-        self.assertNotIn("method: 'POST'", js)
+        # F2: POST só em ação explícita (postV2Form), nunca automático
+        self.assertIn("method: 'POST'", js)
+        self.assertIn("showConfirmForForm", js)
+        self.assertIn("AbortController", js)
+        self.assertIn("reconcileItem", js)
+        self.assertIn("data-v2-briefing-hold", js)
+        self.assertIn("Ver no diário", js)
         self.assertNotIn("method: \"POST\"", js)
         self.assertNotIn("XMLHttpRequest", js)
         self.assertNotIn("localStorage", js)
@@ -1460,7 +1840,13 @@ class V2HttpTest(unittest.TestCase):
             self.assertNotIn('class="v2-typing"', body)
             self.assertIn('data-v2-door-pulse="false"', body)
             self.assertIn('data-v2-coord-anim="paused"', body)
-            self.assertRegex(body, r'data-v2-action-pending="/resume"[^>]*disabled')
+            self.assertIn('data-v2-post-url="/resume"', body)
+            self.assertIn('data-v2-confirm-text=', body)
+            self.assertNotRegex(body, r'data-v2-post-url="/resume"[^>]*disabled')
+            self.assertIn('data-v2-post-url="/resume"', body)
+            self.assertIn('data-v2-confirm-text=', body)
+            self.assertNotRegex(body,
+                                r'data-v2-post-url="/resume"[^>]*disabled')
             banner = re.search(r'<section[^>]*data-v2-paused-banner[^>]*>',
                                body)
             self.assertIsNotNone(banner)
@@ -1561,6 +1947,131 @@ class V2HttpTest(unittest.TestCase):
             data = json.loads(body)
             for key in keys:
                 self.assertIn(key, data, f"{path}:{key}")
+
+    # ---------------- F2 /chamados + Briefing (HTTP real via AF_UNIX) -----
+    def test_http_chamados_global_and_central_consistent_and_readonly(self):
+        before = self._tree_hash()
+        status, headers, chamados = self.get("/chamados")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("cache-control"), "no-store")
+        self.assertEqual(headers.get("content-security-policy"),
+                         coord_panel_v2.CSP_POLICY)
+        self.assertIn('data-v2-phase="F2"', chamados)
+        self.assertNotRegex(chamados.lower(), r"<style\b")
+        self.assertNotRegex(chamados.lower(), r"\sstyle\s*=")
+        visible_html = re.sub(
+            r"<template\b[\s\S]*?</template>", "", chamados, flags=re.I)
+        self.assertNotIn('method="post"', visible_html.lower())
+        status, headers, central = self.get("/central")
+        self.assertEqual(status, 200)
+        self.assertEqual(central, central)
+        self.assertRegex(chamados, r'data-v2-canonical-count="(\d+)"')
+        badge_c = re.search(r'data-v2-canonical-count="(\d+)"', chamados).group(1)
+        badge_h = re.search(r'data-v2-canonical-count="(\d+)"', central).group(1)
+        self.assertEqual(badge_c, badge_h)
+        self.assertEqual(badge_c, "3")  # proposal + merge_pr + model_limited
+        self.assertIn('data-v2-info-count="1"', chamados)
+        self.assertIn("Avisos informativos: 1", chamados)
+        for section in ("agora", "aguardando", "avisos"):
+            self.assertIn(f'data-v2-section="{section}"', chamados)
+        for route in ('href="/chamados"', 'data-v2-route="/chamados"'):
+            self.assertIn(route, central)
+        self.assertIn("Atender", central)
+        self.assertIn('data-v2-post-url="/resume"', central)
+        status, _ = self.post_form("/chamados", {"project": "bt"})
+        self.assertEqual(status, 404)
+        self.assertEqual(before, self._tree_hash())
+
+    def test_http_chamados_filter_and_unknown_project(self):
+        for path in ("/chamados?project=bt", "/chamados?base=bt"):
+            status, _, body = self.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertIn('<option value="bt" selected>', body)
+            self.assertIn('data-v2-canonical-count="3"', body)
+        status, _, _ = self.get("/chamados?project=desconhecido")
+        self.assertEqual(status, 404)
+
+    def test_http_briefing_templates_and_action_endpoints(self):
+        _, _, body = self.get("/chamados")
+        templates = re.findall(
+            r'<template data-v2-briefing-for="([^"]+)">([\s\S]*?)'
+            r'</template>', body)
+        by_id = {item_id: content for item_id, content in templates}
+        self.assertIn("proposal:p-f1.json", by_id)
+        self.assertIn("merge_pr:https://example.invalid/pr/9", by_id)
+        self.assertIn("bt:model_limited:MISS-LIM", by_id)
+        self.assertIn("config:default_model_ref", by_id)
+        self.assertIn('data-v2-post-url="/approve"',
+                      by_id["proposal:p-f1.json"])
+        self.assertIn('data-v2-post-url="/merge"',
+                      by_id["merge_pr:https://example.invalid/pr/9"])
+        self.assertIn('data-v2-post-url="/resume-mission"',
+                      by_id["bt:model_limited:MISS-LIM"])
+        self.assertIn('data-v2-post-url="/discard-mission"',
+                      by_id["bt:model_limited:MISS-LIM"])
+        info = by_id["config:default_model_ref"]
+        self.assertNotIn('<form class="v2-action-form"', info)
+        self.assertIn("Aviso informativo", info)
+        self.assertIn("Se você aceitar…", by_id["proposal:p-f1.json"])
+        self.assertIn("data-v2-briefing-dismiss",
+                      by_id["proposal:p-f1.json"])
+
+    def test_http_post_actions_success_error_readonly_and_no_write(self):
+        before = self._tree_hash()
+        with mock.patch.object(
+                coord_panel, "approve_proposal",
+                return_value={"ok": True, "message": "Proposta aprovada"}):
+            status, raw = self.post_form("/approve", {
+                "project": "bt", "file": "p-f1.json"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            self.assertIn("aprovada", data["message"])
+            coord_panel.approve_proposal.assert_called_once()
+        with mock.patch.object(
+                coord_panel, "approve_proposal",
+                return_value={"ok": False,
+                              "error": "erro real de fixture"}):
+            status, raw = self.post_form("/approve", {
+                "project": "bt", "file": "p-f1.json"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertFalse(data["ok"])
+            self.assertIn("erro real de fixture", data["message"])
+        with mock.patch.object(
+                coord_panel, "approve_proposal",
+                return_value={"ok": True}) as mocked:
+            status, raw = self.post_form("/approve", {
+                "project": "ha", "file": "p-f1.json"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertFalse(data["ok"])
+            self.assertIn("somente leitura", data["message"])
+            mocked.assert_not_called()
+        with mock.patch.object(
+                coord_panel, "set_paused",
+                return_value={"ok": True, "paused": False}):
+            status, raw = self.post_form("/resume", {"project": "bt"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+            coord_panel.set_paused.assert_called_once()
+        self.assertEqual(before, self._tree_hash())
+
+    def test_http_canonical_ids_for_reconcile_and_info_excluded(self):
+        _, _, decisions_raw = self.get("/api/decisions?project=bt")
+        decisions = json.loads(decisions_raw)
+        _, _, attention_raw = self.get("/api/attention")
+        attention = json.loads(attention_raw)
+        canonical = coord_panel_v2.canonical_chamados(
+            decisions["items"], attention["items"])
+        ids = {item["id"] for item in canonical["items"]}
+        self.assertIn("proposal:p-f1.json", ids)
+        self.assertIn("merge_pr:https://example.invalid/pr/9", ids)
+        self.assertIn("bt:model_limited:MISS-LIM", ids)
+        self.assertNotIn("config:default_model_ref", ids)
+        self.assertEqual(canonical["count"], 3)
+        self.assertEqual(canonical["info_count"], 1)
 
 
 if __name__ == "__main__":

@@ -14114,6 +14114,30 @@ class Handler(BaseHTTPRequestHandler):
                  {"ok": False, "paused": False, "seats": [],
                   "lighting": "dim"})
         config = snap.get("config_status") if isinstance(snap, dict) else None
+        canonical = self._v2_canonical_payload(overview)
+        context = {
+            "registry": registry,
+            "project": project,
+            "snapshot": snap,
+            "scene": scene,
+            "config": config if isinstance(config, dict) else None,
+            "decisions": canonical["decisions"],
+            "attention_items": canonical["attention_items"],
+            "info_items": canonical["info_items"],
+            "canonical": canonical["canonical"],
+            "attention_count": canonical["canonical"]["attention_count"],
+            "info_count": canonical["canonical"]["info_count"],
+            "generated_at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        page = coord_panel_v2.render_central(context)
+        self._write(page.encode("utf-8"), "text/html; charset=utf-8",
+                    cache_control="no-store",
+                    extra_headers=coord_panel_v2.SECURITY_HEADERS)
+
+    def _v2_canonical_payload(self, overview: dict) -> dict:
+        """Agrega decisões + overview.attention com a regra canônica do v2."""
+        import coord_panel_v2
         decisions = []
         for item in overview["entries"]:
             snap_item = item.get("snapshot")
@@ -14130,23 +14154,35 @@ class Handler(BaseHTTPRequestHandler):
                 decisions.append(entry)
         attention_items = [item for item in (overview.get("attention") or [])
                            if isinstance(item, dict)]
+        info_items = [item for item in decisions
+                      if coord_panel_v2._is_attention_item(item) is False]
         canonical = coord_panel_v2.canonical_chamados(
             decisions, attention_items)
+        return {"decisions": decisions, "attention_items": attention_items,
+                "info_items": info_items, "canonical": canonical}
+
+    def _serve_v2_chamados(self, query: dict) -> None:
+        """Chamados v2 globais (F2): lista canônica + Briefing, zero escrita."""
+        import coord_panel_v2
+        registry = safe_load_projects()
+        raw_filter = ((query.get("project") or query.get("base") or [""])[0]
+                      or "").strip()
+        if raw_filter and get_project(registry, raw_filter) is None:
+            self._html_error("Projeto não encontrado.", 404)
+            return
+        overview = collect_overview(registry, include_github=False)
+        payload = self._v2_canonical_payload(overview)
         context = {
             "registry": registry,
-            "project": project,
-            "snapshot": snap,
-            "scene": scene,
-            "config": config if isinstance(config, dict) else None,
-            "decisions": decisions,
-            "attention_items": attention_items,
-            "canonical": canonical,
-            "attention_count": canonical["attention_count"],
-            "info_count": canonical["info_count"],
+            "filter_project": raw_filter,
+            "decisions": payload["decisions"],
+            "attention_items": payload["attention_items"],
+            "info_items": payload["info_items"],
+            "canonical": payload["canonical"],
             "generated_at": datetime.datetime.now(
                 datetime.timezone.utc).isoformat(timespec="seconds"),
         }
-        page = coord_panel_v2.render_central(context)
+        page = coord_panel_v2.render_chamados(context)
         self._write(page.encode("utf-8"), "text/html; charset=utf-8",
                     cache_control="no-store",
                     extra_headers=coord_panel_v2.SECURITY_HEADERS)
@@ -14331,6 +14367,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/central":
             self._serve_v2_central(query)
+            return
+        if path == "/chamados":
+            self._serve_v2_chamados(query)
             return
         if path.startswith("/static/v2/"):
             self._serve_v2_asset(path)

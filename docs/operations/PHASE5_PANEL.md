@@ -596,3 +596,60 @@ POST, sem canvas, sem `requestAnimationFrame`/loop JS de animação.
   animações rodando, `prefers-reduced-motion` com 0 animações e `typing
   display:none`, `document.hidden`/offline pausando `animation-play-state`,
   transição idle→working→concluído/entrega com CLS 0.
+
+## Painel v2 — F2 `ux/panel-v2-chamados` (Chamados + Briefing, 2027-01-01)
+
+Rota experimental **`GET /chamados?project=<id>`** (também aceita `?base=`),
+global por padrão; cola mínima em `coord_panel.py` (métodos
+`_v2_canonical_payload` e `_serve_v2_chamados` + rota). Sem mudança de
+contrato de API, sem POST sem gesto, sem escrita própria.
+
+- **Lista global:** usa `canonical_chamados` (decisões de atenção +
+  `/api/attention` deduplicados, **sem info**). Badge do HUD = rail =
+  contador canônico global = soma das seções (`Agora` = danger ou idade ≥
+  3600s; `Aguardando` = warn recente; `Avisos` = info recolhida em
+  `<details>`). Ordem severidade → idade decrescente; limite inicial de 8
+  cartões por seção com “Ver mais (N)” sem scroll infinito; filtros por tipo
+  (`data-v2-kind-filter`) e por base (`?project=`/`?base=`); vazio calmo
+  “Nenhum chamado. A central está tranquila.”
+- **Âncoras estáveis:** cada cartão tem `id` estável = `id` canônico (com
+  prefixo `<project_id>:` apenas se houver colisão entre bases); CTA “Atender”,
+  porta/badge da Central e contexto da ficha apontam a `/chamados#<id>`.
+- **Briefing:** `role="dialog"`, `aria-modal="true"`, modal desktop /
+  sheet fullscreen mobile (`94dvh`), foco preso, `Esc` fecha e devolve foco
+  ao abridor, `scroll-margin-top:6rem`. Cabeçalho (tipo/severidade/idade/
+  base/missão), Situação (resumo + “Ver missão”, “Ver sessão”, “Dossiê” quando
+  há dados reais), Consequências “Se você aceitar…” × “Se reter…” derivadas
+  do tipo/ação, Ações só com endpoints de `INVENTORY["briefing_actions"]`:
+  `proposal→/approve`, `mentor_intent→/mentor-forward`, `question→/reply-question`
+  (campos dinâmicos de `target.fields`) ou `/interrupt-question`,
+  `merge_pr→/merge` (sem `/close-pr` fora de `actions[]`),
+  `config_alert:paused→/resume`, `model_limited→/resume-mission` ou
+  `/discard-mission`; `dirty_worktree` → **nenhum POST** (comando manual
+  `target.reconcile_command`); `escalation` só com `pr_url`. `allowed=false`
+  mostra o motivo e nenhum formulário. “Reter / Depois” fecha sem POST.
+- **Confirmação/resultado:** toda ação forte abre confirmação explícita com o
+  efeito real; submit desabilita imediatamente (`data-v2-posting`/`aria-busy`),
+  uma única requisição (sem duplo envio/auto retry); sucesso → cartão sai,
+  badge/listas recalculam via GET, toast curto + “Ver no diário”
+  (`/historico?project=...`); erro → cartão fica e mensagem real aparece;
+  timeout/5xx/rede → **HOLD** explícito + reconciliação via
+  `/api/attention` e `/api/decisions` (item sumido = “já resolvido”; item
+  presente = nova ação só com gesto explícito “Reavaliar ação”).
+- **Central F2:** badge/rail/door/CTA “Atender” linkam `/chamados`;
+  “Acordar” e “Ver chamado” na ficha apontam ao chamado correspondente;
+  “Ligar a central” usa POST `/resume` com confirmação única (mesma função
+  lógica que F5 reutilizará). Animações F1.1 permanecem intactas.
+- **Inventário:** `INVENTORY["get_routes"]["/chamados"]` e
+  `INVENTORY["briefing_actions"]` com teste de drift contra `post_routes`.
+- **Testes/evidência:** `test_coord_panel_v2.py` passou a **64 testes**
+  (seções/ordem/limite/filtros/vazio, todos os kinds/ações/consequências,
+  allowed=false, read_only, IDs estáveis, contrato JS/CSS de confirmação/HOLD,
+  HTTP `/chamados` + POSTs mockados sem escrita). CDP em fixtures
+  (`normal`, `success`, `error`, `hold`, `allowed`, `paused`) em 1920×1080,
+  1366×768, 1024×640, 976×1080, 900×600, 390×844, 360×640: zero
+  overflow/clipping horizontal, 0 alvos <44px, 0 erros de console; badge =
+  HUD = lista; confirmação com 0 POST antes do gesto e exatamente 1 POST
+  depois (sucesso 7→6 + toast/diário, erro real mantém cartão, HOLD com
+  reconciliação via GET e sem reenvio, allowed=false sem formulário);
+  `Esc` fecha briefing e devolve foco; paused `/resume` com confirmação única.
