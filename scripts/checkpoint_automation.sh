@@ -94,6 +94,7 @@ mapfile -t REPO_FILES < <(
     docs/operations/SHADOW_SERVICE.md \
     docs/operations/PHASE4_PR_PUBLISHER.md \
     docs/operations/SERVICES.md \
+    docs/operations/AUTOMATION_CLOSING.md \
     docs/operations/LAYOUT.md \
     docs/operations/CYCLE_LESSONS_BL098.md
 )

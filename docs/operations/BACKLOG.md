@@ -21,6 +21,16 @@
 > AUTO-8, AUTO-9, AUTO-10 e AUTO-11 concluídos com evidência; itens
 > obsoletos concluídos removidos da fila; AUTO-6 (P57) adiado; Corte 3
 > (bonecos worker-1..N) registrado como opcional.
+> **Pendências de fechamento operacional (31/12/2026):** o P0 da
+> auditoria do painel (fail-open de `_pr_state`/`_pending_escalations`,
+> `building_api` duplicado e helpers mortos) foi resolvido no PR A
+> (`f43ce911`); a11y/nav no PR B (`43525221`); lazy-load/refresh
+> incremental no PR C (`24809c3e`…`63b9bd90`). #227 (PR D) e #230
+> (Mentor FAB) seguem abertos no agente build. A fila ganha AUTO-13…
+> AUTO-16 (CSS/tokens, contraste/tipografia/alvos, testes de markup e
+> prova de campo AUTO-12/kill switch) e o roteiro
+> `docs/operations/AUTOMATION_CLOSING.md`; nenhum item novo fica
+> `pronto` enquanto o painel estiver ocupado.
 
 ## Como usar
 
@@ -168,13 +178,18 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 
 | # | Item | Tipo | Prio | Estado |
 |---|---|---|---|---|
-| 1 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 2 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
-| 3 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
+| 1 | AUTO-13 painel: consolidar CSS e tokens com paridade visual | UX | P2 | bloqueado (#230/#227) |
+| 2 | AUTO-14 painel: contraste, tipografia e alvos ≥44px | UX | P2 | bloqueado (#230/#227) |
+| 3 | AUTO-15 painel: desacoplar testes de markup do comportamento | automação | P2 | bloqueado (#230/#227 e AUTO-13/14) |
+| 4 | AUTO-16 fechamento operacional: kill switch + AUTO-12 bounded + checkpoint | automação | P1 | bloqueado (1ª missão real) |
+| 5 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
+| 6 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
+| 7 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
 
 Itens concluídos em 31/12/2026 (BL-115 #190, BL-021 #199, AUTO-2…5,
 AUTO-7…12) permanecem registrados com evidência nas seções próprias
-abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
+abaixo. Decisões aguardando Guilherme: limpeza operacional e migração
+de estado (seção própria abaixo).
 
 ---
 
@@ -546,9 +561,157 @@ abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ---
 
+### AUTO-13 — Painel: consolidar CSS e tokens visuais com paridade comprovada
+
+- **Tipo/prioridade:** UX/painel · P2
+- **Valor:** o CSS servido (`/static/panel.css`) soma 116.738 bytes,
+  333 usos de cor hex direta e 34 variáveis (medição de 31/12/2026:
+  `PAGE_CSS` 60.381 B + `SHELL_CSS` 56.356 B), com dezenas de
+  seletores repetidos entre blocos. Consolidar tokens e remover
+  duplicatas equivalentes reduz dívida visual e ruído para os próximos
+  ciclos de design sem mudar a aparência.
+- **Risco:** regressão visual silenciosa em faixa ou contexto não
+  coberto; mitigado por captura CDP antes/depois nas 6 faixas e suíte
+  do painel verde.
+- **Dependências:** #227 (PR D) e #230 (Mentor FAB) mergeados e
+  `coord_panel.py` liberado pelo agente build; nenhum outro PR aberto
+  tocando o painel.
+- **Paths prováveis:** `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/test_coord_panel.py`, `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** mapear duplicatas por contexto/media query;
+  consolidar cores em variáveis e remover só regras equivalentes;
+  zero diferença visual nas 6 faixas (1920×1080, 1366×768, 1024×640,
+  976×1080, 900×600, 390×844) e sem overflow; `node --check`; suíte
+  do painel verde; registrar contagem antes/depois (bytes, hex,
+  variáveis, seletores repetidos) e o que foi mantido por contexto.
+- **Evidência exigida:** medição do CSS antes/depois, evidência CDP
+  das 6 faixas e 11 suítes centrais; sem merge/restart.
+- **Estado/próxima ação:** `bloqueado` — aguardar merge de #230/#227 e
+  liberação do arquivo pelo build; depois `pronto` para diagnóstico/
+  implementação.
+- **Decisão de Guilherme:** só o merge.
+
+---
+
+### AUTO-14 — Painel: contraste, tipografia e alvos de toque ≥44px
+
+- **Tipo/prioridade:** UX/acessibilidade · P2
+- **Valor:** o PR D parou nos pontos já tocados; ainda falta varrer
+  contraste (estados `muted`/`hint`/`ok`/`warn`), textos de apoio
+  abaixo de ~0,75rem e alvos de toque <44px em controles móveis
+  (`btn-sm`, ícones). Fecha a dívida de acessibilidade fora do
+  caminho corrigido no PR B.
+- **Risco:** baixo; ajustes visuais delimitados, sem mudar lógica.
+- **Dependências:** #230 e #227 mergeados; sem PR aberto no painel.
+- **Paths prováveis:** `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/test_coord_panel.py`, `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** inventário CDP/automático de contraste,
+  tamanho de fonte e alvo de toque nas 6 faixas; corrigir violações
+  reais sem quebrar o layout (zero overflow); manter
+  `prefers-reduced-motion`; registrar limitações (ex.: SVG/canvas) e
+  evidência antes/depois.
+- **Evidência exigida:** relatório de violações e correções por faixa;
+  `py_compile`/`node --check`; suíte do painel verde; validação visual
+  nas 6 faixas.
+- **Estado/próxima ação:** `bloqueado` — aguardar merge de #230/#227 e
+  liberação do painel; depois `pronto`.
+- **Decisão de Guilherme:** só o merge.
+
+---
+
+### AUTO-15 — Painel: desacoplar testes de markup do comportamento
+
+- **Tipo/prioridade:** automação/qualidade · P2
+- **Valor:** `test_coord_panel.py` tem 125 testes e muitos asserts de
+  HTML/classes/CSS do HRM/palco; o PR D registrou que isso trava
+  simplificações visuais e obriga cada redesign a atualizar dezenas de
+  expectativas. Separar contrato/comportamento (endpoints, ARIA,
+  fluxo, ações) de snapshot de markup permite evoluir o layout com
+  segurança.
+- **Risco:** perder cobertura de regressão se a separação for
+  agressiva; mitigado mantendo contratos visuais essenciais
+  (atributos `data-*`, papéis ARIA, rotas, ações) e registrando o que
+  foi afrouxado.
+- **Dependências:** #230 e #227 mergeados; fazer depois de AUTO-13/
+  AUTO-14 para não conflitar em `test_coord_panel.py`.
+- **Paths prováveis:** `.opencode/scripts/test_coord_panel.py`,
+  `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** separar ou organizar por classes os testes
+  de comportamento/API/ARIA dos asserts de markup frágil; preservar
+  cobertura de fluxo, `/api/*`, `aria-expanded`/`aria-live`, rotas e
+  regressões reais; suíte total verde sem reduzir cobertura efetiva;
+  documentar o critério.
+- **Evidência exigida:** diff de testes e execução da suíte do painel
+  (e centrais afetadas), contagem antes/depois de asserts de markup;
+  sem alterar código de produção salvo bug real.
+- **Estado/próxima ação:** `bloqueado` — aguardar #230/#227 e AUTO-13/
+  AUTO-14; depois `pronto`.
+- **Decisão de Guilherme:** só o merge.
+
+---
+
+### AUTO-16 — Fechamento operacional: kill switch, AUTO-12 bounded em missão real e checkpoint
+
+- **Tipo/prioridade:** automação/governança · P1
+- **Valor:** com o motor ligado e sem missão real na fila, falta a prova
+  de campo que fecha a automação: kill switch testado na configuração
+  atual, missão real de ponta a ponta com o opt-in
+  `question_auto_answer=bounded` (AUTO-12 segue desligada globalmente),
+  respostas auditadas em `approvals.jsonl`, checkpoint e invariantes.
+  Execução humana assistida — **não** é missão de worker nem liga
+  `auto_enqueue`.
+- **Risco:** médio se rodado sem preparo; mitigado pelo roteiro
+  `docs/operations/AUTOMATION_CLOSING.md` (partes A/B/C), `PAUSED` como
+  camada 1, `systemctl --user stop` como camada 2 e nenhuma mudança em
+  `auto.json`/`state.json` fora da janela autorizada.
+- **Dependências:** merge de #230/#227; AUTO-13/14/15 prontos ou outra
+  missão real aprovada por Guilherme; decisão registrada de manter
+  `coordinator_auto_answer` ausente/false (default off).
+- **Paths prováveis:** `docs/operations/AUTOMATION_CLOSING.md`,
+  `docs/operations/AUTO_SERVICE.md`, `docs/operations/BACKLOG.md`,
+  `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** evidência do kill switch (camada 1 `PAUSED`
+  com missão na fila; camada 2 `stop` sem reenvio cego); 2–3 missões
+  reais com opt-in `bounded` e cada resposta automática revisada em
+  `approvals.jsonl` (se não houver pergunta, registrar “sem amostra” e
+  manter AUTO-12 default off); checkpoint via
+  `scripts/checkpoint_automation.sh --project better-talker`;
+  invariantes conferidos (mentor nos tetos, AUTO-12 off global,
+  `watcher_* = false`, sem `PAUSED`/`DEV-WINDOW`, worker-1..3 limpas,
+  proposta #004 só em `proposals-arquivo/`, painel em `127.0.0.1`).
+- **Evidência exigida:** linhas do journal, `approvals.jsonl`, hash do
+  checkpoint e checklist de invariantes anexados ao relatório/PR.
+- **Estado/próxima ação:** `bloqueado` — aguardar a primeira missão
+  real e autorização de enfileiramento; execução humana assistida
+  (não enfileirar como missão de worker).
+- **Decisão de Guilherme:** autorizar a janela e o opt-in por missão;
+  manter AUTO-12 default off.
+
+---
+
 ## Decisões aguardando Guilherme
 
-Nenhuma pendente em 26/12/2026. **Registros de 31/12/2026:** fechamento
+**Pendente em 31/12/2026 — limpeza operacional e migração de estado**
+(auditoria `docs/reports/2026-12-31-cleanup-audit.md`):
+
+- **Opções:** (a) autorizar só a Parte A do roteiro
+  `docs/operations/AUTOMATION_CLOSING.md` (arquivar provas concluídas
+  e gerar checkpoint — seguro e reversível); (b) autorizar também a
+  Parte B (remover os 27 worktrees limpos com `git worktree remove`,
+  decidir `backups/btwork/` ~1,4 GB, checkpoints ~9 MB e a cópia órfã
+  `~/.local/share/better-talker/coord_panel.py`); (c) agendar a
+  migração de estado para `projects/better-talker/` em janela própria
+  (Apêndice A, com serviços parados, backup e rollback).
+- **Recomendação:** executar (a) já; (b) e (c) em janela dedicada,
+  com `PAUSED`/serviços parados, backup e autorização explícita —
+  nunca por worker autônomo. Nada disso bloqueia a operação de um
+  projeto nem a primeira missão real.
+- **Consequência de adiar:** ~47,5 GB em worktrees/backups acumulados
+  e layout multi-projeto só documental; o restante da automação segue
+  normal.
+- **Decisão de Guilherme:** pendente.
+
+**Registros de 31/12/2026:** fechamento
 formal da automação autorizado (AUTO-2…5, AUTO-7…11 concluídos,
 mantida a ressalva “uma semana só em aprovações”; itens obsoletos
 concluídos removidos da fila; AUTO-6/P57 adiado para depois do retorno ao app;
