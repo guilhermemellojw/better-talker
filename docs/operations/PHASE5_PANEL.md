@@ -535,3 +535,64 @@ ficha, banners, assets/CSP/piso de 11px, HTTP real via AF_UNIX com fixture
 pausa/404/read-only e drift do inventário. `test_coord_panel.py` ganhou mock
 de `_open_prs` no `SnapshotTest` para ficar hermético sem `gh`/rede (125
 seguem passando).
+
+## Painel v2 — F1.1 `ux/panel-v2-agent-anim` (animações dos agentes, 2027-01-01)
+
+Animações 100% derivadas de estado real (`/api/scene`), somente leitura; sem
+POST, sem canvas, sem `requestAnimationFrame`/loop JS de animação.
+
+- **Avatares no palco:** cada unidade é um botão `[data-v2-unit]` com SVG
+  próprio (`v2-avatar-svg`: mesa, monitor, teclado, luminária, caneca, boneco
+  e prop por papel em `data-v2-prop`/`v2-avatar-prop`). Papéis mapeados:
+  diagnóstico 🔎, implementação 🛠, revisão 👓, correção 🩹, publicação 📤,
+  execução ▶, sem missão ☕. O botão continua abrindo a ficha (foco preso,
+  `Esc`, retorno preservados); “Ver em lista” mostra os mesmos
+  `data-v2-anim`/estado/ícone/prop e o mesmo texto de estado.
+- **Mapa de animação (`data-v2-anim` + classe `v2-anim-*`, em `INVENTORY`):**
+  - `typing`: `seat.state=working` (missão RUNNING) — mãos digitando, monitor
+    com linhas/luz, luz da mesa, badge de estágio real (`data-v2-stage`,
+    ex.: `02 IMPL`), indicador `v2-typing` com slot de altura fixa.
+  - `idle`: ocioso sem fila — respiração/piscar lentos, monitor apagado,
+    vapor do café; sem digitação (`v2-typing` nem é renderizado).
+  - `queued`: `seat.state=dispatching` ou assento em
+    `tasks_today.queued[].seat` — ⏳/“Na fila”, cabeça inclinada, sem digitação.
+  - `sleeping`: `seat.state=limited` — Zzz, olhos fechados, monitor escuro.
+  - `error`: `seat.state=dirty` ou `mission_state` FAILED/BLOCKED/
+    BLOCKED_LIMIT/CLOSED_UNKNOWN — ⚠ com pulso discreto.
+  - `paused`: `scene.paused=true` sobrepõe tudo; todos os assentos recebem
+    `data-v2-anim="paused"`, sem `v2-typing`, e CSS global
+    `.v2-shell[data-v2-paused="true"] *{animation:none !important}` congela
+    breathing/typing/pulsos; banner PAUSADA e luzes apagadas continuam.
+- **Coordenação/trilhas:** elemento `[data-v2-coordination]` no quadro e hub
+  no SVG com `data-v2-coord-anim` (`coordinating` quando há `current_step`
+  real, `waiting` sem etapa, `paused` com fila pausada) e olho pulsando só em
+  `coordinating`; `<g data-v2-flow-active>`/`.v2-flow-line` só animam com
+  `tasks_tv.active` não vazio ou `active_flow>0` (nunca com fila parada).
+- **Porta/Chamados:** `data-v2-door-pulse="true"` + anel âmbar animado só com
+  `canonical_chamados > 0` e fora de pausa; avisos `info` nunca animam
+  (`data-v2-door-pulse="false"`).
+- **Transições no refresh (8s):** o JS captura `data-seat-state`/
+  `data-v2-anim` e a chave da última entrega antes de trocar os fragmentos;
+  após o swap adiciona `v2-seat-changed` + `data-v2-transition`
+  (`idle>typing`, `typing>idle` etc.) e `v2-delivery-changed` quando a
+  entrega muda, anunciando no `#v2-announcer` (`aria-live="polite"`) somente
+  mudanças reais (ex.: `worker-1: ocioso → trabalhando · Nova entrega:
+  MISS-T1`). Sem progresso/percentual inventado; CLS medido = 0.
+- **Performance/movimento:** keyframes CSS/SVG com `transform`/`opacity`
+  (e `stroke-dashoffset` nas trilhas), timers pausam em `document.hidden`
+  (classe `v2-doc-hidden` congela `animation-play-state`), offline congela a
+  última cena (`v2-offline`) sem simular atividade. `prefers-reduced-motion:
+  reduce` aplica `animation:none !important`, oculta `.v2-typing` e mantém
+  transição mínima (`transition-duration:.001ms`), preservando ícone/rótulo.
+  Mobile (390/360) mantém o indicador de digitação visível; alvos ≥44px.
+- **Testes/evidência F1.1:** `test_coord_panel_v2.py` passou a 40 testes
+  (mapa de animação por estado, avatares/props por papel, matriz 0/1/3
+  trabalhando + idle/queued/sleeping/error, pausa sem typing, porta só com
+  atenção canônica, coordenação/trilhas, contrato de reduced-motion e
+  ausência de rAF/canvas, HTTP com 3 assentos e pausa). CDP em fixtures
+  (`idle0`, `work1`, `work3`, `states`, `paused`, `limited`, `transition`)
+  em 1920×1080/1366×768/390×844/360×640: zero overflow/clipping horizontal,
+  0 erros de console, `typingVisible>0` no mobile para working, pausa com 0
+  animações rodando, `prefers-reduced-motion` com 0 animações e `typing
+  display:none`, `document.hidden`/offline pausando `animation-play-state`,
+  transição idle→working→concluído/entrega com CLS 0.

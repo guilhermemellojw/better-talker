@@ -102,6 +102,7 @@
   }
 
   function markOnline() {
+    document.documentElement.classList.remove('v2-offline');
     var conn = getConn();
     if (!conn) return;
     conn.setAttribute('data-state', 'online');
@@ -110,11 +111,98 @@
   }
 
   function markOffline(reason) {
+    // Offline congela a última cena conhecida; não simula atividade.
+    document.documentElement.classList.add('v2-offline');
     var conn = getConn();
     if (!conn) return;
     conn.setAttribute('data-state', 'offline');
     setText(qs('[data-v2-conn-label]', conn), 'Sem conexão');
     conn.setAttribute('title', reason || 'Falha ao atualizar; dados anteriores mantidos.');
+  }
+
+  var ANIM_WORDS = {
+    typing: 'trabalhando',
+    idle: 'ocioso',
+    queued: 'na fila (designado)',
+    sleeping: 'dormindo',
+    error: 'erro/bloqueado',
+    paused: 'pausada'
+  };
+
+  function animWord(anim) {
+    return ANIM_WORDS[anim] || String(anim || '');
+  }
+
+  function announce(message) {
+    var node = qs('[data-v2-announcer]');
+    if (!node || !message) return;
+    if (node.textContent === message) return;
+    node.textContent = message;
+  }
+
+  function captureUiState() {
+    var seats = {};
+    qsa('[data-v2-unit]').forEach(function (node) {
+      var seatId = node.getAttribute('data-v2-unit') || '';
+      if (!seatId) return;
+      seats[seatId] = {
+        state: node.getAttribute('data-seat-state') || '',
+        anim: node.getAttribute('data-v2-anim') || ''
+      };
+    });
+    var delivery = qs('[data-v2-now-delivery="latest"]');
+    var badge = qs('[data-v2-chamados]');
+    return {
+      seats: seats,
+      delivery: delivery ? (delivery.getAttribute('data-v2-delivery-key') || '') : '',
+      badge: badge ? (badge.getAttribute('data-v2-canonical-count') || '') : ''
+    };
+  }
+
+  function applyTransitions(previous) {
+    if (!previous) return;
+    var messages = [];
+    qsa('[data-v2-unit]').forEach(function (node) {
+      var seatId = node.getAttribute('data-v2-unit') || '';
+      var old = previous.seats ? previous.seats[seatId] : null;
+      if (!old) return;
+      var state = node.getAttribute('data-seat-state') || '';
+      var anim = node.getAttribute('data-v2-anim') || '';
+      if (old.state === state && old.anim === anim) return;
+      node.classList.add('v2-seat-changed');
+      node.setAttribute('data-v2-prev-state', old.state);
+      node.setAttribute('data-v2-prev-anim', old.anim);
+      node.setAttribute('data-v2-transition', old.anim + '>' + anim);
+      messages.push(seatId + ': ' + animWord(old.anim) + ' → ' + animWord(anim));
+    });
+    var delivery = qs('[data-v2-now-delivery="latest"]');
+    var deliveryKey = delivery
+      ? (delivery.getAttribute('data-v2-delivery-key') || '') : '';
+    if (delivery && deliveryKey && previous.delivery !== deliveryKey) {
+      delivery.classList.add('v2-delivery-changed');
+      var title = qs('.v2-now-card-title', delivery);
+      messages.push('Nova entrega: ' + (title ? title.textContent : ''));
+    }
+    var badge = qs('[data-v2-chamados]');
+    var badgeNow = badge
+      ? (badge.getAttribute('data-v2-canonical-count') || '') : '';
+    if (previous.badge !== '' && badgeNow !== previous.badge) {
+      messages.push('Chamados: ' + badgeNow);
+    }
+    if (messages.length) announce(messages.join(' · '));
+  }
+
+  function syncDocumentVisibility() {
+    document.documentElement.classList.toggle('v2-doc-hidden',
+      Boolean(document.hidden));
+  }
+
+  function syncMotionPreference() {
+    var media = window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    var reduced = Boolean(media && media.matches);
+    document.documentElement.setAttribute('data-v2-reduced-motion',
+      reduced ? 'true' : 'false');
   }
 
   function markerOf(node) {
@@ -216,6 +304,7 @@
     }).then(function (html) {
       var parsed = new DOMParser().parseFromString(html, 'text/html');
       var activeMarker = markerOf(document.activeElement);
+      var previous = captureUiState();
       swapInner(parsed, 'hud-status');
       swapInner(parsed, 'usage');
       swapInner(parsed, 'banners-wrap');
@@ -223,6 +312,7 @@
       swapInner(parsed, 'now');
       syncRail(parsed);
       applyListState();
+      applyTransitions(previous);
       syncUnitPanel(parsed);
       var generated = qs('[data-v2-generated]', parsed);
       var main = qs('#v2-main');
@@ -706,21 +796,34 @@
     }
     initBaseSelect();
     applyListState();
+    syncDocumentVisibility();
+    syncMotionPreference();
+    var motionMedia = window.matchMedia
+      ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
+    if (motionMedia) {
+      if (motionMedia.addEventListener) {
+        motionMedia.addEventListener('change', syncMotionPreference);
+      } else if (motionMedia.addListener) {
+        motionMedia.addListener(syncMotionPreference);
+      }
+    }
     updateLastUpdated(qs('#v2-main')
       ? qs('#v2-main').getAttribute('data-v2-generated') : '');
     document.addEventListener('click', onClick);
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('visibilitychange', function () {
+      syncDocumentVisibility();
       if (!document.hidden) refreshCentral();
     });
     setInterval(function () {
       if (!document.hidden) refreshCentral();
     }, REFRESH_MS);
     window.__btPanelV2 = {
-      phase: 'F1',
+      phase: 'F1.1',
       refreshMs: REFRESH_MS,
       liveMs: LIVE_MS,
-      refreshNow: refreshCentral
+      refreshNow: refreshCentral,
+      syncDocumentVisibility: syncDocumentVisibility
     };
   }
 
