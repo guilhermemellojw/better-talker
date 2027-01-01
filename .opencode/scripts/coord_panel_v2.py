@@ -125,6 +125,12 @@ INVENTORY = {
             "note": "por base (default=projeto atual); grupos Em curso/Na fila/"
                     "Atenção/Concluídas; busca ?q= por ID; ficha da missão",
         },
+        "/arquivo": {
+            "status": "v2-F4 experimental",
+            "query": ["project", "period", "kind", "agent", "mission", "q", "all"],
+            "note": "global (todas as bases), read-only; filtros server-side; "
+                    "timeline agrupada por dia + replay + entregas; sem POST",
+        },
         "/": {
             "status": "legado",
             "query": ["project"],
@@ -724,32 +730,34 @@ def _rail_html(project_id: str, attention_count: int,
     if attention_count:
         count_html = (f'<span class="v2-rail-count" '
                       f'data-v2-rail-attention>{attention_count}</span>')
+
+    def link(route, label, *, is_active=False, extra_cls="", extra=""):
+        cls = "v2-rail-link" + (" is-active" if is_active else "")
+        if extra_cls:
+            cls += " " + extra_cls
+        aria = ' aria-current="page"' if is_active else ""
+        return (f'<a class="{cls}" href="{_esc(route)}"{aria}>{_esc(label)}'
+                f'{extra}</a>')
+
+    central_cls = "v2-rail-link" + (" is-active" if active == "central" else "")
+    central_aria = ' aria-current="page"' if active == "central" else ""
     chamados_cls = "v2-rail-link v2-rail-chamados" + (
         " is-active" if active == "chamados" else "")
     chamados_aria = ' aria-current="page"' if active == "chamados" else ""
-    chamados_html = (
-        f'<a class="{chamados_cls}" href="/chamados" '
-        f'data-v2-route="/chamados"{chamados_aria}>Chamados '
-        f'{count_html}</a>')
-    pending = [
-        ("/missoes", "Missões", "F3"),
-        ("/arquivo", "Arquivo", "F4"),
-        ("/inteligencia", "Inteligência", "F5"),
-    ]
-    pending_html = "".join(
-        f'<span class="v2-rail-link is-pending" '
-        f'data-v2-route-pending="{_esc(route)}" aria-disabled="true" '
-        f'title="Disponível na fatia {_esc(phase)}">'
-        f'{_esc(label)}</span>'
-        for route, label, phase in pending)
-    central_cls = "v2-rail-link" + (
-        " is-active" if active == "central" else "")
-    central_aria = ' aria-current="page"' if active == "central" else ""
+    missoes_cls = "v2-rail-link" + (" is-active" if active == "missoes" else "")
+    missoes_aria = ' aria-current="page"' if active == "missoes" else ""
+    arquivo_cls = "v2-rail-link" + (" is-active" if active == "arquivo" else "")
+    arquivo_aria = ' aria-current="page"' if active == "arquivo" else ""
     return (
         '<nav class="v2-rail" aria-label="Navegação principal">'
-        f'<a class="{central_cls}" href="/central{_esc(query)}"'
-        f'{central_aria}>Central</a>'
-        f'{chamados_html}{pending_html}</nav>')
+        f'<a class="{central_cls}" href="/central{_esc(query)}"{central_aria}>Central</a>'
+        f'<a class="{chamados_cls}" href="/chamados" data-v2-route="/chamados"{chamados_aria}>Chamados {count_html}</a>'
+        f'<a class="{missoes_cls}" href="/missoes{_esc(query)}"{missoes_aria}>Missões</a>'
+        f'<a class="{arquivo_cls}" href="/arquivo"{arquivo_aria}>Arquivo</a>'
+        '<span class="v2-rail-link is-pending" '
+        'data-v2-route-pending="/inteligencia" aria-disabled="true" '
+        'title="Disponível na fatia F5">Inteligência</span>'
+        '</nav>')
 
 
 def _usage_html(config: dict | None) -> str:
@@ -2143,7 +2151,7 @@ def render_central(ctx: dict | None = None) -> str:
  <div class="v2-hud-usage-wrap" data-v2-fragment="usage">{_usage_html(config if project is not None else None)}</div>
  <span class="v2-conn" id="v2-conn" data-v2-conn data-state="online" role="status" aria-live="polite"><span class="v2-conn-dot" aria-hidden="true"></span><span data-v2-conn-label>Ao vivo</span><span class="v2-conn-sep" aria-hidden="true"> · </span><span data-v2-last-updated data-datetime="{_esc(generated_at)}">atualizado {_esc(_fmt_local(generated_at))}</span></span>
 </header>
-{_rail_html(current_id, canonical_count)}
+{_rail_html(current_id, canonical_count, active='missoes')}
 <main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
  <header class="v2-page-head">
   <p class="v2-eyebrow">{_esc(eyebrow)}</p>
@@ -3350,6 +3358,513 @@ def _mission_sheet_html(row: dict, *, project_id: str,
         '</section></div>')
 
 
+# -*- coding: utf-8 -*-
+# F4 Arquivo helpers/render (inserted into coord_panel_v2.py)
+
+_ARQUIVO_PERIODS = {
+    "today": "Hoje",
+    "7days": "7 dias",
+    "all": "Tudo",
+}
+
+_ARQUIVO_KINDS = {
+    "dispatch": "Despacho",
+    "verdict": "Veredito",
+    "proposal": "Proposta",
+    "approval": "Aprovação/auditoria",
+    "state": "Estado",
+    "error": "Erro",
+    "result": "Resultado",
+}
+
+_ARQUIVO_KIND_ICONS = {
+    "dispatch": "🚀",
+    "verdict": "⚖️",
+    "proposal": "📋",
+    "approval": "✅",
+    "state": "🔄",
+    "error": "⚠️",
+    "result": "📄",
+    "other": "•",
+}
+
+
+def _arquivo_kind_bucket(event: dict) -> str:
+    kind = str((event or {}).get("kind") or "")
+    state = str((event or {}).get("state") or "")
+    verdict = str((event or {}).get("verdict") or "")
+    if kind == "mission_dispatched":
+        return "dispatch"
+    if kind == "proposal":
+        return "proposal"
+    if kind.startswith("audit_"):
+        action = kind[len("audit_"):]
+        if action in ("approve", "approved", "merge", "merged", "forward"):
+            return "approval"
+        return "approval"
+    if verdict:
+        return "verdict"
+    if state in ("FAILED", "BLOCKED", "BLOCKED_LIMIT", "CLOSED_UNKNOWN",
+                 "UNKNOWN", "RESULT_NOT_OBSERVED"):
+        return "error"
+    if state in ("COMPLETED", "DISCARDED"):
+        return "result"
+    if state:
+        return "state"
+    return "other"
+
+
+def _arquivo_kind_label(bucket: str, event: dict) -> str:
+    if bucket in _ARQUIVO_KINDS:
+        return _ARQUIVO_KINDS[bucket]
+    return str((event or {}).get("kind_label") or "Evento")
+
+
+def _arquivo_when_text(raw: str) -> str:
+    raw = str(raw or "").strip()
+    if not raw:
+        return "—"
+    return _fmt_local(raw)
+
+
+def _arquivo_day_key(raw: str) -> str:
+    raw = str(raw or "").strip()
+    if not raw:
+        return ""
+    try:
+        import datetime as _dt
+        from zoneinfo import ZoneInfo
+        text = raw
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = _dt.datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        local = dt.astimezone(ZoneInfo("America/Sao_Paulo"))
+        return local.strftime("%Y-%m-%d")
+    except Exception:
+        return ""
+
+
+def _arquivo_day_label(day_key: str) -> str:
+    if not day_key:
+        return "Sem data"
+    try:
+        import datetime as _dt
+        dt = _dt.date.fromisoformat(day_key)
+        return dt.strftime("%d/%m/%Y")
+    except Exception:
+        return day_key
+
+
+def _arquivo_event_ts(raw: str) -> float:
+    raw = str(raw or "").strip()
+    if not raw:
+        return float("-inf")
+    try:
+        import datetime as _dt
+        text = raw
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = _dt.datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return dt.timestamp()
+    except Exception:
+        return float("-inf")
+
+
+def _arquivo_period_ok(raw_when: str, period: str, now_ts: float) -> bool:
+    period = str(period or "all")
+    if period not in ("today", "7days"):
+        return True
+    ts = _arquivo_event_ts(raw_when)
+    if ts == float("-inf"):
+        return False
+    try:
+        import datetime as _dt
+        from zoneinfo import ZoneInfo
+        now = _dt.datetime.fromtimestamp(now_ts, tz=_dt.timezone.utc).astimezone(
+            ZoneInfo("America/Sao_Paulo"))
+        text = str(raw_when).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = _dt.datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        local = dt.astimezone(ZoneInfo("America/Sao_Paulo"))
+    except Exception:
+        return False
+    if period == "today":
+        return local.date() == now.date()
+    if period == "7days":
+        return (now.date() - local.date()).days <= 7 and local.date() <= now.date()
+    return True
+
+
+def _arquivo_collect_events(registry: dict, *, project_id: str = "") -> tuple[list[dict], list[dict]]:
+    """Retorna (events, read_errors). Cada evento ganha project_id/name/monogram."""
+    import coord_panel as cp
+    events = []
+    errors = []
+    projects = list((registry or {}).get("projects") or [])
+    for project in projects:
+        if not isinstance(project, dict):
+            continue
+        pid = str(project.get("id") or "")
+        if project_id and pid != project_id:
+            continue
+        state_dir = project.get("state_dir")
+        caps = project.get("capabilities") or {}
+        if not caps.get("automation") or not state_dir:
+            continue
+        p = Path(str(state_dir))
+        if not p.is_dir():
+            errors.append({"project_id": pid, "name": project.get("name") or pid,
+                           "error": "diretório de estado indisponível"})
+            continue
+        try:
+            payload = cp._timeline_events(p, project_id=pid, limit=9999)
+        except Exception as exc:
+            errors.append({"project_id": pid, "name": project.get("name") or pid,
+                           "error": str(exc)})
+            continue
+        if not isinstance(payload, dict) or not payload.get("ok", True):
+            errors.append({"project_id": pid, "name": project.get("name") or pid,
+                           "error": str((payload or {}).get("error") or "timeline indisponível")})
+            continue
+        for event in (payload.get("events") or []):
+            if not isinstance(event, dict):
+                continue
+            enriched = dict(event)
+            enriched["project_id"] = pid
+            enriched["project_name"] = str(project.get("name") or pid)
+            enriched["project_monogram"] = str(project.get("monogram") or "")
+            enriched["project_color"] = str(project.get("color") or "#3b82f6")
+            events.append(enriched)
+    return events, errors
+
+
+def _arquivo_collect_deliveries(registry: dict, overview: dict, *,
+                                project_id: str = "", limit: int = 9999) -> list[dict]:
+    import coord_panel as cp
+    items = []
+    for entry in (overview or {}).get("entries") or []:
+        project = entry.get("project") if isinstance(entry, dict) else None
+        if not isinstance(project, dict):
+            continue
+        pid = str(project.get("id") or "")
+        if project_id and pid != project_id:
+            continue
+        state_dir = project.get("state_dir")
+        if state_dir and Path(str(state_dir)).is_dir():
+            result_rows = cp._collect_results(Path(str(state_dir)) / "results", limit=limit)
+        else:
+            snap = entry.get("snapshot") or {}
+            result_rows = list((snap.get("results") or []))[:limit]
+        for result in result_rows:
+            fname = str(result.get("file") or "")
+            mission = str(result.get("mission_id") or fname.replace('.md', ''))
+            when = str(result.get("when") or result.get("updated_at") or result.get("mtime") or "")
+            verdict_line = str(result.get("verdict_line") or "")
+            summary = cp._history_summary(verdict_line) or cp._history_summary(fname)
+            status = str(result.get("verdict") or "")
+            if not status:
+                vl = verdict_line.lower()
+                if "aprov" in vl:
+                    status = "aprovado"
+                elif "rejeit" in vl:
+                    status = "rejeitado"
+                elif "ressalv" in vl:
+                    status = "ressalvas"
+                else:
+                    status = "registrado"
+            badge_cls = "ok" if status in ("aprovado",) else ("warn" if status in ("ressalvas", "rejeitado", "falhou") else "info")
+            items.append({
+                "when": when, "project": project, "project_id": pid,
+                "mission": mission, "file": fname, "summary": summary,
+                "status": status, "badge_cls": badge_cls,
+                "verdict_line": verdict_line,
+            })
+    items.sort(key=lambda x: str(x.get("when") or ""), reverse=True)
+    return items
+
+
+def _arquivo_filter_events(events: list[dict], *, period: str, kind: str,
+                           agent: str, mission: str, q: str,
+                           now_ts: float) -> list[dict]:
+    kind = str(kind or "")
+    agent = str(agent or "").strip().lower()
+    mission = str(mission or "").strip().lower()
+    q = str(q or "").strip().lower()
+    out = []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        if not _arquivo_period_ok(str(event.get("when") or ""), period, now_ts):
+            continue
+        bucket = _arquivo_kind_bucket(event)
+        if kind and bucket != kind:
+            continue
+        if agent:
+            hay = " ".join(str(event.get(k) or "") for k in ("agent", "role_label", "role")).lower()
+            if agent not in hay:
+                continue
+        if mission:
+            if mission not in str(event.get("mission_id") or "").lower():
+                continue
+        if q:
+            hay = " ".join(str(event.get(k) or "") for k in (
+                "title", "detail", "mission_id", "project_name", "agent",
+                "kind_label", "state_label", "verdict", "source")).lower()
+            if q not in hay:
+                continue
+        out.append(event)
+    return out
+
+
+def _arquivo_filters_html(ctx: dict, agents: list[str], missions: list[str]) -> str:
+    project_id = str(ctx.get("project_id") or "")
+    period = str(ctx.get("period") or "all")
+    kind = str(ctx.get("kind") or "")
+    agent = str(ctx.get("agent") or "")
+    mission = str(ctx.get("mission") or "")
+    q = str(ctx.get("q") or "")
+    projects = list(((ctx.get("registry") or {}).get("projects")) or [])
+
+    def _opts(options, current, *, any_label):
+        out = [f'<option value=""{" selected" if not current else ""}>{_esc(any_label)}</option>']
+        for value, label in options:
+            sel = " selected" if str(value) == str(current) else ""
+            out.append(f'<option value="{_esc(value)}"{sel}>{_esc(label)}</option>')
+        return "".join(out)
+
+    period_opts = _opts(list(_ARQUIVO_PERIODS.items()), period, any_label="Período: Tudo")
+    kind_opts = _opts(list(_ARQUIVO_KINDS.items()), kind, any_label="Todos os tipos")
+    project_opts = ['<option value=""' + ("" if project_id else " selected") + '>Todas as bases</option>']
+    for p in projects:
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "")
+        name = str(p.get("name") or pid)
+        sel = " selected" if pid == project_id else ""
+        project_opts.append(f'<option value="{_esc(pid)}"{sel}>{_esc(name)}</option>')
+    agent_opts = _opts([(a, a) for a in agents], agent, any_label="Todos os agentes")
+    mission_opts = _opts([(m, m) for m in missions], mission, any_label="Todas as missões")
+
+    return (
+        '<form class="v2-archive-filters" method="get" action="/arquivo" data-v2-archive-filters>'
+        '<label class="v2-filter-field"><span class="v2-filter-label">Período</span>'
+        f'<select name="period" class="v2-select">{period_opts}</select></label>'
+        '<label class="v2-filter-field"><span class="v2-filter-label">Tipo</span>'
+        f'<select name="kind" class="v2-select">{kind_opts}</select></label>'
+        '<label class="v2-filter-field"><span class="v2-filter-label">Agente/unidade</span>'
+        f'<select name="agent" class="v2-select">{agent_opts}</select></label>'
+        '<label class="v2-filter-field"><span class="v2-filter-label">Missão</span>'
+        f'<select name="mission" class="v2-select">{mission_opts}</select></label>'
+        '<label class="v2-filter-field"><span class="v2-filter-label">Base</span>'
+        f'<select name="project" class="v2-select">{"".join(project_opts)}</select></label>'
+        '<label class="v2-filter-field v2-filter-field-grow"><span class="v2-filter-label">Busca</span>'
+        f'<input type="search" name="q" value="{_esc(q)}" class="v2-input" placeholder="Título, detalhe, missão, agente…" autocomplete="off"></label>'
+        '<div class="v2-filter-actions">'
+        '<button type="submit" class="v2-btn v2-btn-primary">Filtrar</button>'
+        f'<a class="v2-btn v2-btn-secondary" href="/arquivo">Limpar</a>'
+        '</div></form>'
+    )
+
+
+def _arquivo_timeline_html(events: list[dict], *, total_before_limit: int,
+                           truncated: bool, read_errors: list[dict]) -> str:
+    # replay controls (preserve data-* contract)
+    rows = []
+    for index, event in enumerate(events):
+        title = str(event.get("title") or "")
+        detail = str(event.get("detail") or "")
+        when = str(event.get("when") or "")
+        bucket = _arquivo_kind_bucket(event)
+        icon = _ARQUIVO_KIND_ICONS.get(bucket, _ARQUIVO_KIND_ICONS["other"])
+        kind_label = _arquivo_kind_label(bucket, event)
+        mission_id = str(event.get("mission_id") or "")
+        project_name = str(event.get("project_name") or "")
+        project_id = str(event.get("project_id") or "")
+        project_color = str(event.get("project_color") or "#3b82f6")
+        when_label = _arquivo_when_text(when)
+        detail_short = detail if len(detail) <= 180 else (detail[:177].rstrip() + "…")
+        mission_link = (
+            f'<a class="v2-archive-link mono" href="/missoes?project={_esc(project_id)}&amp;q={_esc(mission_id)}">{_esc(mission_id)}</a>'
+            if mission_id and project_id else
+            (f'<span class="mono">{_esc(mission_id)}</span>' if mission_id else '')
+        )
+        result_name = ""
+        # timeline events don't carry file name directly except in detail/source; keep mission link + no invented result link
+        rows.append({
+            "index": index,
+            "day": _arquivo_day_key(when),
+            "html": (
+                f'<li class="v2-archive-event kind-{_esc(bucket)}" '
+                f'data-timeline-event-index="{index}" '
+                f'data-event-title="{_esc(title)}" '
+                f'data-event-detail="{_esc(detail)}" '
+                f'data-event-kind="{_esc(bucket)}" '
+                f'data-archive-event="1">'
+                '<div class="v2-archive-event-main">'
+                f'<span class="v2-archive-icon" aria-hidden="true">{_esc(icon)}</span>'
+                '<div class="v2-archive-event-body">'
+                '<div class="v2-archive-event-head">'
+                f'<span class="v2-badge v2-badge-muted">{_esc(kind_label)}</span>'
+                + (f'<span class="v2-project-pill" style="--project-color:{_esc(project_color)}">{_esc(project_name)}</span>' if project_name else '')
+                + (f' {mission_link}' if mission_link else '')
+                + '</div>'
+                f'<p class="v2-archive-title">{_esc(title)}</p>'
+                + (f'<p class="v2-archive-detail" title="{_esc(detail)}">{_esc(detail_short)}</p>' if detail_short else '')
+                + '</div>'
+                f'<time class="v2-archive-time" datetime="{_esc(when)}">{_esc(when_label)}</time>'
+                '</div></li>'
+            )
+        })
+
+    # group by day (events already most-recent-first)
+    groups_html = []
+    current_day = None
+    current_items = []
+    def flush_day():
+        nonlocal current_day, current_items
+        if current_day is None:
+            return
+        label = _arquivo_day_label(current_day)
+        groups_html.append(
+            f'<section class="v2-archive-day" data-archive-day="{_esc(current_day)}">'
+            f'<h3 class="v2-archive-day-title"><time datetime="{_esc(current_day)}">{_esc(label)}</time>'
+            f' <span class="v2-muted">({len(current_items)})</span></h3>'
+            f'<ol class="v2-archive-list">{"".join(current_items)}</ol></section>'
+        )
+        current_items = []
+    for row in rows:
+        if row["day"] != current_day:
+            flush_day()
+            current_day = row["day"]
+        current_items.append(row["html"])
+    flush_day()
+
+    if not rows:
+        list_html = (
+            '<div class="v2-archive-groups" data-timeline-list '
+            'aria-label="Linha do tempo (0 eventos)">'
+            '<p class="v2-empty" data-timeline-empty>Nada registrado ainda.</p></div>'
+        )
+    else:
+        list_html = (
+            '<div class="v2-archive-groups" data-timeline-list '
+            f'aria-label="Linha do tempo ({len(rows)} {"evento" if len(rows) == 1 else "eventos"})">'
+            + "".join(groups_html) + '</div>'
+        )
+
+    disabled = "" if events else " disabled"
+    trunc_html = ""
+    if truncated:
+        trunc_html = (
+            f'<p class="v2-note v2-note-warn" data-timeline-truncated role="status">'
+            f'Mostrando os últimos {len(rows)} de {total_before_limit} eventos '
+            '(limite de 80; refine os filtros para ver um recorte específico).</p>'
+        )
+    err_html = ""
+    if read_errors:
+        names = ", ".join(_esc(str(e.get("name") or e.get("project_id") or "?")) for e in read_errors[:5])
+        more = "" if len(read_errors) <= 5 else f" (+{len(read_errors)-5})"
+        err_html = (
+            '<p class="v2-note v2-note-warn" data-archive-read-error role="status">'
+            f'Leitura parcial: não foi possível ler a timeline de {names}{more}. '
+            'Os eventos exibidos vêm das bases lidas com sucesso; nada foi inventado.</p>'
+        )
+
+    replay = (
+        '<div class="v2-timeline-replay timeline-replay" data-timeline-replay '
+        f'data-timeline-count="{len(rows)}">'
+        '<div class="timeline-replay-controls v2-replay-controls" data-replay-controls '
+        'role="group" aria-label="Controles do replay">'
+        f'<button type="button" class="v2-btn v2-btn-secondary btn btn-sm btn-secondary" '
+        f'data-replay-prev aria-label="Evento anterior" disabled>◀ Anterior</button>'
+        f'<button type="button" class="v2-btn v2-btn-secondary btn btn-sm" data-replay-play '
+        f'aria-pressed="false"{disabled}>▶ Reproduzir</button>'
+        f'<button type="button" class="v2-btn v2-btn-secondary btn btn-sm btn-secondary" '
+        f'data-replay-next aria-label="Próximo evento"{disabled}>Próximo ▶</button>'
+        f'<span class="replay-counter v2-replay-counter" data-replay-counter '
+        f'aria-live="polite">0/{len(rows)}</span></div>'
+        '<p class="timeline-replay-detail v2-replay-detail" data-replay-detail '
+        'aria-live="polite">Use Anterior/Próximo ou Reproduzir para '
+        'percorrer os eventos (replay somente visual; nenhuma ação é executada).</p>'
+        f'{trunc_html}{err_html}{list_html}</div>'
+    )
+    return replay
+
+
+def _arquivo_deliveries_html(items: list[dict], *, project_id: str,
+                             deliveries_all: bool, query: dict | None = None) -> str:
+    query = dict(query or {})
+    limit = 9999 if deliveries_all else 20
+    total = len(items)
+    shown = items[:max(1, limit)]
+    rows = []
+    for it in shown:
+        project = it["project"]
+        when = _arquivo_when_text(it.get("when") or "")
+        mission = str(it.get("mission") or "")
+        summary = str(it.get("summary") or "—")
+        file_name = str(it.get("file") or "")
+        pid = str(it.get("project_id") or "")
+        result_href = f"/api/result?project={urllib.parse.quote(pid)}&file={urllib.parse.quote(file_name)}" if (pid and file_name) else ""
+        mission_href = f"/missoes?project={urllib.parse.quote(pid)}&q={urllib.parse.quote(mission)}" if (pid and mission) else ""
+        mission_cell = (
+            f'<a class="v2-archive-link mono" href="{_esc(mission_href)}">{_esc(mission)}</a>'
+            if mission_href else f'<span class="mono">{_esc(mission)}</span>'
+        )
+        file_cell = (
+            f'<a class="v2-archive-link mono" href="{_esc(result_href)}" data-result-file="{_esc(file_name)}" data-result-project="{_esc(pid)}">{_esc(file_name)}</a>'
+            if result_href else '<span class="v2-muted">—</span>'
+        )
+        rows.append(
+            '<tr>'
+            f'<td class="v2-archive-td-time" data-label="Data/hora"><time datetime="{_esc(str(it.get("when") or ""))}">{_esc(when)}</time></td>'
+            f'<td data-label="Base"><span class="project-accent v2-project-dot" style="--project-color:{_esc(str(project.get("color") or ""))}"></span> {_esc(str(project.get("name") or pid))}</td>'
+            f'<td data-label="Missão">{mission_cell}</td>'
+            f'<td class="v2-archive-summary" data-label="Resumo" title="{_esc(summary)}">{_esc(summary)}</td>'
+            f'<td data-label="Veredito"><span class="v2-badge v2-badge-{_esc(it.get("badge_cls") or "info")}">{_esc(str(it.get("status") or "registrado"))}</span></td>'
+            f'<td data-label="Arquivo">{file_cell}</td>'
+            '</tr>'
+        )
+
+    if not rows:
+        body = '<p class="v2-empty">Nenhuma entrega registrada ainda.</p>'
+    else:
+        more = ""
+        if total > len(shown):
+            params = []
+            for key in ("project", "period", "kind", "agent", "mission", "q"):
+                val = str(query.get(key) or "")
+                if val:
+                    params.append((key, val))
+            params.append(("all", "1"))
+            more_href = "/arquivo?" + urllib.parse.urlencode(params) + "#entregas"
+            more = (
+                f'<p class="v2-archive-more"><a class="v2-btn v2-btn-secondary" href="{_esc(more_href)}" data-archive-more>'
+                f'Ver mais ({total - len(shown)})</a></p>'
+            )
+        body = (
+            '<div class="v2-archive-table-wrap">'
+            '<table class="v2-archive-table results-table history-table">'
+            '<caption class="sr-only v2-sr-only">Entregas e resultados</caption>'
+            '<thead><tr><th scope="col">Data/hora</th><th scope="col">Base</th><th scope="col">Missão</th>'
+            '<th scope="col">Resumo</th><th scope="col">Veredito</th><th scope="col">Arquivo</th></tr></thead>'
+            f'<tbody>{"".join(rows)}</tbody></table></div>{more}'
+        )
+    return (
+        '<div class="v2-section-head"><div><p class="v2-kicker">Resultados</p>'
+        '<h2 class="v2-section-title">Entregas</h2></div>'
+        f'<span class="v2-badge v2-badge-muted">{total}</span></div>'
+        f'{body}'
+    )
+
+
 def render_missoes(ctx: dict | None = None) -> str:
     """Página Missões por base (F3), somente leitura até POST explícito."""
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -3648,4 +4163,158 @@ def render_missoes(ctx: dict | None = None) -> str:
  <div class="v2-briefing-body" data-v2-mission-body tabindex="-1"></div>
 </section>
 <script src="/static/v2/v2.js?v={version}" defer></script>
+</body></html>"""
+def render_arquivo(ctx: dict | None = None) -> str:
+    """Página Arquivo global (F4), somente leitura (zero POST)."""
+    ctx = dict(ctx or {})
+    registry = ctx.get("registry") if isinstance(ctx.get("registry"), dict) else {"projects": []}
+    overview = ctx.get("overview") if isinstance(ctx.get("overview"), dict) else {"entries": []}
+    project_id = str(ctx.get("project_id") or "")
+    period = str(ctx.get("period") or "all")
+    if period not in _ARQUIVO_PERIODS:
+        period = "all"
+    kind = str(ctx.get("kind") or "")
+    if kind and kind not in _ARQUIVO_KINDS:
+        kind = ""
+    agent = str(ctx.get("agent") or "")
+    mission = str(ctx.get("mission") or "")
+    q = str(ctx.get("q") or "")
+    deliveries_all = bool(ctx.get("deliveries_all"))
+    canonical = ctx.get("canonical") if isinstance(ctx.get("canonical"), dict) else canonical_chamados([], [])
+    canonical_count = int(canonical.get("attention_count") or 0)
+    info_count = int(canonical.get("info_count") or 0)
+    generated_at = str(ctx.get("generated_at") or "")
+    now_ts = _arquivo_event_ts(generated_at) if generated_at else 0.0
+    if now_ts == float("-inf"):
+        try:
+            import datetime as _dt
+            now_ts = _dt.datetime.now(_dt.timezone.utc).timestamp()
+        except Exception:
+            now_ts = 0.0
+
+    events, read_errors = _arquivo_collect_events(registry, project_id=project_id)
+    agents = sorted({str(e.get("agent") or "").strip() for e in events if str(e.get("agent") or "").strip()})
+    mission_ids = sorted({str(e.get("mission_id") or "").strip() for e in events if str(e.get("mission_id") or "").strip()})
+    filtered = _arquivo_filter_events(events, period=period, kind=kind,
+                                      agent=agent, mission=mission, q=q,
+                                      now_ts=now_ts)
+    filtered.sort(key=lambda e: (_arquivo_event_ts(str(e.get("when") or "")), str(e.get("mission_id") or ""), str(e.get("title") or "")), reverse=True)
+    total_before_limit = len(filtered)
+    limit = 80
+    truncated = total_before_limit > limit
+    shown = filtered[:limit]
+
+    filters_html = _arquivo_filters_html(ctx, agents, mission_ids)
+    timeline_html = _arquivo_timeline_html(shown, total_before_limit=total_before_limit,
+                                           truncated=truncated, read_errors=read_errors)
+    deliveries = _arquivo_collect_deliveries(registry, overview, project_id=project_id, limit=9999)
+    deliveries_html = _arquivo_deliveries_html(deliveries, project_id=project_id,
+                                               deliveries_all=deliveries_all,
+                                               query={"project": project_id, "period": period,
+                                                      "kind": kind, "agent": agent,
+                                                      "mission": mission, "q": q})
+
+    current_name = "Todas as bases"
+    if project_id:
+        for p in (registry.get("projects") or []):
+            if isinstance(p, dict) and str(p.get("id") or "") == project_id:
+                current_name = str(p.get("name") or project_id)
+                break
+    subtitle = f"{current_name} · eventos reais do estado/entregas/propostas/aprovações."
+    summary = (
+        f'<p class="v2-muted" data-v2-archive-summary>'
+        f'Mostrando <strong>{len(shown)}</strong> de <strong>{total_before_limit}</strong> evento(s)'
+        + (" (filtrados)" if any([period != 'all', kind, agent, mission, q, project_id]) else "")
+        + f'. Entregas: <strong>{len(deliveries)}</strong>.</p>')
+
+    projects = list(registry.get("projects") or [])
+    options = ['<option value="">Todas as bases</option>']
+    for item in projects:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("id") or "")
+        if not pid:
+            continue
+        selected = " selected" if pid == project_id else ""
+        label = str(item.get("name") or pid)
+        options.append(f'<option value="{_esc(pid)}"{selected}>{_esc(label)}</option>')
+
+    version = asset_version()
+    status_html = (
+        f'<a class="v2-hud-badge {"has-attention" if canonical_count else "is-calm"}" '
+        'href="/chamados" data-v2-chamados data-v2-route="/chamados" '
+        f'data-v2-canonical-count="{canonical_count}" '
+        f'data-v2-info-count="{info_count}" role="status" '
+        f'aria-label="Chamados: {canonical_count} de atenção real" '
+        'title="Chamados: atenção real">'
+        '<span class="v2-ico" aria-hidden="true">🔔</span>'
+        '<span class="v2-hud-badge-label">Chamados</span>'
+        f'<strong class="v2-badge-num">{canonical_count}</strong></a>'
+        + (f'<span class="v2-hud-info" data-v2-info-note>'
+           f'Avisos informativos: {info_count} (não contam como atenção)'
+           '</span>' if info_count else ""))
+    usage_html = (
+        '<div class="v2-hud-usage is-unavailable" data-v2-usage '
+        'data-v2-usage-level="unavailable">'
+        '<span class="v2-ico" aria-hidden="true">⚡</span>'
+        '<span class="v2-usage-title">Arquivo global</span>'
+        '<span class="v2-usage-muted">somente leitura · sem POST</span></div>')
+
+    content = f"""
+ <header class="v2-page-head">
+  <p class="v2-eyebrow">Arquivo</p>
+  <h1>Arquivo / Diário</h1>
+  <p class="v2-sub">{_esc(subtitle)}</p>
+ </header>
+ <div class="v2-banners"></div>
+ <section class="v2-card v2-archive-section" data-v2-archive-timeline data-v2-fragment="arquivo-timeline">
+  <div class="v2-section-head">
+   <div><p class="v2-kicker">Linha do tempo</p><h2 class="v2-section-title">Eventos recentes</h2></div>
+   <span class="v2-badge v2-badge-muted">{len(shown)}/{total_before_limit}</span>
+  </div>
+  {filters_html}
+  {summary}
+  {timeline_html}
+ </section>
+ <section class="v2-card v2-archive-section" id="entregas" data-v2-archive-deliveries data-v2-fragment="arquivo-deliveries">
+  {deliveries_html}
+ </section>"""
+
+    return f"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#070b10">
+<title>Arquivo — Better Talker</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/v2/v2.css?v={version}">
+</head><body class="v2-body" data-page="arquivo" data-v2-phase="F4" data-v2-version="{version}" data-project="{_esc(project_id)}" data-v2-refresh-ms="8000" data-v2-live-ms="1000">
+<a class="v2-skip" href="#v2-main">Pular para o conteúdo</a>
+<div class="v2-shell" data-v2-shell data-v2-paused="false">
+<header class="v2-hud" data-v2-region="hud">
+ <div class="v2-hud-base">
+  <form class="v2-base-form" method="get" action="/arquivo">
+   <input type="hidden" name="period" value="{_esc(period)}">
+   <input type="hidden" name="kind" value="{_esc(kind)}">
+   <input type="hidden" name="agent" value="{_esc(agent)}">
+   <input type="hidden" name="mission" value="{_esc(mission)}">
+   <input type="hidden" name="q" value="{_esc(q)}">
+   {('<input type="hidden" name="all" value="1">') if deliveries_all else ''}
+   <label class="v2-base-label" for="v2-base-select">Base</label>
+   <select class="v2-base-select" id="v2-base-select" name="project" data-v2-base-select aria-label="Filtrar por base">{"".join(options)}</select>
+   <noscript><button class="v2-btn" type="submit">Abrir</button></noscript>
+  </form>
+ </div>
+ <div class="v2-hud-status" data-v2-fragment="hud-status">{status_html}</div>
+ <div class="v2-hud-usage-wrap" data-v2-fragment="usage">{usage_html}</div>
+ <p class="v2-updated" data-v2-last-updated aria-live="off">Atualizado agora</p>
+</header>
+<div class="v2-layout">
+ {_rail_html(project_id, canonical_count, active="arquivo")}
+ <main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
+ {content}
+ </main>
+</div>
+</div>
+<script defer src="/static/v2/v2.js?v={version}"></script>
 </body></html>"""

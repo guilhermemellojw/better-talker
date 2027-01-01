@@ -1242,3 +1242,46 @@ a{color:var(--v2-blue)}
   .v2-mission-grid{grid-template-columns:minmax(0,1fr)}
   .v2-mission-chip{padding:.25rem .5rem;font-size:11px}
 }
+
+/* F4 Arquivo */
+.v2-archive-filters{display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin:12px 0}
+.v2-filter-field{display:flex;flex-direction:column;gap:4px;min-width:140px}
+.v2-filter-field-grow{flex:1 1 220px}
+.v2-filter-label{font-size:12px;color:var(--v2-muted,#9aa7b5)}
+.v2-select,.v2-input{min-height:44px;padding:8px 10px;border-radius:10px;border:1px solid rgba(255,255,255,.12);background:#0f1722;color:#eef4fb}
+.v2-filter-actions{display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap}
+.v2-archive-groups{display:flex;flex-direction:column;gap:14px}
+.v2-archive-day-title{margin:0 0 8px;font-size:13px;color:#d7e2ee}
+.v2-archive-list{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.v2-archive-event{padding:10px 12px;border:1px solid rgba(255,255,255,.08);border-radius:12px;background:rgba(255,255,255,.02)}
+.v2-archive-event.current,[data-timeline-event-index].current{outline:2px solid rgba(245,158,11,.75);background:rgba(245,158,11,.08)}
+.v2-archive-event-main{display:flex;gap:10px;align-items:flex-start;min-width:0;flex-wrap:wrap}
+.v2-archive-icon{font-size:16px;line-height:1.2;min-width:20px;flex:0 0 20px}
+.v2-archive-event-body{flex:1 1 220px;min-width:0}
+.v2-archive-event-head{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+.v2-archive-title{margin:0;font-size:14px;color:#eef4fb;overflow-wrap:anywhere;word-break:break-word}
+.v2-archive-detail{margin:4px 0 0;font-size:12px;color:#b7c4d1;overflow-wrap:anywhere;word-break:break-word}
+.v2-archive-time{font-size:12px;color:#b7c4d1;white-space:nowrap;min-width:72px;text-align:right;margin-left:auto}
+.v2-archive-link{color:#f6c56b;text-decoration:underline;text-underline-offset:2px;min-height:44px;display:inline-flex;align-items:center}
+.v2-archive-more{margin-top:12px}
+.v2-archive-more .v2-btn,.v2-replay-controls .v2-btn,.v2-filter-actions .v2-btn{min-height:44px;display:inline-flex;align-items:center}
+.v2-replay-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 10px}
+.v2-replay-counter{font-size:12px;color:#b7c4d1;min-width:48px}
+.v2-replay-detail{font-size:13px;color:#d7e2ee;margin:0 0 10px}
+.v2-archive-table-wrap{overflow-x:auto}
+.v2-archive-table{width:100%;border-collapse:collapse}
+.v2-archive-table th,.v2-archive-table td{padding:10px 8px;border-bottom:1px solid rgba(255,255,255,.08);vertical-align:top;text-align:left;font-size:13px}
+.v2-archive-summary{max-width:420px;overflow-wrap:anywhere}
+.v2-archive-td-time{white-space:nowrap}
+.v2-project-dot{display:inline-block;width:10px;height:10px;border-radius:999px;background:var(--project-color,#6b7280);margin-right:6px;vertical-align:middle}
+.v2-skip{min-height:44px;display:inline-flex;align-items:center;padding:10px 12px}
+.v2-hud-badge{min-height:44px !important}
+@media (max-width: 700px){
+  .v2-archive-event-main{flex-wrap:wrap}
+  .v2-archive-time{width:100%;text-align:left;min-width:0}
+  .v2-archive-table,.v2-archive-table thead,.v2-archive-table tbody,.v2-archive-table tr,.v2-archive-table th,.v2-archive-table td{display:block;width:100%}
+  .v2-archive-table thead{display:none}
+  .v2-archive-table tr{padding:10px 0;border-bottom:1px solid rgba(255,255,255,.1)}
+  .v2-archive-table td{border:0;padding:4px 0;white-space:normal}
+  .v2-archive-table td::before{content:attr(data-label);display:block;font-size:11px;color:#9aa7b5;margin-bottom:2px}
+}

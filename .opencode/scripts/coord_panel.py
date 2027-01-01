@@ -14230,6 +14230,35 @@ class Handler(BaseHTTPRequestHandler):
                     cache_control="no-store",
                     extra_headers=coord_panel_v2.SECURITY_HEADERS)
 
+    def _serve_v2_arquivo(self, query: dict) -> None:
+        """Arquivo v2 global (F4): timeline + entregas, zero POST/escrita."""
+        import coord_panel_v2
+        registry = safe_load_projects()
+        project_id = str((query.get("project") or [""])[0] or "")
+        if project_id and get_project(registry, project_id) is None:
+            self._html_error("Projeto não encontrado.", 404)
+            return
+        overview = collect_overview(registry, include_github=False)
+        payload = self._v2_canonical_payload(overview)
+        context = {
+            "registry": registry,
+            "overview": overview,
+            "project_id": project_id,
+            "period": str((query.get("period") or ["all"])[0] or "all"),
+            "kind": str((query.get("kind") or [""])[0] or ""),
+            "agent": str((query.get("agent") or [""])[0] or ""),
+            "mission": str((query.get("mission") or [""])[0] or ""),
+            "q": str((query.get("q") or [""])[0] or ""),
+            "deliveries_all": str((query.get("all") or [""])[0] or "") == "1",
+            "canonical": payload["canonical"],
+            "generated_at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        page = coord_panel_v2.render_arquivo(context)
+        self._write(page.encode("utf-8"), "text/html; charset=utf-8",
+                    cache_control="no-store",
+                    extra_headers=coord_panel_v2.SECURITY_HEADERS)
+
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         form = urllib.parse.parse_qs(
@@ -14416,6 +14445,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/missoes":
             self._serve_v2_missoes(query)
+            return
+        if path == "/arquivo":
+            self._serve_v2_arquivo(query)
             return
         if path.startswith("/static/v2/"):
             self._serve_v2_asset(path)
