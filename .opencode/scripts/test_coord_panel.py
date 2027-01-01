@@ -76,7 +76,8 @@ class SnapshotTest(unittest.TestCase):
         page = coord_panel.render(coord_panel.snapshot(self.root))
         self.assertIn("painel de aprovação", page)
         self.assertIn("MODEL_LIMITED", page)
-        self.assertNotIn("PRs abertos", page)
+        # plurais padronizados no painel; sem seção "PRs abertos" solta
+        self.assertNotIn('<h2 id="prs-title">PRs abertos', page)
         self.assertIn('data-region="prs"', page)
 
 
@@ -5403,7 +5404,7 @@ class OfficeCorteE1Test(unittest.TestCase):
             self.assertNotIn('data-config-panel', hud)
             # caixas vazias não ocupam espaço
             self.assertNotIn('Precisa de atenção', body)
-            self.assertNotIn('PRs abertos', body)
+            self.assertNotIn('<h2 id="prs-title">PRs abertos', body)
 
     def test_caixas_vazias_e_colunas_de_tarefas_ocultas(self):
         self.assertEqual(coord_panel._attention_html(
@@ -6031,7 +6032,7 @@ class OfficeCorteE3Test(unittest.TestCase):
             self.assertIn('class="cmd-code"', room)
             self.assertIn('class="cmd-body"', room)
             self.assertIn('class="cmd-sep"', room)
-            self.assertIn('aria-label="READ · 00 ativo(s) · 0 na fila"', room)
+            self.assertIn('aria-label="READ · 00 ativos · 0 na fila"', room)
             self.assertIn('aria-label="COMPILE · 1/1 slot · livre"', room)
             self.assertIn('title="slot 1/1 · livre"', room)
             self.assertNotIn("READ00", room)

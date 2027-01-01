@@ -740,9 +740,9 @@ def _hrm_command_tiles_html(snap: dict, project: dict | None,
     proposals = len(snap.get("pending_proposals") or [])
     slot_detail = f"slot {slot['capacity']} · {slot['state']}"
     definitions = [
-        ("READ", read_a, read_q, "ativo(s)",
-         f"ativo(s) · {read_q} na fila",
-         f"READ · {read_a:02d} ativo(s) · {read_q} na fila",
+        ("READ", read_a, read_q, "ativo" if read_a == 1 else "ativos",
+         f"{'ativo' if read_a == 1 else 'ativos'} · {read_q} na fila",
+         f"READ · {read_a:02d} {'ativo' if read_a == 1 else 'ativos'} · {read_q} na fila",
          read_a > 0, read_q > 0, {"role": "diagnostico"}),
         ("COMPILE", slot["used"] if slot["used"] else 0,
          slot["used"], "slot", "slot · " + str(slot["state"]),
@@ -751,12 +751,12 @@ def _hrm_command_tiles_html(snap: dict, project: dict | None,
          {"slot_used": slot["used"], "slot_max": slot["max"],
           "slot_detail": slot_detail}),
         ("REVIEW", review_a, review_q,
-         "ativo(s)", f"ativo(s) · {review_q} na fila",
-         f"REVIEW · {review_a:02d} ativo(s) · {review_q} na fila",
+         "ativos" if review_a != 1 else "ativo", f"{'ativo' if review_a == 1 else 'ativos'} · {review_q} na fila",
+         f"REVIEW · {review_a:02d} {'ativo' if review_a == 1 else 'ativos'} · {review_q} na fila",
          review_a > 0, review_q > 0, {"role": "revisao"}),
         ("PATCH", patch_a, patch_q,
-         "ativo(s)", f"ativo(s) · {patch_q} na fila",
-         f"PATCH · {patch_a:02d} ativo(s) · {patch_q} na fila",
+         "ativos" if patch_a != 1 else "ativo", f"{'ativo' if patch_a == 1 else 'ativos'} · {patch_q} na fila",
+         f"PATCH · {patch_a:02d} {'ativo' if patch_a == 1 else 'ativos'} · {patch_q} na fila",
          patch_a > 0, patch_q > 0,
          {"roles": "implementacao,correcao"}),
         ("PUBLISH", pub_a, pub_q,
@@ -1022,7 +1022,7 @@ def _hrm_io_html(io: dict) -> str:
     in_title = (f"IN — {proposals} proposta(s) em proposals/, "
                 f"{queue} na fila em queue/ · abrir Decisões")
     out_title = (f"OUT — {results} resultado(s) de hoje em results/, "
-                 f"{prs} PR(s) abertos · abrir Arquivo")
+                 f"{_pt_plural(prs,'PR aberto','PRs abertos')} · abrir Arquivo")
     return (
         '<div class="hrm-io" data-hrm-io>'
         f'<button type="button" class="hrm-io-block hrm-in" data-hrm-in '
@@ -1563,7 +1563,7 @@ def _decisions_from_snap(snap: dict, *, allowed: bool = True,
             "severity": "warn",
             "title": f"Worktree suja · {seat}",
             "summary": _shorten(
-                f"{len(dirty_files)} arquivo(s): " + ", ".join(
+                f"{_pt_plural(len(dirty_files), 'arquivo', 'arquivos')}: " + ", ".join(
                     str(name) for name in dirty_files[:5])
                 + ("…" if len(dirty_files) > 5 else ""), 180),
             "mission_id": "",
@@ -3078,7 +3078,7 @@ def _proposal_block(snap: dict) -> str:
         if auth:
             meta_bits.append(f"ref. {auth}")
         if paths:
-            meta_bits.append(f"{len(paths)} arquivo(s)")
+            meta_bits.append(_pt_plural(len(paths), 'arquivo', 'arquivos'))
         if mission.get("permission_profile"):
             meta_bits.append(str(mission["permission_profile"]))
         meta = " · ".join(meta_bits)
@@ -4179,7 +4179,7 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
             "explicar na Mesa de Decisões.")
     if info_notes:
         what_parts.append(
-            f"Há {_pt_plural(len(info_notes),'aviso informativo','avisos informativos')} não bloqueante(s).")
+            f"Há {_pt_plural(len(info_notes),'aviso informativo não bloqueante','avisos informativos não bloqueantes')}.")
     why_parts = []
     if result_why:
         why_parts.append(result_why)
@@ -4658,7 +4658,7 @@ def _attention_html(snap: dict, project: dict | None = None, *,
         total += (len(snap.get("pending_proposals") or [])
                   + len(snap.get("escalations") or []))
     pill = (f'<span class="pill {"warn" if total else "ok"}">'
-            f'{total} pendente(s)</span>')
+            f'{_pt_plural(total,'pendente','pendentes')}</span>')
     return (
         '<section class="panel attention" aria-labelledby="attention-title">'
         '<div class="section-head"><h2 id="attention-title">Precisa de atenção</h2>'
@@ -5886,11 +5886,11 @@ def _tasks_tv_html(tv: dict | None) -> str:
     today = tv.get("today") if isinstance(tv.get("today"), dict) else {}
     summary = (
         f'Na fila: {int(tv.get("queued") or 0)} · Hoje: '
-        f'{int(today.get("total") or 0)} tarefa(s) · '
-        f'{int(today.get("done") or 0)} concluída(s) · '
+        f'{_pt_plural(int(today.get("total") or 0), "tarefa", "tarefas")} · '
+        f'{_pt_plural(int(today.get("done") or 0), "concluída", "concluídas")} · '
         f'{int(today.get("running") or 0)} em execução')
     aria = ("Tasks TV — " +
-            (f'{len(active)} tarefa(s) ativa(s): ' +
+            (_pt_plural(len(active), 'tarefa ativa', 'tarefas ativas') + ': ' +
              ", ".join(str(item.get("mission_id") or "")
                        for item in active[:3]) if active
              else "sem tarefa em execução"))
@@ -6378,7 +6378,7 @@ def _project_seats(project: dict, snap: dict | None = None,
         elif dirty:
             state_name = "dirty"
             text = ("Worktree suja — reconciliar antes do próximo ciclo "
-                    f"({len(dirty_files)} arquivo(s))")
+                    f"({_pt_plural(len(dirty_files), 'arquivo', 'arquivos')})")
         elif latest is not None and latest.get("state") in _LIMITED_STATES:
             state_name = "limited"
             text = f"Limite do modelo · {latest.get('mission_id')}"
@@ -9315,12 +9315,12 @@ PAGE_JS = r"""
     if (summary) {
       const today = tv.today || {};
       summary.textContent = 'Na fila: ' + (tv.queued || 0) + ' · Hoje: ' +
-        (today.total || 0) + ' tarefa(s) · ' + (today.done || 0) +
-        ' concluída(s) · ' + (today.running || 0) + ' em execução';
+        (today.total || 0) + ' ' + ((today.total || 0) === 1 ? 'tarefa' : 'tarefas') + ' · ' + (today.done || 0) +
+        ' ' + ((today.done || 0) === 1 ? 'concluída' : 'concluídas') + ' · ' + (today.running || 0) + ' em execução';
     }
     box.dataset.taskCount = String(active.length);
     const label = active.length
-      ? 'Tasks TV — ' + active.length + ' tarefa(s) ativa(s): ' +
+      ? 'Tasks TV — ' + active.length + ' ' + (active.length === 1 ? 'tarefa ativa' : 'tarefas ativas') + ': ' +
         active.slice(0, 3).map(item => item.mission_id || '').join(', ')
       : 'Tasks TV — sem tarefa em execução';
     box.setAttribute('aria-label', label);
@@ -11475,7 +11475,8 @@ def _project_card_html(summary: dict) -> str:
         if pending:
             stats.append(f'<span class="pill warn">{pending} atenção</span>')
     if repo.get("open_prs") is not None:
-        stats.append(f'<span class="pill">{int(repo["open_prs"])} PR(s)</span>')
+        n_prs = int(repo["open_prs"])
+        stats.append(f'<span class="pill">{_pt_plural(n_prs, "PR", "PRs")}</span>')
     if repo.get("open_issues") is not None:
         n_issues = int(repo["open_issues"])
         stats.append(f'<span class="pill">{_pt_plural(n_issues, "issue", "issues")}</span>')
@@ -13363,7 +13364,7 @@ def _worktree_clean_for_batch(worktree) -> tuple[bool, str | None]:
         return False, str(info["error"])
     if info.get("dirty"):
         return False, (
-            f"worktree suja ({info.get('dirty_count')} arquivo(s)); "
+            f"worktree suja ({_pt_plural(int(info.get('dirty_count') or 0), 'arquivo', 'arquivos')}); "
             "reconciliar antes do próximo ciclo")
     return True, None
 
