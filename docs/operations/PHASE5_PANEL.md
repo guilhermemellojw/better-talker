@@ -692,3 +692,18 @@ Rota experimental **`GET /inteligencia?tab=mentor|supervisor|config|bases|sistem
 - **Sistema:** ops/config status read-only.
 
 Validação: 11 suítes + `test_coord_panel_v2.py` (115). CDP 7 faixas sem overflow/clipping, alvos ≥44px; 5 abas com `aria-current`; FAB abre/fecha/Esc/foco; mobile FAB OK.
+
+## Painel v2 — F6 `ux/panel-v2-cutover` (Mobile/PWA + cutover + paridade, 2027-01-01)
+
+Cutover controlado (sem 301):
+- `/` = Central v2 (canônico); `/central` = alias compatível.
+- Redirects temporários 302: `/hoje`→`/`, `/atencao`→`/chamados`, `/historico`→`/arquivo`, `/agentes`→`/projetos`.
+- `/projetos` mantém Bases legado compatível; `/projetos/<id>` resolve Central v2 da base.
+- `/legado` preserva UI antiga read-only (1 versão), sem links na UI nova.
+- APIs/POSTs intactos.
+
+Mobile/PWA:
+- Bottom tabs mobile: Central · Missões · Chamados · Arquivo · Mais (Inteligência) com `aria-current`.
+- Manifest v2 (shortcuts Central/Chamados/Missões/Arquivo). SW `bt-panel-v2-*` cacheia só casca/assets versionados (`/static/v2/*`, `/static/panel.*`, manifest/icon/offline); **nunca** `/api/*` nem POST/estado sensível. Navegação: network-first com fallback `/offline`.
+
+Validação: 11 suítes + `test_coord_panel_v2.py` (130). CI verde.

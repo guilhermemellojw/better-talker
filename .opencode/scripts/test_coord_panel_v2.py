@@ -1646,6 +1646,62 @@ class V2MissoesTest(unittest.TestCase):
         self.assertIn("min-height:44px", css.replace(" ", ""))
 
 
+
+class V2CutoverF6ExtraTest(unittest.TestCase):
+    def _ctx(self):
+        return {"registry":{"projects":[{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}}],"default_project":"bt"},"project":{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}},"snapshot":None,"scene":{"paused":False,"seats":[],"projects":[]},"config":None,"canonical":coord_panel_v2.canonical_chamados([],[]),"attention_count":0,"info_count":0,"generated_at":"2027-01-01T12:00:00+00:00"}
+
+    def test_bottom_nav_on_missoes(self):
+        page = coord_panel_v2.render_missoes(self._ctx() | {"query":"","all":False,"config":None,"scene":{"paused":False,"seats":[],"tasks_today":{"queued":[]},"tasks_tv":{}}, "snapshot":{"missions":[],"queue":[],"pending_queue":[],"results":[]},"canonical":coord_panel_v2.canonical_chamados([],[])})
+        self.assertIn('v2-bottom-nav', page)
+        self.assertIn('href="/missoes', page)
+
+    def test_bottom_nav_on_arquivo(self):
+        page = coord_panel_v2.render_arquivo({"registry":self._ctx()["registry"],"overview":{"entries":[]},"project_id":"","period":"all","kind":"","agent":"","mission":"","q":"","deliveries_all":False,"canonical":coord_panel_v2.canonical_chamados([],[]),"generated_at":"2027-01-01T12:00:00+00:00"})
+        self.assertIn('v2-bottom-nav', page)
+
+    def test_bottom_nav_on_inteligencia(self):
+        page = coord_panel_v2.render_inteligencia({"registry":self._ctx()["registry"],"overview":{"entries":[]},"project":{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}},"project_id":"bt","tab":"mentor","scene":{"paused":False,"coordination":{}},"mentor":{"ok":True,"mentor":{"history":[],"intents":[],"facts":[],"context":{}}},"ops":{"ok":True,"status":{}},"config":{"ok":True,"status":{}},"projects_api":{"projects":[]},"building":{},"canonical":coord_panel_v2.canonical_chamados([],[]),"generated_at":"2027-01-01T12:00:00+00:00"})
+        self.assertIn('v2-bottom-nav', page)
+        self.assertIn('Mais', page)
+
+    def test_bottom_nav_has_aria_current(self):
+        page = coord_panel_v2.render_central(self._ctx())
+        self.assertIn('aria-current="page"', page)
+        self.assertIn('aria-label="Navegação mobile"', page)
+
+    def test_rail_central_link_root(self):
+        page = coord_panel_v2.render_central(self._ctx())
+        self.assertIn('href="/?project=bt"', page)
+        self.assertNotIn('href="/central?project=bt"', page)
+
+    def test_manifest_shortcuts(self):
+        import coord_panel
+        urls = [s["url"] for s in coord_panel.MANIFEST["shortcuts"]]
+        self.assertEqual(urls[0], "/")
+        self.assertIn("/arquivo", urls)
+
+    def test_sw_no_api_cache(self):
+        import coord_panel
+        sw = coord_panel._service_worker_js()
+        self.assertIn("if (url.pathname.startsWith('/api/')) return;", sw)
+
+    def test_sw_has_offline_fallback(self):
+        import coord_panel
+        sw = coord_panel._service_worker_js()
+        self.assertIn("caches.match('/offline')", sw)
+
+    def test_inventory_redirects(self):
+        inv = coord_panel_v2.INVENTORY["get_routes"]
+        self.assertEqual(inv["/atencao"]["status"], "302 -> /chamados")
+        self.assertEqual(inv["/historico"]["status"], "302 -> /arquivo")
+        self.assertEqual(inv["/hoje"]["status"], "302 -> /")
+
+    def test_legacy_page_present(self):
+        inv = coord_panel_v2.INVENTORY["get_routes"]
+        self.assertIn("/legado", inv)
+
+
 class V2AssetsAndCspTest(unittest.TestCase):
     def test_asset_version_is_hash_and_files_exist(self):
         version = coord_panel_v2.asset_version()
@@ -2214,6 +2270,51 @@ class V2InteligenciaTest(unittest.TestCase):
 
 
 
+class V2CutoverF6Test(unittest.TestCase):
+    def test_inventory_cutover_routes(self):
+        inv = coord_panel_v2.INVENTORY["get_routes"]
+        self.assertIn("v2-F6", inv["/"]["status"])
+        self.assertIn("alias", inv["/central"]["status"])
+        self.assertIn("302", inv["/hoje"]["status"])
+        self.assertIn("302", inv["/atencao"]["status"])
+        self.assertIn("302", inv["/historico"]["status"])
+        self.assertIn("302", inv["/agentes"]["status"])
+        self.assertIn("legado", inv["/legado"]["status"].lower())
+
+    def test_bottom_nav_present(self):
+        ctx = {"registry":{"projects":[{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}}],"default_project":"bt"},"project":{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}},"snapshot":None,"scene":{"paused":False,"seats":[],"projects":[]},"config":None,"canonical":coord_panel_v2.canonical_chamados([],[]),"attention_count":0,"info_count":0,"generated_at":"2027-01-01T12:00:00+00:00"}
+        page = coord_panel_v2.render_central(ctx)
+        self.assertIn('class="v2-bottom-nav"', page)
+        self.assertIn('aria-label="Navegação mobile"', page)
+        for label in ("Central","Missões","Chamados","Arquivo","Mais"):
+            self.assertIn(label, page)
+        self.assertIn('aria-current="page"', page)
+
+    def test_manifest_v2_routes(self):
+        import coord_panel
+        m = coord_panel.MANIFEST
+        self.assertEqual(m["start_url"], "/")
+        urls = [s["url"] for s in m["shortcuts"]]
+        self.assertIn("/", urls)
+        self.assertIn("/chamados", urls)
+        self.assertNotIn("/atencao", urls)
+
+    def test_service_worker_caches_v2_and_not_api(self):
+        import coord_panel
+        sw = coord_panel._service_worker_js()
+        self.assertIn("/static/v2/v2.css?v=", sw)
+        self.assertIn("/static/v2/v2.js?v=", sw)
+        self.assertIn("startsWith('/api/')", sw)
+        self.assertIn("bt-panel-v2-", sw)
+        self.assertIn("bt-panel-v2-", sw)
+        self.assertIn("navigate", sw)
+
+    def test_rail_central_points_to_root(self):
+        ctx = {"registry":{"projects":[{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}}],"default_project":"bt"},"project":{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}},"snapshot":None,"scene":{"paused":False,"seats":[],"projects":[]},"config":None,"canonical":coord_panel_v2.canonical_chamados([],[]),"attention_count":0,"info_count":0,"generated_at":"2027-01-01T12:00:00+00:00"}
+        page = coord_panel_v2.render_central(ctx)
+        self.assertIn('href="/?project=bt"', page)
+
+
 class V2HttpTest(unittest.TestCase):
     """Servidor real via AF_UNIX (o CI bloqueia AF_INET com ci_netguard)."""
     def setUp(self):
@@ -2563,17 +2664,28 @@ class V2HttpTest(unittest.TestCase):
         self.assertEqual(status, 200)
 
     def test_legacy_routes_and_assets_unchanged(self):
-        for path in ("/", "/projetos", "/projetos/bt", "/projetos/ha",
-                     "/atencao", "/historico", "/hoje"):
+        # F6 cutover: / e /central são v2; legados redirecionam; /legado preserva UI antiga.
+        for path in ("/projetos", "/legado"):
             status, headers, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertIn("Central", body, path)
             self.assertNotIn("data-v2-version", body, path)
             self.assertNotIn("/static/v2/", body, path)
             self.assertNotIn("content-security-policy", headers, path)
-        status, headers, _ = self.get("/agentes")
-        self.assertEqual(status, 302)
-        self.assertEqual(headers.get("location"), "/projetos")
+        # /projetos/<id> compatível => Central v2 daquela base
+        for path in ("/projetos/bt", "/projetos/ha"):
+            status, headers, body = self.get(path)
+            self.assertEqual(status, 200, path)
+            self.assertIn("data-v2-version", body, path)
+        # redirects temporários
+        for path, location in (("/hoje", "/"), ("/atencao", "/chamados"), ("/historico", "/arquivo"), ("/agentes", "/projetos")):
+            status, headers, _ = self.get(path)
+            self.assertEqual(status, 302, path)
+            self.assertEqual(headers.get("location"), location, path)
+        # /central alias serve v2
+        status, headers, body = self.get("/central")
+        self.assertEqual(status, 200)
+        self.assertIn("data-v2-version", body)
         status, headers, body = self.get("/static/panel.css")
         self.assertEqual(status, 200)
         self.assertEqual(headers.get("cache-control"),

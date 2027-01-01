@@ -109,9 +109,9 @@ INVENTORY = {
     "base_commit": "58b698fafa86bbfb2ebd47a4b8cfe1cc16956c99",
     "get_routes": {
         "/central": {
-            "status": "v2-F1 experimental",
+            "status": "v2-F6 alias de /",
             "query": ["project"],
-            "note": "Central v2 read-only (HUD/cena/animações/Faixa Agora)",
+            "note": "alias compatível para Central canônica em /; query preservada",
         },
         "/chamados": {
             "status": "v2-F2 experimental",
@@ -137,20 +137,25 @@ INVENTORY = {
             "note": "abas mentor|supervisor|config|bases|sistema; mentor+FAB mesmo sistema; config pausa/retoma compartilhado",
         },
         "/": {
-            "status": "legado",
+            "status": "v2-F6 central (cutover)",
             "query": ["project"],
-            "note": "sala do projeto padrão (ou ?project=<id>)",
+            "note": "Central v2 (canônico). /index.html alias.",
+        },
+        "/legado": {
+            "status": "legado read-only (1 versão)",
+            "query": ["project"],
+            "note": "UI antiga preservada sem links na UI nova",
         },
         "/index.html": {"status": "legado", "note": "alias de /"},
-        "/hoje": {"status": "legado", "note": "visão geral multi-projeto"},
+        "/hoje": {"status": "302 -> /", "note": "redirect temporário"},
         "/projetos": {"status": "legado", "note": "lista de bases"},
         "/projetos/<id>": {"status": "legado", "note": "sala do projeto"},
-        "/agentes": {"status": "legado", "note": "302 -> /projetos"},
-        "/atencao": {"status": "legado", "note": "atenção global"},
+        "/agentes": {"status": "302 -> /projetos", "note": "redirect temporário"},
+        "/atencao": {"status": "302 -> /chamados", "note": "redirect temporário"},
         "/historico": {
-            "status": "legado",
+            "status": "302 -> /arquivo",
             "query": ["project", "limit", "all"],
-            "note": "histórico/entregas",
+            "note": "redirect temporário preservando query",
         },
         "/manifest.webmanifest": {"status": "legado", "note": "PWA manifest"},
         "/icon.svg": {"status": "legado", "note": "PWA ícone"},
@@ -728,6 +733,27 @@ def _base_options(projects: list[dict], current_id: str) -> str:
     return "".join(options)
 
 
+def _bottom_nav_html(project_id: str, attention_count: int, active: str = "central") -> str:
+    query = f"?project={urllib.parse.quote(project_id)}" if project_id else ""
+    items = [
+        ("central", "/", "Central", "⌂"),
+        ("missoes", f"/missoes{query}", "Missões", "▣"),
+        ("chamados", "/chamados", "Chamados", "🔔"),
+        ("arquivo", "/arquivo", "Arquivo", "◷"),
+        ("inteligencia", f"/inteligencia{query}", "Mais", "✦"),
+    ]
+    out = ['<nav class="v2-bottom-nav" aria-label="Navegação mobile">']
+    for key, href, label, icon in items:
+        cls = "v2-bottom-nav-item" + (" is-active" if active == key else "")
+        aria = ' aria-current="page"' if active == key else ""
+        badge = ""
+        if key == "chamados" and attention_count:
+            badge = f'<span class="v2-bottom-nav-badge">{attention_count}</span>'
+        out.append(f'<a class="{cls}" href="{_esc(href)}"{aria}><span class="v2-bottom-nav-icon" aria-hidden="true">{icon}</span><span class="v2-bottom-nav-label">{_esc(label)}</span>{badge}</a>')
+    out.append('</nav>')
+    return "".join(out)
+
+
 def _rail_html(project_id: str, attention_count: int,
                active: str = "central") -> str:
     query = f"?project={urllib.parse.quote(project_id)}" if project_id else ""
@@ -757,7 +783,7 @@ def _rail_html(project_id: str, attention_count: int,
     intel_aria = ' aria-current="page"' if active == "inteligencia" else ""
     return (
         '<nav class="v2-rail" aria-label="Navegação principal">'
-        f'<a class="{central_cls}" href="/central{_esc(query)}"{central_aria}>Central</a>'
+        f'<a class="{central_cls}" href="/{_esc(query)}"{central_aria}>Central</a>'
         f'<a class="{chamados_cls}" href="/chamados" data-v2-route="/chamados"{chamados_aria}>Chamados {count_html}</a>'
         f'<a class="{missoes_cls}" href="/missoes{_esc(query)}"{missoes_aria}>Missões</a>'
         f'<a class="{arquivo_cls}" href="/arquivo"{arquivo_aria}>Arquivo</a>'
@@ -2173,6 +2199,7 @@ def render_central(ctx: dict | None = None) -> str:
  <div id="v2-announcer" class="v2-sr-only" role="status" aria-live="polite" aria-atomic="true" data-v2-announcer></div>
  <div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
 </main>
+{_bottom_nav_html(current_id, canonical_count, active="central")}
 </div>
 {_v2_fab_html(current_id)}
 <script src="/static/v2/v2.js?v={version}" defer></script>
@@ -2866,6 +2893,7 @@ def render_chamados(ctx: dict | None = None) -> str:
  <div class="v2-briefing-body" data-v2-briefing-body tabindex="-1"></div>
 </section>
 <div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
+{_bottom_nav_html(filter_project, canonical_count, active="chamados")}
 {_v2_fab_html(filter_project)}
 <script src="/static/v2/v2.js?v={version}" defer></script>
 </body></html>"""
@@ -4169,6 +4197,8 @@ def render_missoes(ctx: dict | None = None) -> str:
  </div>
  <div class="v2-briefing-body" data-v2-mission-body tabindex="-1"></div>
 </section>
+{_bottom_nav_html(project_id, canonical_count, active="missoes")}
+{_v2_fab_html(project_id)}
 <script src="/static/v2/v2.js?v={version}" defer></script>
 </body></html>"""
 def _mentor_badge_state(mentor_payload: dict | None) -> str:
@@ -4554,6 +4584,7 @@ def render_inteligencia(ctx: dict | None = None) -> str:
  <main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
  {content}
  </main>
+{_bottom_nav_html(project_id, canonical_count, active="inteligencia")}
 </div>
 </div>
 {fab_panel}
@@ -4713,6 +4744,7 @@ def render_arquivo(ctx: dict | None = None) -> str:
  <main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
  {content}
  </main>
+{_bottom_nav_html(project_id, canonical_count, active="arquivo")}
 </div>
 </div>
 {_v2_fab_html(project_id)}
