@@ -190,9 +190,10 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 | 5 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
 | 6 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
 | 7 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
-| 8 | AUTO-17 build gate: `test`/`apk`/`apk-test` com perfis fixos | automação | P1 | em-ciclo (PR #231) |
-| 9 | AUTO-18 device gate A34: install/observe/instrumented | automação | P1 | em-ciclo (PR #231) |
-| 10 | AUTO-19 missão guiada Nível 1 (perguntas ao vivo) | automação | P1 | em-ciclo (PR #231) |
+| 8 | AUTO-17 build gate: `test`/`apk`/`apk-test` com perfis fixos | automação | P1 | concluído (prova real 01/01/2027) |
+| 9 | AUTO-18 device gate A34: install/observe/instrumented | automação | P1 | em-ciclo (observe real; install/instrumented aguardam APK ≥84) |
+| 10 | AUTO-19 missão guiada Nível 1 (perguntas ao vivo) | automação | P1 | concluído (prova guiada 01/01/2027) |
+| 11 | AUTO-20 prova guiada no A34 (campo) | automação | P1 | concluído (relatório 01/01/2027) |
 
 Itens concluídos em 31/12/2026 (BL-115 #190, BL-021 #199, AUTO-2…5,
 AUTO-7…12) permanecem registrados com evidência nas seções próprias
@@ -730,10 +731,14 @@ de estado (seção própria abaixo).
   continuam sem BUILD.
 - **Evidência:** testes host-only `test_coord_build_gate` (+ perfil,
   timeout/kill, slot), `test_coord_coordinator` e `test_coord_worker_pool`
-  verdes no PR #231; smoke real de `test`/`apk`/`apk-test` no host ainda
-  pendente neste ciclo.
-- **Estado/próxima ação:** `em-ciclo` — PR #231; rodar smoke real dos
-  perfis `test`/`apk`/`apk-test` em worktree descartável para fechar.
+  verdes no PR #231; **smoke real em 01/01/2027** na worktree da prova:
+  `apk` rc=0/BUILD SUCCESSFUL em 3m31s, `apk-test` rc=0 em 53s e `test`
+  rc=0 em 2m13s (hashes e logs em
+  `docs/reports/2027-01-01-a34-guided-proof.md`).
+- **Estado/próxima ação:** `concluído` em 01/01/2027 — perfis `compile`/
+  `test`/`apk`/`apk-test` provados em build real; falta só o smoke do
+  perfil `compile` legado se quiser paridade total (o build real já
+  compilou via `apk`/`test`).
 - **Decisão de Guilherme:** perfis aprovados; só o merge.
 
 ---
@@ -764,10 +769,17 @@ de estado (seção própria abaixo).
   `device-instrumented` só classe existente e via `safe-instrument` com
   `--execute --allow-debug-on-a34`; nenhum `uninstall`/`pm clear`.
 - **Evidência:** `test_coord_device_gate` host-only verde (comandos,
-  lock, install/observe/instrumented com mock); prova real no A34
-  pendente de conectar o aparelho e autorizar a sessão.
-- **Estado/próxima ação:** `em-ciclo` — PR #231; conectar o A34 e rodar
-  `device-observe` + um `device-instrumented` seguro para fechar.
+  lock, install/observe/instrumented com mock); **prova real em
+  01/01/2027:** `device-observe` executado pelo worker guiado no A34
+  (`SM-A346M`, SDK 37, pacote debug presente, screenshot/UI/logcat em
+  `device-results/20270101-121611-61296-device-observe`). O fix de foco
+  Android 17/retry e o parse do `apksigner` 37 (`qa-common.sh`) estão
+  neste PR de prova. `device-install`/`device-instrumented` reais
+  ficaram bloqueados porque o APK local tem versionCode 82 e o A34 tem
+  84 instalado (`safe-instrument.sh` recusa downgrade, exit 65).
+- **Estado/próxima ação:** `em-ciclo` — falta a prova real de
+  `device-install`/`device-instrumented` com APK debug `versionCode >= 84`
+  (decisão de versão do mantenedor) ou aparelho sem versão mais nova.
 - **Decisão de Guilherme:** A34 autorizado via device gate sem marcador
   rígido; uma execução por vez; só o merge.
 
@@ -802,13 +814,50 @@ de estado (seção própria abaixo).
   fila/registro; painel oferece o checkbox “Teste guiado em aparelho
   real” e passa `--guided`; `forbid`/`bounded` em guiada são rejeitados.
 - **Evidência:** testes host-only de coordenador, despachante e painel
-  verdes no PR #231; prova real de uma missão guiada no A34 com ao menos
-  uma pergunta/resposta pelo painel ainda pendente de conectar o aparelho.
-- **Estado/próxima ação:** `em-ciclo` — PR #231; conectar o A34 e rodar
-  uma missão guiada curta (ex.: `device-observe` com uma pergunta) para
-  fechar a prova de campo.
+  verdes no PR #231; **prova real em 01/01/2027:** missão
+  `MISS-AUTO20-TESTE_GUIADO-001` (`interaction_mode=guided`,
+  `question_policy=allow`, `question_auto_answer=off`) perguntou via
+  `question` (“A34 pronto?”), recebeu resposta pela rota
+  `/reply-question` do painel (`approvals.jsonl`,
+  `action=reply_question`), executou `device-observe` e concluiu
+  `COMPLETED` com outcome `success`; resultado
+  `results/MISS-AUTO20-TESTE_GUIADO-001.md` (sha256 `0c3d497d…`) e
+  relatório `docs/reports/2027-01-01-a34-guided-proof.md`.
+- **Estado/próxima ação:** `concluído` em 01/01/2027 — pergunta/resposta
+  ao vivo pelo painel e execução limitada ao device gate provadas em
+  campo; Nível 2 segue fora.
 - **Decisão de Guilherme:** Nível 1 aprovado; só você responde no painel
   local; Nível 2 fora; só o merge.
+
+---
+
+### AUTO-20 — Prova guiada no A34 (campo)
+
+- **Tipo/prioridade:** automação/governança · P1
+- **Valor:** fechar a prova de campo de AUTO-17/18/19 no A34 real:
+  build debug/test APK, device gate (observar/instalar/instrumentado) e
+  uma missão guiada com pergunta/resposta ao vivo pelo painel.
+- **Risco:** teste em aparelho pessoal; mitigado pelo device gate
+  (wrapper, APK debug, `safe-instrument.sh` com snapshot/rollback/IME,
+  um aparelho conectado, lock, evidências fora do git) e pelo modo
+  guiado (sem edição, `question_policy=allow`, `question_auto_answer=off`).
+- **Dependências:** AUTO-17/18/19 (PR #231 mergeado); A34 conectado;
+  autorização do mantenedor em 01/01/2027.
+- **Paths prováveis:** `docs/operations/DEVICE_GATE.md`,
+  `docs/operations/BACKLOG.md`, `docs/reports/2027-01-01-a34-guided-proof.md`.
+- **Critério de aceite:** missão guiada `teste-guiado` gerada para este
+  item, aprovada/enfileirada e despachada; worker usa `device-observe`
+  (e `device-install`/`device-instrumented` se o mantenedor autorizar),
+  faz ao menos uma pergunta via `question` e recebe resposta pelo painel;
+  resultado final registra `DEVICE_RESULTS`, respostas e hashes/estado.
+- **Evidência exigida:** JSON da proposta/fila/registro com
+  `interaction_mode=guided`, transcrição pergunta/resposta, saída de
+  `device-observe`, hashes dos APKs e logs do journal.
+- **Estado/próxima ação:** `concluído` em 01/01/2027 — missão
+  `MISS-AUTO20-TESTE_GUIADO-001` concluída; evidência e limitação de
+  `device-install`/`device-instrumented` (versionCode 82 < 84) em
+  `docs/reports/2027-01-01-a34-guided-proof.md`.
+- **Decisão de Guilherme:** autorizado em 01/01/2027; só o merge.
 
 ---
 

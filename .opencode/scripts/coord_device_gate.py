@@ -264,13 +264,21 @@ def run_install(worktree: Path, serial: str, results_dir: Path, *,
 
 def _best_effort(run: Callable[..., subprocess.CompletedProcess],
                  argv_runner: Callable[..., subprocess.CompletedProcess],
-                 serial: str, args: list[str], timeout: float = 60.0
-                 ) -> tuple[int, str]:
-    try:
-        proc = argv_runner(serial, args, runner=run, timeout=timeout)
-        return proc.returncode, (proc.stdout or "") + (proc.stderr or "")
-    except Exception as exc:
-        return 1, f"{type(exc).__name__}: {exc}"
+                 serial: str, args: list[str], timeout: float = 60.0,
+                 attempts: int = 2) -> tuple[int, str]:
+    last = (1, "sem tentativa")
+    for index in range(max(1, attempts)):
+        try:
+            proc = argv_runner(serial, args, runner=run, timeout=timeout)
+            last = (proc.returncode,
+                    (proc.stdout or "") + (proc.stderr or ""))
+        except Exception as exc:
+            last = (1, f"{type(exc).__name__}: {exc}")
+        if last[0] == 0:
+            return last
+        if index + 1 < attempts:
+            time.sleep(0.3)
+    return last
 
 
 def run_observe(worktree: Path, serial: str, results_dir: Path, *,
@@ -294,12 +302,23 @@ def run_observe(worktree: Path, serial: str, results_dir: Path, *,
     lines.append(f"installed_debug={installed or 'ausente'}")
     rc, window_out = _best_effort(
         run, _adb, serial, ["shell", "dumpsys", "window", "windows"])
+    focus: list[str] = []
     if rc == 0:
         focus = [ln.strip() for ln in window_out.splitlines()
                  if "mCurrentFocus" in ln or "mFocusedApp" in ln]
-        lines.append("focus=" + (" | ".join(focus[:4]) or "indeterminado"))
     else:
         errors.append(f"dumpsys window: rc={rc}")
+    if not focus:
+        rc, act_out = _best_effort(
+            run, _adb, serial, ["shell", "dumpsys", "activity", "activities"])
+        if rc == 0:
+            focus = [ln.strip() for ln in act_out.splitlines()
+                     if any(key in ln for key in (
+                         "topResumedActivity=", "mResumedActivity=",
+                         "ResumedActivity:"))]
+        else:
+            errors.append(f"dumpsys activity: rc={rc}")
+    lines.append("focus=" + (" | ".join(focus[:4]) or "indeterminado"))
     # screenshot (somente leitura no aparelho)
     try:
         shot = _adb(serial, ["exec-out", "screencap", "-p"],
