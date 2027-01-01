@@ -21,6 +21,21 @@
 > AUTO-8, AUTO-9, AUTO-10 e AUTO-11 concluídos com evidência; itens
 > obsoletos concluídos removidos da fila; AUTO-6 (P57) adiado; Corte 3
 > (bonecos worker-1..N) registrado como opcional.
+> **Pendências de fechamento operacional (31/12/2026):** o P0 da
+> auditoria do painel (fail-open de `_pr_state`/`_pending_escalations`,
+> `building_api` duplicado e helpers mortos) foi resolvido no PR A
+> (`f43ce911`); a11y/nav no PR B (`43525221`); lazy-load/refresh
+> incremental no PR C (`24809c3e`…`63b9bd90`). #227 (PR D) e #230
+> (Mentor FAB) seguem abertos no agente build. A fila ganha AUTO-13…
+> AUTO-16 (CSS/tokens, contraste/tipografia/alvos, testes de markup e
+> prova de campo com `question_policy=forbid`/kill switch) e o roteiro
+> `docs/operations/AUTOMATION_CLOSING.md`; nenhum item novo fica
+> `pronto` enquanto o painel estiver ocupado.
+> **AUTO-17…AUTO-19 (PR #231, 31/12/2026):** build gate com perfis
+> `compile/test/apk/apk-test`; device gate para o A34 real
+> (`install/observe/instrumented`, decisão do mantenedor sem marcador
+> rígido); missão guiada Nível 1 (`--guided`, `question_policy=allow`,
+> perguntas ao vivo no painel). Ver `docs/operations/DEVICE_GATE.md`.
 
 ## Como usar
 
@@ -168,13 +183,21 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 
 | # | Item | Tipo | Prio | Estado |
 |---|---|---|---|---|
-| 1 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
-| 2 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
-| 3 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
+| 1 | AUTO-13 painel: consolidar CSS e tokens com paridade visual | UX | P2 | bloqueado (#230/#227) |
+| 2 | AUTO-14 painel: contraste, tipografia e alvos ≥44px | UX | P2 | bloqueado (#230/#227) |
+| 3 | AUTO-15 painel: desacoplar testes de markup do comportamento | automação | P2 | bloqueado (#230/#227 e AUTO-13/14) |
+| 4 | AUTO-16 fechamento operacional: question_policy=forbid + kill switch + checkpoint | automação | P1 | bloqueado (1ª missão real) |
+| 5 | BL-117 roteamento/continuidade P-53 (issue #117) | automação | P2 | bloqueado (fases) |
+| 6 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
+| 7 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
+| 8 | AUTO-17 build gate: `test`/`apk`/`apk-test` com perfis fixos | automação | P1 | em-ciclo (PR #231) |
+| 9 | AUTO-18 device gate A34: install/observe/instrumented | automação | P1 | em-ciclo (PR #231) |
+| 10 | AUTO-19 missão guiada Nível 1 (perguntas ao vivo) | automação | P1 | em-ciclo (PR #231) |
 
 Itens concluídos em 31/12/2026 (BL-115 #190, BL-021 #199, AUTO-2…5,
 AUTO-7…12) permanecem registrados com evidência nas seções próprias
-abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
+abaixo. Decisões aguardando Guilherme: limpeza operacional e migração
+de estado (seção própria abaixo).
 
 ---
 
@@ -546,9 +569,272 @@ abaixo. Decisões aguardando Guilherme: nenhuma (seção própria abaixo).
 
 ---
 
+### AUTO-13 — Painel: consolidar CSS e tokens visuais com paridade comprovada
+
+- **Tipo/prioridade:** UX/painel · P2
+- **Valor:** o CSS servido (`/static/panel.css`) soma 116.738 bytes,
+  333 usos de cor hex direta e 34 variáveis (medição de 31/12/2026:
+  `PAGE_CSS` 60.381 B + `SHELL_CSS` 56.356 B), com dezenas de
+  seletores repetidos entre blocos. Consolidar tokens e remover
+  duplicatas equivalentes reduz dívida visual e ruído para os próximos
+  ciclos de design sem mudar a aparência.
+- **Risco:** regressão visual silenciosa em faixa ou contexto não
+  coberto; mitigado por captura CDP antes/depois nas 6 faixas e suíte
+  do painel verde.
+- **Dependências:** #227 (PR D) e #230 (Mentor FAB) mergeados e
+  `coord_panel.py` liberado pelo agente build; nenhum outro PR aberto
+  tocando o painel.
+- **Paths prováveis:** `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/test_coord_panel.py`, `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** mapear duplicatas por contexto/media query;
+  consolidar cores em variáveis e remover só regras equivalentes;
+  zero diferença visual nas 6 faixas (1920×1080, 1366×768, 1024×640,
+  976×1080, 900×600, 390×844) e sem overflow; `node --check`; suíte
+  do painel verde; registrar contagem antes/depois (bytes, hex,
+  variáveis, seletores repetidos) e o que foi mantido por contexto.
+- **Evidência exigida:** medição do CSS antes/depois, evidência CDP
+  das 6 faixas e 11 suítes centrais; sem merge/restart.
+- **Estado/próxima ação:** `bloqueado` — aguardar merge de #230/#227 e
+  liberação do arquivo pelo build; depois `pronto` para diagnóstico/
+  implementação.
+- **Decisão de Guilherme:** só o merge.
+
+---
+
+### AUTO-14 — Painel: contraste, tipografia e alvos de toque ≥44px
+
+- **Tipo/prioridade:** UX/acessibilidade · P2
+- **Valor:** o PR D parou nos pontos já tocados; ainda falta varrer
+  contraste (estados `muted`/`hint`/`ok`/`warn`), textos de apoio
+  abaixo de ~0,75rem e alvos de toque <44px em controles móveis
+  (`btn-sm`, ícones). Fecha a dívida de acessibilidade fora do
+  caminho corrigido no PR B.
+- **Risco:** baixo; ajustes visuais delimitados, sem mudar lógica.
+- **Dependências:** #230 e #227 mergeados; sem PR aberto no painel.
+- **Paths prováveis:** `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/test_coord_panel.py`, `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** inventário CDP/automático de contraste,
+  tamanho de fonte e alvo de toque nas 6 faixas; corrigir violações
+  reais sem quebrar o layout (zero overflow); manter
+  `prefers-reduced-motion`; registrar limitações (ex.: SVG/canvas) e
+  evidência antes/depois.
+- **Evidência exigida:** relatório de violações e correções por faixa;
+  `py_compile`/`node --check`; suíte do painel verde; validação visual
+  nas 6 faixas.
+- **Estado/próxima ação:** `bloqueado` — aguardar merge de #230/#227 e
+  liberação do painel; depois `pronto`.
+- **Decisão de Guilherme:** só o merge.
+
+---
+
+### AUTO-15 — Painel: desacoplar testes de markup do comportamento
+
+- **Tipo/prioridade:** automação/qualidade · P2
+- **Valor:** `test_coord_panel.py` tem 125 testes e muitos asserts de
+  HTML/classes/CSS do HRM/palco; o PR D registrou que isso trava
+  simplificações visuais e obriga cada redesign a atualizar dezenas de
+  expectativas. Separar contrato/comportamento (endpoints, ARIA,
+  fluxo, ações) de snapshot de markup permite evoluir o layout com
+  segurança.
+- **Risco:** perder cobertura de regressão se a separação for
+  agressiva; mitigado mantendo contratos visuais essenciais
+  (atributos `data-*`, papéis ARIA, rotas, ações) e registrando o que
+  foi afrouxado.
+- **Dependências:** #230 e #227 mergeados; fazer depois de AUTO-13/
+  AUTO-14 para não conflitar em `test_coord_panel.py`.
+- **Paths prováveis:** `.opencode/scripts/test_coord_panel.py`,
+  `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** separar ou organizar por classes os testes
+  de comportamento/API/ARIA dos asserts de markup frágil; preservar
+  cobertura de fluxo, `/api/*`, `aria-expanded`/`aria-live`, rotas e
+  regressões reais; suíte total verde sem reduzir cobertura efetiva;
+  documentar o critério.
+- **Evidência exigida:** diff de testes e execução da suíte do painel
+  (e centrais afetadas), contagem antes/depois de asserts de markup;
+  sem alterar código de produção salvo bug real.
+- **Estado/próxima ação:** `bloqueado` — aguardar #230/#227 e AUTO-13/
+  AUTO-14; depois `pronto`.
+- **Decisão de Guilherme:** só o merge.
+
+---
+
+### AUTO-16 — Fechamento operacional: question_policy=forbid por padrão, kill switch e checkpoint
+
+- **Tipo/prioridade:** automação/governança · P1
+- **Valor:** com o motor ligado e sem missão real na fila, falta a prova
+  de campo que fecha a automação: coordenador e despachante geram
+  missões com `question_policy=forbid` por padrão (o agente não recebe
+  `allow` para a ferramenta `question`; tentativa vira `BLOCKED` sem
+  reenvio), missão real de ponta a ponta sem perguntas, kill switch
+  testado na configuração atual, checkpoint e invariantes. A AUTO-12
+  deixa de ser pré-requisito: segue concluída e desligada, disponível
+  só por opt-in explícito `allow` + `bounded` por missão. Execução
+  humana assistida — **não** é missão de worker nem liga
+  `auto_enqueue`.
+- **Risco:** médio se rodado sem preparo; mitigado pelo roteiro
+  `docs/operations/AUTOMATION_CLOSING.md` (partes A/B/C), `PAUSED` como
+  camada 1, `systemctl --user stop` como camada 2 e nenhuma mudança em
+  `auto.json`/`state.json` fora da janela autorizada. Em dúvida o
+  agente decide com o escopo declarado ou a missão termina `BLOCKED`
+  (sem pergunta pendente).
+- **Dependências:** merge de #230/#227; AUTO-13/14/15 prontos ou outra
+  missão real aprovada por Guilherme; default `question_policy=forbid`
+  no coordenador e no despachante (este PR).
+- **Paths prováveis:** `docs/operations/AUTOMATION_CLOSING.md`,
+  `docs/operations/DISPATCHER.md`, `docs/operations/AUTO_SERVICE.md`,
+  `docs/operations/BACKLOG.md`, `docs/operations/PHASE5_PANEL.md`.
+- **Critério de aceite:** proposta e missão real nascem com
+  `question_policy=forbid` (conferir JSON da proposta/fila/registro e
+  ausência de `allow` para `question` nas permissões); kill switch
+  provado (camada 1 `PAUSED` com missão na fila; camada 2 `stop` sem
+  reenvio cego); missão real conclui o ciclo sem pergunta e sem
+  `question_denied`; checkpoint via
+  `scripts/checkpoint_automation.sh --project better-talker`;
+  invariantes conferidos (mentor nos tetos, `coordinator_auto_answer`
+  ausente/false, `watcher_* = false`, sem `PAUSED`/`DEV-WINDOW`,
+  worker-1..3 limpas, proposta #004 só em `proposals-arquivo/`, painel
+  em `127.0.0.1`).
+- **Evidência exigida:** JSON da proposta/missão com `question_policy:
+  forbid`, linhas do journal, hash do checkpoint e checklist de
+  invariantes anexados ao relatório/PR.
+- **Estado/próxima ação:** `bloqueado` — aguardar a primeira missão
+  real e autorização de enfileiramento; execução humana assistida
+  (não enfileirar como missão de worker).
+- **Decisão de Guilherme:** autorizar a janela de prova; manter
+  `forbid` como padrão e AUTO-12 desligada.
+
+---
+
+### AUTO-17 — Build gate: perfis fixos test/apk/apk-test
+
+- **Tipo/prioridade:** automação · P1
+- **Valor:** workers de código Android passam a rodar testes JVM
+  (`testPublicAppDebugUnitTest`) e montar o APK debug e o APK de testes
+  instrumentados (`assemblePublicAppDebug` / `...AndroidTest`) usando os
+  mesmos parâmetros de heap/JVM já provados no CI contra OOM, com
+  semáforo global e timeout que mata o grupo de processos. Antes só
+  existia `compilePublicAppDebugKotlin` com 1,5 GB.
+- **Risco:** consumo de memória/tempo e OOM; mitigado por semáforo 1,
+  heap 3 GB + `UseSerialGC` + Kotlin in-process, timeouts por perfil e
+  encerramento TERM→KILL; release e device ficam fora do build gate.
+- **Dependências:** nenhuma (sobre o PR #231).
+- **Paths prováveis:** `.opencode/scripts/coord_build_gate.py`,
+  `.opencode/scripts/coord_coordinator.py`,
+  `.opencode/scripts/test_coord_build_gate.py`,
+  `.opencode/scripts/test_coord_coordinator.py`,
+  `docs/operations/DEVICE_GATE.md`, `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** quatro perfis fechados com comandos exatos
+  sem wildcard; tasks do CI com heap/args corretos; timeout encerra
+  processo e libera slot; missões de código Android exigem compile/test/
+  apk na instrução; paths não-Android não obrigam Gradle; docs/review
+  continuam sem BUILD.
+- **Evidência:** testes host-only `test_coord_build_gate` (+ perfil,
+  timeout/kill, slot), `test_coord_coordinator` e `test_coord_worker_pool`
+  verdes no PR #231; smoke real de `test`/`apk`/`apk-test` no host ainda
+  pendente neste ciclo.
+- **Estado/próxima ação:** `em-ciclo` — PR #231; rodar smoke real dos
+  perfis `test`/`apk`/`apk-test` em worktree descartável para fechar.
+- **Decisão de Guilherme:** perfis aprovados; só o merge.
+
+---
+
+### AUTO-18 — Device gate A34 real: install/observe/instrumented
+
+- **Tipo/prioridade:** automação · P1
+- **Valor:** workers testam no A34 real via ADB sem `adb` cru:
+  instalação/atualização do APK debug com preflight, observação
+  (screenshot/UI dump/logcat/estado) e classes instrumentadas pelo
+  `safe-instrument.sh` (snapshot do banco, rollback, IME e relançamento).
+  Decisão do mantenedor: usar o A34, sem marcador rígido de autorização
+  por janela; iniciar a missão guiada com o aparelho conectado autoriza.
+- **Risco:** dados pessoais no A34 e instalação/teste físico; mitigado
+  por APK debug apenas, `adb install -r` (nunca uninstall/`pm clear`),
+  executor seguro existente, um único aparelho conectado, lock exclusivo
+  e evidências em `state/device-results/` fora do git. Sem emulador.
+- **Dependências:** AUTO-17 (`apk`/`apk-test`); decisão do mantenedor
+  sobre o A34; `scripts/safe-instrument.sh` existente.
+- **Paths prováveis:** `.opencode/scripts/coord_device_gate.py`,
+  `.opencode/scripts/test_coord_device_gate.py`,
+  `scripts/preflight-install.sh`, `scripts/safe-instrument.sh`,
+  `docs/operations/DEVICE_GATE.md`,
+  `docs/operations/AGENT_KERNEL.md` e `docs/TEAM_COORDINATION.md`.
+- **Critério de aceite:** comandos exatos sem wildcard; recusa múltiplos
+  aparelhos/serial divergente sem autorização; lock serializa execuções;
+  `device-install` só `-r` debug; `device-observe` sem mutar app;
+  `device-instrumented` só classe existente e via `safe-instrument` com
+  `--execute --allow-debug-on-a34`; nenhum `uninstall`/`pm clear`.
+- **Evidência:** `test_coord_device_gate` host-only verde (comandos,
+  lock, install/observe/instrumented com mock); prova real no A34
+  pendente de conectar o aparelho e autorizar a sessão.
+- **Estado/próxima ação:** `em-ciclo` — PR #231; conectar o A34 e rodar
+  `device-observe` + um `device-instrumented` seguro para fechar.
+- **Decisão de Guilherme:** A34 autorizado via device gate sem marcador
+  rígido; uma execução por vez; só o merge.
+
+---
+
+### AUTO-19 — Missão guiada Nível 1: perguntas ao vivo com o worker
+
+- **Tipo/prioridade:** automação · P1
+- **Valor:** missão `interaction_mode=guided` para teste no aparelho real:
+  o worker não edita arquivos, usa build/device gate e a ferramenta
+  `question` para falar diretamente com o mantenedor pelo cartão do
+  painel (opções/texto livre), quantas vezes precisar; o mantenedor pode
+  operar o A34 fisicamente entre os passos e responder para continuar.
+- **Risco:** sair do escopo ou responder automaticamente no lugar do
+  humano; mitigado por `question_policy=allow` + `question_auto_answer=off`
+  obrigatórios, permissões sem edit/write/bash livre, timeout da ponte,
+  `PAUSED`/Interromper e auditoria da sessão; Nível 2 (mensagem livre do
+  humano) fica fora desta fatia.
+- **Dependências:** AUTO-17, AUTO-18 e ponte AUTO-10 existente.
+- **Paths prováveis:** `.opencode/scripts/coord_coordinator.py`,
+  `.opencode/scripts/coord_dispatcher.py`,
+  `.opencode/scripts/coord_panel.py`,
+  `.opencode/scripts/test_coord_coordinator.py`,
+  `.opencode/scripts/test_coord_dispatcher.py`,
+  `.opencode/scripts/test_coord_panel.py`,
+  `docs/operations/DEVICE_GATE.md`,
+  `docs/operations/PHASE3_COORDINATOR.md`, `docs/operations/DISPATCHER.md`.
+- **Critério de aceite:** `propose_next(guided=True)` e `--guided` geram
+  missão `teste-guiado` com `interaction_mode=guided`, `question_policy=
+  allow`, `question_auto_answer=off`, permissões de leitura + build gate +
+  device gate + question e zero edit/write; aprovação preserva o campo na
+  fila/registro; painel oferece o checkbox “Teste guiado em aparelho
+  real” e passa `--guided`; `forbid`/`bounded` em guiada são rejeitados.
+- **Evidência:** testes host-only de coordenador, despachante e painel
+  verdes no PR #231; prova real de uma missão guiada no A34 com ao menos
+  uma pergunta/resposta pelo painel ainda pendente de conectar o aparelho.
+- **Estado/próxima ação:** `em-ciclo` — PR #231; conectar o A34 e rodar
+  uma missão guiada curta (ex.: `device-observe` com uma pergunta) para
+  fechar a prova de campo.
+- **Decisão de Guilherme:** Nível 1 aprovado; só você responde no painel
+  local; Nível 2 fora; só o merge.
+
+---
+
 ## Decisões aguardando Guilherme
 
-Nenhuma pendente em 26/12/2026. **Registros de 31/12/2026:** fechamento
+**Pendente em 31/12/2026 — limpeza operacional e migração de estado**
+(auditoria `docs/reports/2026-12-31-cleanup-audit.md`):
+
+- **Opções:** (a) autorizar só a Parte A do roteiro
+  `docs/operations/AUTOMATION_CLOSING.md` (arquivar provas concluídas
+  e gerar checkpoint — seguro e reversível); (b) autorizar também a
+  Parte B (remover os 27 worktrees limpos com `git worktree remove`,
+  decidir `backups/btwork/` ~1,4 GB, checkpoints ~9 MB e a cópia órfã
+  `~/.local/share/better-talker/coord_panel.py`); (c) agendar a
+  migração de estado para `projects/better-talker/` em janela própria
+  (Apêndice A, com serviços parados, backup e rollback).
+- **Recomendação:** executar (a) já; (b) e (c) em janela dedicada,
+  com `PAUSED`/serviços parados, backup e autorização explícita —
+  nunca por worker autônomo. Nada disso bloqueia a operação de um
+  projeto nem a primeira missão real.
+- **Consequência de adiar:** ~47,5 GB em worktrees/backups acumulados
+  e layout multi-projeto só documental; o restante da automação segue
+  normal.
+- **Decisão de Guilherme:** pendente.
+
+**Registros de 31/12/2026:** fechamento
 formal da automação autorizado (AUTO-2…5, AUTO-7…11 concluídos,
 mantida a ressalva “uma semana só em aprovações”; itens obsoletos
 concluídos removidos da fila; AUTO-6/P57 adiado para depois do retorno ao app;

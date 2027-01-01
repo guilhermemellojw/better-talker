@@ -46,10 +46,13 @@ modelo novo.
    (timeout, reinício) bloqueia reenvio até reconciliação por evidência
    (mensagens/inbox/ledger) ou decisão humana registrada. Não há
    exactly-once presumido; ID de missão correlaciona, não impede duplicidade.
-5. **A34 protegido:** nada de `connected*AndroidTest`, `uninstall` ou
-   `pm clear` como rotina. Teste físico que altera estado exige autorização
-   específica, preflight, snapshot e plano de recuperação. Emulador
-   descartável com dados sintéticos é preferível — e também exige autorização.
+5. **A34 e testes físicos:** nada de `connected*AndroidTest`, `uninstall`
+   ou `pm clear` como rotina. O A34 é autorizado para missões guiadas/debug
+   pelo `coord_device_gate.py` (APK debug, `safe-instrument.sh` com
+   snapshot/rollback/IME, um aparelho por vez; iniciar a missão guiada é
+   a autorização, sem marcador por janela); `adb` cru fica fora. Teste
+   físico fora desse gate ainda exige autorização específica, preflight,
+   snapshot e plano de recuperação.
 6. **Falha segura factual (TRUST):** só TNM e publicações jw.org
    efetivamente recuperadas e elegíveis sustentam conteúdo bíblico.
    Memória do modelo, S-34 estrutural, hash local, `RECORD_MATCH` e

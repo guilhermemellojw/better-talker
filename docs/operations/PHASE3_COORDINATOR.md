@@ -73,6 +73,16 @@ diagnóstico -> implementação -> revisão -> correção -> revisão
   mantenedor sobre `--close-unknown`.
 - **Revisão aprovada:** escala como `pronto_para_pr`. Abrir PR é a
   Fase 4; merge continua autorização expressa.
+- **Perguntas (`question_policy`):** por padrão o coordenador gera
+  missões com `question_policy=forbid` (o agente não usa a ferramenta
+  `question`; tentativa vira `BLOCKED` sem reenvio). `--question-policy
+  allow` é opt-in explícito por missão; `--question-auto-answer bounded`
+  (AUTO-12) implica `allow` quando a política é omitida e é rejeitado
+  com `forbid` explícito.
+- **Missão guiada (`--guided`):** gera missão `interaction_mode=guided`
+  para teste em aparelho real (A34), com `question_policy=allow`,
+  `question_auto_answer=off`, leitura + build gate + device gate e
+  perguntas ao vivo pelo painel; ver [DEVICE_GATE.md](DEVICE_GATE.md).
 
 ## Uso em modo proposta aprovada
 

@@ -688,7 +688,7 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
                     set(rule) != {"action", "resource", "effect"} or \
                     rule["effect"] not in ("allow", "deny", "ask"):
                 raise DispatchError(f"regra de permissão inválida: {rule!r}")
-    question_policy = mission.get("question_policy", "allow")
+    question_policy = mission.get("question_policy", "forbid")
     if question_policy not in ("allow", "forbid"):
         raise DispatchError(
             "question_policy deve ser 'allow' ou 'forbid'")
@@ -696,6 +696,20 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
     if question_auto_answer not in ("off", "bounded"):
         raise DispatchError(
             "question_auto_answer deve ser 'off' ou 'bounded'")
+    if question_auto_answer == "bounded" and question_policy != "allow":
+        raise DispatchError(
+            "question_auto_answer=bounded exige question_policy='allow'")
+    interaction_mode = mission.get("interaction_mode", "standard")
+    if interaction_mode not in ("standard", "guided"):
+        raise DispatchError(
+            "interaction_mode deve ser 'standard' ou 'guided'")
+    if interaction_mode == "guided":
+        if question_policy != "allow":
+            raise DispatchError(
+                "interação guiada exige question_policy='allow'")
+        if question_auto_answer != "off":
+            raise DispatchError(
+                "interação guiada não aceita question_auto_answer='bounded'")
     model_ref = mission.get("model_ref")
     if model_ref is not None and not isinstance(model_ref, str):
         raise DispatchError("model_ref deve ser texto ou ausente")
@@ -747,6 +761,7 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
         "paid_justification": mission.get("paid_justification"),
         "question_policy": question_policy,
         "question_auto_answer": question_auto_answer,
+        "interaction_mode": interaction_mode,
         "execution_profile": execution_profile,
         "permission_profile": profile,
         "permissions": permissions,
@@ -758,7 +773,7 @@ def validate_mission(mission: dict[str, Any]) -> dict[str, Any]:
 
 
 def permission_policy(mission: dict[str, Any]) -> list[dict[str, str]]:
-    forbid_question = mission.get("question_policy", "allow") == "forbid"
+    forbid_question = mission.get("question_policy", "forbid") == "forbid"
     if mission["permission_profile"] == "declared":
         policy = list(mission["permissions"])
         if forbid_question:
@@ -2115,7 +2130,8 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             "task_type", "authorization_reference", "model_ref",
             "paid_criterion", "paid_justification", "permission_profile",
             "permissions", "question_policy", "question_auto_answer",
-            "execution_profile", "paths", "coordinator", "risk",
+            "interaction_mode", "execution_profile", "paths",
+            "coordinator", "risk",
             "qa_required", "risk_reason", "queue_file")},
         "model": model,
         "endpoint": pilot.client_endpoint(client),
@@ -2285,7 +2301,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
             if limit_evidence:
                 interruption_kind = "limit"
                 break
-            if mission.get("question_policy") == "forbid":
+            if mission.get("question_policy", "forbid") == "forbid":
                 denied = _question_denied_in_messages(client, session_id)
                 if denied:
                     record["question_denied"] = denied
@@ -2378,7 +2394,7 @@ def _dispatch_attempt(client: Any, prepared: dict[str, Any], *,
     }
     record["evidence_final"] = final
     record["result"] = result
-    if mission.get("question_policy") == "forbid":
+    if mission.get("question_policy", "forbid") == "forbid":
         denied = record.get("question_denied")
         if not denied:
             denied = _question_denied_in_messages(client, session_id)
@@ -2891,7 +2907,8 @@ def _mission_for_resume(record: dict[str, Any],
             "task_type", "authorization_reference", "model_ref",
             "paid_criterion", "paid_justification", "permission_profile",
             "permissions", "question_policy", "question_auto_answer",
-            "execution_profile", "paths", "coordinator", "queue_file",
+            "interaction_mode", "execution_profile", "paths",
+            "coordinator", "queue_file",
             "risk", "qa_required", "risk_reason")
     mission = {key: record.get(key) for key in keys if key in record}
     if mission.get("queue_file"):

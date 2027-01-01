@@ -78,10 +78,13 @@ o serviço os repassa ao despacho e a retomada também os relê do
 ## Resposta automática limitada de perguntas (AUTO-12)
 
 `coordinator_auto_answer` é **false por padrão** (relido a cada ciclo;
-flag `false` ou `PAUSED` desliga imediatamente). Só há resposta
-automática quando todas as condições fechadas ocorrem juntas:
+flag `false` ou `PAUSED` desliga imediatamente). O coordenador gera
+missões com `question_policy=forbid` por padrão (o agente não usa a
+ferramenta `question`); `allow` exige opt-in explícito por missão. Só
+há resposta automática quando todas as condições fechadas ocorrem
+juntas:
 
-- missão ativa com `question_policy=allow`, opt-in explícito
+- missão ativa com `question_policy=allow` explícito, opt-in explícito
   `question_auto_answer=bounded`, `coordinator.cycle_id` e
   `coordinator.stage` em `diagnostico|implementacao|revisao|correcao`;
 - pergunta/form **multiselect** com opções já oferecidas pelo próprio

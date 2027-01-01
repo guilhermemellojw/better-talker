@@ -44,6 +44,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import coord_dispatcher as disp  # noqa: E402
 import coord_seat_worktrees as seat_worktrees_mod  # noqa: E402
 import coord_build_gate as build_gate  # noqa: E402
+import coord_device_gate as device_gate  # noqa: E402
 
 CONFIG_NAME = "coordinator.json"
 # Calibração de 27/12/2026 a partir do ciclo BL-098: 6 missões não
@@ -305,12 +306,157 @@ def _other_agent(exclude: Sequence[str]) -> str:
     raise disp.DispatchError("sem agente disponível fora da exclusão")
 
 
+def _is_android_paths(paths: Sequence[str]) -> bool:
+    for raw in paths or ():
+        normalized = str(raw).replace("\\", "/")
+        while normalized.startswith("./"):
+            normalized = normalized[2:]
+        if normalized == "android" or normalized.startswith("android/"):
+            return True
+    return False
+
+
+def _android_validation_instructions(worktree: str) -> str:
+    cmds = build_gate.build_commands(worktree)
+    return (
+        "\n\nValidação Android obrigatória antes de concluir: rode "
+        "exatamente estes comandos permitidos (sem gradlew cru): "
+        f"`{cmds['compile']}`, `{cmds['test']}` e `{cmds['apk']}`. "
+        f"Se precisar do APK de testes instrumentados, use "
+        f"`{cmds['apk-test']}`. Informe na resposta o código de saída/"
+        "resultado de cada comando e o caminho do APK; não declare "
+        "sucesso se algum falhar.")
+
+
 def _build_permission_rules(worktree: str) -> list[dict[str, str]]:
-    command = build_gate.build_command(worktree)
-    return [
-        {"action": "bash", "resource": command, "effect": "allow"},
-        {"action": "shell", "resource": command, "effect": "allow"},
+    rules: list[dict[str, str]] = []
+    for command in build_gate.build_commands(worktree).values():
+        rules.append({"action": "bash", "resource": command,
+                      "effect": "allow"})
+        rules.append({"action": "shell", "resource": command,
+                      "effect": "allow"})
+    return rules
+
+
+def _device_permission_rules(worktree: str) -> list[dict[str, str]]:
+    rules: list[dict[str, str]] = []
+    for command in device_gate.device_commands(worktree).values():
+        rules.append({"action": "bash", "resource": command,
+                      "effect": "allow"})
+        rules.append({"action": "shell", "resource": command,
+                      "effect": "allow"})
+    return rules
+
+
+def _guided_permissions(worktree: str,
+                        paths: Sequence[str]) -> list[dict[str, str]]:
+    """Permissões da missão guiada: leitura + build + device gate + question."""
+    rules: list[dict[str, str]] = [
+        {"action": "*", "resource": "*", "effect": "deny"},
+        {"action": "question", "resource": "*", "effect": "allow"},
+        {"action": "read", "resource": "*", "effect": "allow"},
+        {"action": "glob", "resource": "*", "effect": "allow"},
+        {"action": "grep", "resource": "*", "effect": "allow"},
+        {"action": "read", "resource": "/*", "effect": "deny"},
+        {"action": "read", "resource": "..", "effect": "deny"},
+        {"action": "read", "resource": "../*", "effect": "deny"},
+        {"action": "read", "resource": "*/../*", "effect": "deny"},
+        {"action": "glob", "resource": "/*", "effect": "deny"},
+        {"action": "glob", "resource": "../*", "effect": "deny"},
+        {"action": "read", "resource": "*.env", "effect": "deny"},
+        {"action": "read", "resource": "*.env.*", "effect": "deny"},
+        {"action": "read", "resource": "*.env.example", "effect": "allow"},
+        {"action": "external_directory", "resource": "*", "effect": "deny"},
     ]
+    rules.extend(_build_permission_rules(worktree))
+    rules.extend(_device_permission_rules(worktree))
+    return rules
+
+
+GUIDED_STAGE = "teste_guiado"
+
+
+def build_guided_mission(*, item: dict[str, Any], agent: str,
+                         worktree: str, paths: list[str],
+                         cycle_id: str, step: int,
+                         state: dict[str, Any],
+                         queue_dir: Optional[str],
+                         default_model_ref: Optional[str] = None,
+                         question_policy: str = "allow",
+                         question_auto_answer: str = "off"
+                         ) -> dict[str, Any]:
+    """Missão guiada em aparelho real (A34): sem edição, perguntas ao vivo."""
+    if question_policy != "allow":
+        raise disp.DispatchError(
+            "missão guiada exige question_policy='allow'")
+    if question_auto_answer != "off":
+        raise disp.DispatchError(
+            "missão guiada não aceita question_auto_answer='bounded'")
+    mission_id = _mission_id(item["id"], GUIDED_STAGE, state, queue_dir)
+    commands = device_gate.device_commands(worktree)
+    classes = device_gate.android_test_classes(worktree)
+    build_cmds = build_gate.build_commands(worktree)
+    classes_text = ", ".join(classes) if classes else "nenhuma"
+    example = (device_gate.device_command(
+        worktree, "device-instrumented", classes[0])
+        if classes else "(sem classes androidTest na worktree)")
+    instructions = (
+        f"Item {item['id']} do docs/operations/BACKLOG.md: "
+        f"{item['title']}. Critério de aceite do item: "
+        f"{item['acceptance'] or 'o do backlog'}.\n\n"
+        "Esta é uma MISSÃO GUIADA em aparelho Android real (A34): o "
+        "mantenedor está acompanhando pelo painel. Não edite arquivos "
+        "do repositório; use somente leitura e os comandos exatos "
+        "permitidos de coord_device_gate.py e coord_build_gate.py, além "
+        "da ferramenta question.\n\n"
+        "Comunicação direta obrigatória: sempre que precisar de decisão "
+        "humana, confirmação, observação do aparelho, permissão ou "
+        "próximo passo, use a ferramenta question (opções claras e/ou "
+        "texto livre) e aguarde a resposta; pode perguntar várias vezes. "
+        "Se o aparelho exigir ação física (tocar, conceder permissão), "
+        "descreva o que o mantenedor deve fazer e pergunte antes de "
+        "prosseguir.\n\n"
+        f"Dispositivo (exato): instalar/atualizar APK debug: "
+        f"`{commands['install']}`; observar aparelho (screenshot/UI/"
+        f"logcat): `{commands['observe']}`; teste instrumentado (exemplo/"
+        f"classe disponível): `{example}`. Classes androidTest: "
+        f"{classes_text}. Deixe apenas um aparelho conectado.\n\n"
+        f"Build permitido se os APKs não existirem: `{build_cmds['apk']}` "
+        f"e `{build_cmds['apk-test']}` (ou `{build_cmds['compile']}` / "
+        f"`{build_cmds['test']}` se precisar). Não use adb cru, gradlew, "
+        "uninstall, pm clear, outro pacote ou variante release.\n\n"
+        f"Ao concluir, responda começando com 'RESULTADO {mission_id}' e "
+        "relate passos, perguntas/respostas, evidências (caminhos "
+        "DEVICE_RESULTS) e resultado."
+    )
+    mission: dict[str, Any] = {
+        "mission_id": mission_id,
+        "agent": agent,
+        "worktree": worktree,
+        "scope": "teste guiado em aparelho real; sem edição de arquivos; "
+                 "perguntas ao vivo ao mantenedor",
+        "instructions": instructions,
+        "task_type": "teste-guiado",
+        "paths": list(paths),
+        "question_policy": "allow",
+        "question_auto_answer": "off",
+        "interaction_mode": "guided",
+        "execution_profile": "code",
+        "permission_profile": "declared",
+        "permissions": _guided_permissions(worktree, paths),
+        "authorization_reference": f"guiado-{item['id'].lower()}-{cycle_id}",
+        "coordinator": {
+            "cycle_id": cycle_id,
+            "item_id": item["id"],
+            "stage": GUIDED_STAGE,
+            "step": step,
+            "source_mission_id": "",
+        },
+    }
+    if default_model_ref:
+        mission["model_ref"] = default_model_ref
+        mission["coordinator"]["default_model_ref"] = default_model_ref
+    return mission
 
 
 def _declared_permissions(worktree: str,
@@ -421,7 +567,7 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                   state: dict[str, Any],
                   queue_dir: Optional[str],
                   default_model_ref: Optional[str] = None,
-                  question_policy: str = "allow",
+                  question_policy: str = "forbid",
                   question_auto_answer: str = "off",
                   execution_profile: Optional[str] = None
                   ) -> dict[str, Any]:
@@ -431,6 +577,9 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
     if question_auto_answer not in ("off", "bounded"):
         raise disp.DispatchError(
             "question_auto_answer deve ser 'off' ou 'bounded'")
+    if question_auto_answer == "bounded" and question_policy != "allow":
+        raise disp.DispatchError(
+            "question_auto_answer=bounded exige question_policy='allow'")
     if execution_profile is None:
         execution_profile = _derive_execution_profile(paths, stage)
     if execution_profile not in EXECUTION_PROFILES:
@@ -476,21 +625,28 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                      f"{item['id']}")
             profile, permissions = "read_only", None
         else:
-            build_cmd = build_gate.build_command(worktree)
-            instructions = common + (
-                f"Diagnóstico com compilação: rode exatamente o comando "
-                f"`{build_cmd}` e confirme ou negue o defeito "
-                "na main atual com arquivo e linhas, onde ele nasce, o "
-                "delta mínimo sugerido sem aplicar e sobreposição com "
-                "itens da mesma família se visível nos paths. Veredito "
-                "explícito obrigatório já na primeira linha da resposta, "
-                "no formato exato "
+            diag_tail = (
+                "confirme ou negue o defeito na main atual com arquivo "
+                "e linhas, onde ele nasce, o delta mínimo sugerido sem "
+                "aplicar e sobreposição com itens da mesma família se "
+                "visível nos paths. Veredito explícito obrigatório já "
+                "na primeira linha da resposta, no formato exato "
                 f"'RESULTADO {mission_id} — Defeito confirmado' ou "
                 f"'RESULTADO {mission_id} — Defeito não confirmado' "
                 "— nunca só no fim, para um corte da resposta não "
                 "perder o essencial. Depois detalhe arquivo, linhas e "
                 "delta mínimo sugerido.")
-            scope = f"compilação; diagnóstico do {item['id']}"
+            if _is_android_paths(paths):
+                build_cmd = build_gate.build_command(worktree, "compile")
+                instructions = common + (
+                    f"Diagnóstico com compilação: rode exatamente o "
+                    f"comando `{build_cmd}` e " + diag_tail)
+                scope = f"compilação; diagnóstico do {item['id']}"
+            else:
+                instructions = common + (
+                    "Diagnóstico de código (paths não-Android, sem "
+                    "obrigação de Gradle): " + diag_tail)
+                scope = f"diagnóstico do {item['id']}"
             profile = "declared"
             permissions = _diagnosis_permissions(
                 worktree, paths, question_policy=question_policy)
@@ -512,6 +668,8 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                 "declarados. Revisão será de outro agente; não se "
                 "autorrevise nem aprove o próprio delta.\n\n"
                 f"Diagnóstico anterior:\n{excerpt}")
+            if _is_android_paths(paths):
+                instructions += _android_validation_instructions(worktree)
             scope = f"escrita somente em {paths_text}; sem commit/PR/merge"
             profile = "declared"
             permissions = _declared_permissions(
@@ -550,6 +708,8 @@ def build_mission(*, item: dict[str, Any], stage: str, agent: str,
                 "corrija TODOS os defeitos do grafo numa única missão, nos paths "
                 "declarados, sem ampliar o delta. Nova revisão será de "
                 f"outro agente.\n\nRevisão anterior:\n{excerpt}")
+            if _is_android_paths(paths):
+                instructions += _android_validation_instructions(worktree)
             scope = f"escrita somente em {paths_text}; correção agrupada"
             profile = "declared"
             permissions = _declared_permissions(
@@ -674,8 +834,40 @@ def propose_next(*, backlog_path: str, state_path: str,
                  seat_worktrees: bool = False,
                  workers: Optional[int] = None,
                  question_auto_answer: str = "off",
+                 question_policy: Optional[str] = None,
+                 guided: bool = False,
                  execution_profile: Optional[str] = None) -> dict[str, Any]:
-    """Propõe a próxima missão da receita; não enfileira nada."""
+    """Propõe a próxima missão da receita; não enfileira nada.
+
+    ``question_policy`` default é ``forbid`` (agente não usa a ferramenta
+    ``question``); ``allow`` é opt-in explícito. Com
+    ``question_auto_answer=bounded`` e política omitida, vale ``allow``
+    (o opt-in da AUTO-12 implica permissão); ``forbid`` explícito com
+    ``bounded`` é rejeitado. ``guided=True`` cria a missão guiada em
+    aparelho real (A34), sempre com ``question_policy=allow`` e
+    ``question_auto_answer=off``.
+    """
+    if question_auto_answer not in ("off", "bounded"):
+        raise disp.DispatchError(
+            "question_auto_answer deve ser 'off' ou 'bounded'")
+    if guided:
+        if question_policy is None:
+            question_policy = "allow"
+        if question_policy != "allow":
+            raise disp.DispatchError(
+                "missão guiada exige question_policy='allow'")
+        if question_auto_answer != "off":
+            raise disp.DispatchError(
+                "missão guiada não aceita question_auto_answer='bounded'")
+    if question_policy is None:
+        question_policy = ("allow" if question_auto_answer == "bounded"
+                           else "forbid")
+    if question_policy not in ("allow", "forbid"):
+        raise disp.DispatchError(
+            "question_policy deve ser 'allow' ou 'forbid'")
+    if question_auto_answer == "bounded" and question_policy != "allow":
+        raise disp.DispatchError(
+            "question_auto_answer=bounded exige question_policy='allow'")
     config = load_config(state_path, config_file)
     default_model_ref = _configured_default_model_ref(state_path)
     items = load_backlog(backlog_path)
@@ -769,11 +961,61 @@ def propose_next(*, backlog_path: str, state_path: str,
             item=item, source=source)
     paths = paths or (source or {}).get("paths") or \
         _full_paths(item, worktree)
-    if not paths:
+    if not paths and not guided:
         return escalate(
             f"paths do item {item['id']} são parciais/ambíguos no "
             "backlog; informe --paths fechados para não adivinhar "
             "escopo", item=item, source=source)
+    if not paths and guided:
+        paths = ["android/app/src/androidTest"]
+    if guided:
+        if source is not None:
+            return escalate(
+                "missão guiada não encadeia receita a partir de missão "
+                "anterior; inicie pelo item do backlog", item=item,
+                source=source)
+        agent = "A"
+        cycle_id = _next_cycle_id(item["id"], state)
+        step = 1
+        cycle_worktree = worktree
+        if seat_worktrees:
+            try:
+                cycle_worktree = seat_worktrees_mod.allocate_cycle_worktree(
+                    repo=worktree, state_path=state_path,
+                    cycle_id=cycle_id, workers=workers)
+            except seat_worktrees_mod.SeatWorktreeError as exc:
+                return escalate(str(exc), item=item, source=source)
+        try:
+            mission = build_guided_mission(
+                item=item, agent=agent, worktree=cycle_worktree,
+                paths=list(paths), cycle_id=cycle_id, step=step,
+                state=state, queue_dir=queue_dir,
+                default_model_ref=default_model_ref,
+                question_policy=question_policy,
+                question_auto_answer=question_auto_answer)
+            disp.validate_mission(dict(mission))
+        except (disp.DispatchError, OSError, ValueError) as exc:
+            if seat_worktrees:
+                try:
+                    seat_worktrees_mod.release_cycle_seat(
+                        state_path, cycle_id)
+                except Exception:
+                    pass
+            return escalate(str(exc), item=item, source=source)
+        proposal_id = hashlib.sha256(json.dumps(
+            {"source": source_mission_id, "item": item["id"],
+             "stage": GUIDED_STAGE, "guided": True,
+             "result_sha256": hashlib.sha256(
+                 (result_text or "").encode()).hexdigest()},
+            sort_keys=True).encode()).hexdigest()[:16]
+        return {"mode": "coordinator", "action": "propose",
+                "proposal_id": proposal_id, "item_id": item["id"],
+                "stage": GUIDED_STAGE, "agent": agent, "cycle_id": cycle_id,
+                "step": step, "source_mission_id": source_mission_id,
+                "mission": mission, "posts": 0, "enqueued": False,
+                "reason": "proposta guiada gerada; enfileirar exige "
+                          "aprovação (--approve-proposal) ou auto_enqueue "
+                          "ligado pelo mantenedor"}
     if source is None:
         stage = "diagnostico"
         agent = "A"
@@ -861,6 +1103,7 @@ def propose_next(*, backlog_path: str, state_path: str,
             paths=list(paths), source=source, result_text=result_text,
             cycle_id=cycle_id, step=step, state=state, queue_dir=queue_dir,
             default_model_ref=default_model_ref,
+            question_policy=question_policy,
             question_auto_answer=question_auto_answer,
             execution_profile=execution_profile)
         if stage in ("implementacao", "correcao"):
@@ -1400,11 +1643,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--auto-enqueue", action="store_true",
                         help="enfileira a proposta gerada; exige "
                              "coordinator.json com auto_enqueue=true")
+    parser.add_argument("--guided", action="store_true",
+                        help="cria missão guiada em aparelho real (A34) "
+                             "com perguntas ao vivo (question_policy="
+                             "allow, question_auto_answer=off)")
+    parser.add_argument("--question-policy",
+                        choices=("allow", "forbid"), default=None,
+                        help="política de perguntas da missão proposta "
+                             "(default forbid; allow exige opt-in "
+                             "explícito; omitida com "
+                             "--question-auto-answer bounded implica "
+                             "allow)")
     parser.add_argument("--question-auto-answer",
                         choices=("off", "bounded"), default="off",
                         help="AUTO-12: opt-in de resposta automática "
                              "limitada para a missão proposta "
-                             "(default off)")
+                             "(default off; exige question_policy=allow "
+                             "ou política omitida)")
     parser.add_argument("--execution-profile",
                         choices=EXECUTION_PROFILES, default=None,
                         help="perfil de execução derivado dos paths "
@@ -1425,6 +1680,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seat_worktrees=args.seat_worktrees,
                 workers=args.workers,
                 question_auto_answer=args.question_auto_answer,
+                question_policy=args.question_policy,
+                guided=args.guided,
                 execution_profile=args.execution_profile)
             write_proposal(args.state, result)
             if args.auto_enqueue:
