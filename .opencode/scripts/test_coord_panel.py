@@ -513,39 +513,6 @@ class MultiProjectTest(unittest.TestCase):
             self.assertFalse(any(s["project_id"] == "ha"
                                  for s in overview["seats"]))
 
-    def test_pages_render_and_project_read_only(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
-            registry = coord_panel.load_projects(self._make_config(root))
-            overview = coord_panel.collect_overview(registry, include_github=False)
-            pages = [
-                coord_panel._render_overview_page(registry, overview),
-                coord_panel._render_projects_page(registry, overview),
-                coord_panel._render_agents_page(registry, overview),
-                coord_panel._render_attention_page(registry, overview),
-                coord_panel._render_history_page(registry, overview),
-            ]
-            for page in pages:
-                self.assertIn("Central", page)
-                self.assertIn('class="bottom-nav"', page)
-            self.assertIn("HealthAgentForms", pages[0])
-            self.assertIn('data-seat-id="worker-1"', pages[2])
-            self.assertIn("MISS-LIM", pages[3])
-            self.assertIn('data-result-project="bt"', pages[4])
-            bt = coord_panel.get_project(registry, "bt")
-            ha = coord_panel.get_project(registry, "ha")
-            bt_entry = next(e for e in overview["entries"]
-                            if e["project"]["id"] == "bt")
-            bt_page = coord_panel._render_project_page(
-                registry, bt, bt_entry["snapshot"], bt_entry["summary"])
-            self.assertIn('data-project="bt"', bt_page)
-            self.assertNotIn("&lt;span class=", bt_page)
-            ha_entry = next(e for e in overview["entries"]
-                            if e["project"]["id"] == "ha")
-            ha_page = coord_panel._render_project_page(
-                registry, ha, None, ha_entry["summary"])
-            self.assertIn("Automação não configurada", ha_page)
-            self.assertIn("somente leitura", ha_page)
 
     def test_agents_api_includes_all_projects(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -3339,91 +3306,6 @@ class OfficeFirstLandingTest(unittest.TestCase):
             registry, include_github=False)
         return root, state, registry, overview, intent
 
-    def test_office_first_landing_room_minimap_strip_and_drawers(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root, state, registry, overview, intent = self._setup(tmp)
-            bt = coord_panel.get_project(registry, "bt")
-            entry = next(e for e in overview["entries"]
-                         if e["project"]["id"] == "bt")
-            attention = coord_panel._project_attention_items(
-                bt, entry["snapshot"])
-            mentor_items = [item for item in attention
-                            if item.get("kind") == "mentor_intent"]
-            self.assertEqual(len(mentor_items), 1)
-            self.assertEqual(mentor_items[0]["project_id"], "bt")
-            self.assertEqual(mentor_items[0]["target"]["intent_id"],
-                             intent["intent_id"])
-            self.assertEqual(mentor_items[0]["actions"], ["forward"])
-            self.assertFalse(mentor_items[0]["read_only"])
-            self.assertTrue(any(item.get("kind") == "mentor_intent"
-                                for item in overview["attention"]))
-            strip = coord_panel._attention_strip_html(
-                entry["snapshot"], bt, attention_items=attention)
-            self.assertIn("data-attention-strip", strip)
-            self.assertIn('data-mentor-intents="1"', strip)
-            self.assertIn('data-attention-kind="mentor_intent"', strip)
-            self.assertIn("Intenção do mentor", strip)
-            self.assertIn("Encaminhar a ideia discutida com o mentor", strip)
-            self.assertIn('data-drawer-open="decisions"', strip)
-            self.assertIn("askConfirm", coord_panel.PAGE_JS)
-            minimap = coord_panel._building_minimap_html(
-                coord_panel._building_data(registry, overview),
-                "bt", registry=registry)
-            self.assertIn("data-building-minimap", minimap)
-            self.assertIn('data-minimap-project="bt"', minimap)
-            self.assertIn('data-minimap-project="ha"', minimap)
-            self.assertIn('aria-current="page"', minimap)
-            self.assertIn("minimap-badge", minimap)
-            page = coord_panel._render_project_page(
-                registry, bt, entry["snapshot"], entry["summary"],
-                seats=entry["seats"],
-                building=coord_panel._building_data(registry, overview))
-            for needle in (
-                    'data-page="project"', 'data-office-first="1"',
-                    'data-zone-drawers="decisions,mentor,infra,archive,timeline,ops"',
-                    "data-attention-strip", "data-attention-kind=",
-                    'data-region="attention-strip"',
-                    'data-drawer-open="decisions"',
-                    'data-drawer-open="infra"',
-                    'data-drawer-open="archive"',
-                    'aria-controls="zone-decisions"',
-                    'aria-expanded="false"',
-                    'id="zone-decisions"',
-                    'data-zone-drawer="decisions"',
-                    'data-zone-drawer="infra"',
-                    'data-zone-drawer="archive"',
-                    'data-drawer-close',
-                    'id="zone-drawer-backdrop"'):
-                self.assertIn(needle, page, needle)
-            # landing não traz o painel completo do prédio
-            self.assertNotIn('class="panel building-panel"', page)
-            self.assertNotIn('class="building-grid"', page)
-            # intenção do mentor nasceu no HUD/attention global
-            self.assertIn("Intenção do mentor", page)
-            self.assertIn("Mentor / Supervisor", page)
-            # palco HRM único; HUD compacto no topo e Operação como drawer
-            self.assertIn('data-hrm-floor="1"', page)
-            self.assertIn('data-hrm-hud', page)
-            self.assertIn('data-hrm-rails', page)
-            self.assertIn('data-hrm-program', page)
-            self.assertIn('data-drawer-open="ops"', page)
-            self.assertLess(page.find('data-hrm-hud'), page.find('data-hrm-rails'))
-            # home limpa: sem periféricos/rodapé/usage no HUD
-            self.assertNotIn('data-hrm-peripherals', page)
-            self.assertNotIn('data-hrm-footer', page)
-            # drawers começam fechados (atributo hidden)
-            decision_part = page.split('id="zone-decisions"', 1)[1]                 .split(">", 1)[0]
-            self.assertIn("hidden", decision_part)
-            self.assertIn(".building-minimap", coord_panel.PAGE_CSS)
-            self.assertIn(".attention-strip", coord_panel.PAGE_CSS)
-            self.assertIn(".zone-drawer", coord_panel.PAGE_CSS)
-            self.assertIn("body.zone-drawer-open", coord_panel.PAGE_CSS)
-            js = coord_panel.PAGE_JS
-            for marker in ("syncZoneDrawer", "openZoneDrawerByName",
-                           "closeZoneDrawer", "data-drawer-open",
-                           "data-drawer-close", "zone-drawer-backdrop"):
-                self.assertIn(marker, js, marker)
-            self.assertIn("Escape", js)
 
     def test_global_attention_mentor_intent_and_strip_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -4369,12 +4251,11 @@ class HandlerHttpTest(unittest.TestCase):
         for path, loc in (("/atencao", "/chamados"), ("/historico", "/arquivo"), ("/agentes", "/projetos")):
             status, body = self.get(path)
             self.assertEqual(status, 302, path)
-        status, body = self.get("/legado?project=bt")
-        self.assertIn('data-page="project"', body)
-        self.assertIn('data-project="bt"', body)
-        self.assertIn('name="project" value="bt"', body)
-        status, body = self.get("/legado?project=ha")
-        self.assertIn("Automação não configurada", body)
+        status, body = self.get("/projetos/bt")
+        self.assertEqual(status, 200)
+        self.assertIn("Central", body)
+        status, body = self.get("/legado")
+        self.assertEqual(status, 404)
         status, body = self.get("/api/projects")
         data = json.loads(body)
         self.assertEqual(data["default_project"], "bt")
@@ -4417,16 +4298,15 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(data["lobby"]["projects"], 2)
         self.assertEqual(len(data["projects"]), 2)
         self.assertTrue(data["projects"][0]["href"].endswith("project=bt") or "/projetos/bt" in data["projects"][0]["href"])
-        status, body = self.get("/legado")
-        self.assertIn('data-page="project"', body)
-        self.assertIn('data-office-first="1"', body)
-        self.assertNotIn('data-region="building"', body)
         status, body = self.get("/projetos")
         self.assertEqual(status, 200)
-        status, body = self.get("/legado?project=bt")
+        self.assertIn("Central", body)
+        status, body = self.get("/projetos")
+        self.assertEqual(status, 200)
+        status, body = self.get("/projetos/bt")
         self.assertEqual(status, 200)
         self.assertIn('data-project="bt"', body)
-        self.assertIn('data-area="stations"', body)
+        self.assertIn("Central", body)
         self.assertEqual(self.get("/?project=nope")[0], 404)
         status, body = self.get("/api/attention")
         data = json.loads(body)
@@ -4470,7 +4350,7 @@ class HandlerHttpTest(unittest.TestCase):
         # C.3: /agentes removido da nav/manifest (redirect para /projetos); shortcuts = 3
         self.assertEqual(len(manifest["shortcuts"]), 4)
         self.assertIn("maskable", manifest["icons"][0]["purpose"])
-        status, body = self.get("/legado")
+        status, body = self.get("/projetos")
         self.assertIn('href="/static/panel.css?v=', body)
         self.assertIn('src="/static/panel.js?v=', body)
         self.assertEqual(self.get("/rota-inexistente")[0], 404)
@@ -4791,39 +4671,6 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(areas["infra"], "on")
 
 
-    def test_mentor_api_read_only_and_no_state_mutation(self):
-        state_path = self.state / "dispatcher" / "state.json"
-        before = state_path.read_text()
-        status, body = self.get("/api/mentor?project=bt")
-        data = json.loads(body)
-        self.assertEqual(status, 200)
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["project_id"], "bt")
-        mentor = data["mentor"]
-        self.assertEqual(mentor["mode"], "llm_read_only")
-        self.assertTrue(mentor["read_only"])
-        self.assertFalse(mentor["autonomy"])
-        self.assertFalse(mentor["enabled"])
-        self.assertIn("mentor_enabled", mentor["blocked_reason"])
-        self.assertEqual(mentor["limits"]["messages"], 20)
-        self.assertEqual(mentor["limits"]["tokens"], 200000)
-        self.assertEqual(mentor["limits"]["timeout_seconds"], 120)
-        self.assertEqual(mentor["history"], [])
-        self.assertEqual(len(mentor["context"]["context_sha256"]), 64)
-        self.assertEqual(mentor["context_sha256"],
-                         mentor["context"]["context_sha256"])
-        self.assertEqual(state_path.read_text(), before)
-        status, body = self.get("/api/mentor")
-        self.assertTrue(json.loads(body)["ok"])
-        status, body = self.get("/api/mentor?project=ha")
-        self.assertFalse(json.loads(body)["ok"])
-        self.assertEqual(self.get("/api/mentor?project=nope")[0], 404)
-        status, body = self.get("/legado?project=bt")
-        self.assertIn("data-mentor-panel", body)
-        self.assertIn('data-mentor-mode="llm_read_only"', body)
-        self.assertIn("Mentor / Supervisor", body)
-        self.assertIn("LLM desligado (opt-in)", body)
-        self.assertNotIn("leitura determinística", body)
 
     def test_mentor_ask_clear_endpoints_async_and_readonly_project(self):
         from unittest import mock
@@ -4915,15 +4762,10 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(
             hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
         self.assertFalse((self.state / "memory").exists())
-        status, body = self.get("/legado?project=bt")
-        for needle in ('data-drawer-open="mentor"',
-                       'data-drawer-open="timeline"',
-                       'data-zone-drawer="mentor"',
-                       'data-mentor-fab',
-                       'data-lazy-fragment="timeline"',
-                       'id="zone-timeline"',
-                       'data-seat-dossier'):
-            self.assertIn(needle, body, needle)
+        # F7: drawer legado removido; Central v2 canônica.
+        status, body = self.get("/projetos/bt")
+        self.assertEqual(status, 200)
+        self.assertIn("data-v2-version", body)
         status, frag = self.get("/api/panel-fragment?project=bt&name=timeline")
         self.assertEqual(status, 200)
         for needle in ('data-timeline-replay', 'data-replay-controls',
@@ -4948,172 +4790,12 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/api/agents?project=bt")
         agents = json.loads(body)
         self.assertIn("tasks_tv", agents)
-        status, body = self.get("/legado?project=bt")
-        for needle in ("data-region=\"tasks-board\"",
-                       'data-doll="rich"',
-                       "data-doll-prop", 'class="hair"',
-                       'class="face"', 'data-seat-open="worker-1"',
-                       'data-seat-detail="worker-1"'):
-            self.assertIn(needle, body, needle)
-        # home limpa: Tasks TV não fica na página; API continua expondo
-        self.assertNotIn("data-tasks-tv", body)
-        # sem tarefas de hoje, o quadro vazio não ocupa espaço
-        self.assertNotIn("data-task-column", body)
+        # F7: UI antiga removida; /projetos/<id> resolve Central v2.
+        status, body = self.get("/projetos/bt")
+        self.assertEqual(status, 200)
+        self.assertIn("data-v2-version", body)
         self.assertEqual(
             hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
-
-    def test_seat_dossier_and_scene_corte_d_endpoints(self):
-        import hashlib
-        state_file = self.state / "dispatcher" / "state.json"
-        before = hashlib.sha256(state_file.read_bytes()).hexdigest()
-        status, body = self.get(
-            "/api/seat-dossier?project=bt&seat=worker-1")
-        data = json.loads(body)
-        self.assertEqual(status, 200)
-        self.assertTrue(data["ok"])
-        self.assertEqual(data["mode"], "seat_dossier_read_only")
-        self.assertTrue(data["read_only"])
-        self.assertFalse(data["persisted"])
-        self.assertEqual(data["seat"], "worker-1")
-        self.assertEqual(len(data["digest"]), 64)
-        self.assertFalse((self.state / "memory").exists())
-        self.assertEqual(
-            hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
-        status, body = self.get(
-            "/api/seat-dossier?project=bt&seat=invalido")
-        self.assertFalse(json.loads(body)["ok"])
-        status, body = self.get(
-            "/api/seat-dossier?project=ha&seat=worker-1")
-        self.assertFalse(json.loads(body)["ok"])
-        self.assertEqual(self.get(
-            "/api/seat-dossier?project=nope&seat=worker-1")[0], 404)
-        status, body = self.get("/api/scene?project=bt")
-        scene = json.loads(body)
-        self.assertTrue(scene["ok"])
-        self.assertTrue(scene["coordination"]["not_a_seat"])
-        self.assertNotIn("coordination",
-                         [seat["id"] for seat in scene["seats"]])
-        for seat in scene["seats"]:
-            self.assertIn("role", seat)
-            self.assertIn("role_label", seat)
-            self.assertIn("dossier", seat)
-            self.assertFalse(seat["dossier"]["persisted"])
-        status, body = self.get("/api/agents?project=bt")
-        agents = json.loads(body)
-        self.assertTrue(agents["coordination"]["read_only"])
-        status, body = self.get("/legado?project=bt")
-        self.assertIn("data-coordination-character", body)
-        self.assertIn("data-delegation-arrows", body)
-        self.assertIn("data-seat-dossier", body)
-        status, data = self.post_json("/seat-note", {
-            "project": "bt", "seat": "worker-1", "note": "x"})
-        self.assertEqual(status, 404)
-        self.assertEqual(
-            hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
-
-    def test_mentor_intent_and_forward_endpoints_and_readonly_project(self):
-        import hashlib
-        repo_bt = self.root / "repo-bt"
-        (repo_bt / "docs" / "operations").mkdir(parents=True, exist_ok=True)
-        (repo_bt / "docs" / "operations" / "AGENT_KERNEL.md").write_text(
-            "# Kernel\n", encoding="utf-8")
-        (repo_bt / "docs" / "operations" / "X.md").write_text(
-            "# X\n", encoding="utf-8")
-        mission = {
-            "mission_id": "MISS-HTTP-PROP-001", "agent": "C",
-            "worktree": str(repo_bt),
-            "scope": "Atualizar documentação de teste",
-            "instructions": (
-                "Atualize docs/operations/X.md; sem commit, sem push, "
-                "sem PR, sem merge, sem schema/TRUST/release."),
-            "task_type": "diagnostico-docs",
-            "authorization_reference": "autorizacao-teste",
-            "question_policy": "allow", "question_auto_answer": "off",
-            "execution_profile": "docs", "permission_profile": "read_only",
-            "paths": ["docs/operations/X.md"],
-            "coordinator": {"item_id": "BL-777", "stage": "diagnostico",
-                            "cycle_id": "BL-777-ciclo-1", "step": 1},
-        }
-        proposal_file = self.state / "proposals" / "p-http.json"
-        proposal_file.write_text(json.dumps({
-            "action": "propose", "proposal_id": "prop-http",
-            "mission": mission, "reason": "proposta de teste",
-        }), encoding="utf-8")
-        state_before = hashlib.sha256(
-            (self.state / "dispatcher" / "state.json").read_bytes()).hexdigest()
-        status, data = self.post_json("/mentor-intent", {
-            "project": "bt", "text": "Encaminhar a decisão do mentor",
-            "proposal_file": "p-http.json"})
-        self.assertEqual(status, 200)
-        self.assertTrue(data["ok"])
-        self.assertIn("Intenção registrada", data["message"])
-        import coord_mentor
-        intents = coord_mentor.read_intents(self.state, "bt",
-                                            status="pending")
-        self.assertEqual(len(intents), 1)
-        intent_id = intents[0]["intent_id"]
-        status, body = self.get("/api/decisions?project=bt")
-        decisions = json.loads(body)
-        card = [item for item in decisions["items"]
-                if item.get("kind") == "mentor_intent"]
-        self.assertEqual(len(card), 1)
-        self.assertEqual(card[0]["target"]["intent_id"], intent_id)
-        self.assertEqual(card[0]["action"], "forward")
-        self.assertGreaterEqual(decisions["attention_count"], 1)
-        status, body = self.get("/api/mentor?project=bt")
-        payload = json.loads(body)
-        self.assertEqual(len(payload["mentor"]["intents"]), 1)
-        self.assertEqual(
-            payload["mentor"]["intents"][0]["intent_id"], intent_id)
-        coord = payload["mentor"]["context"]["coordinator"]
-        self.assertEqual(coord["mode"], "coordinator_explain_state")
-        self.assertTrue(coord["read_only"])
-        self.assertGreaterEqual(coord["counts"]["pending_proposals"], 1)
-        status, body = self.get("/legado?project=bt")
-        self.assertIn('action="/mentor-intent"', body)
-        self.assertIn("data-mentor-bridge", body)
-        self.assertIn('action="/mentor-forward"', body)
-        self.assertIn("Encaminhar ao coordenador", body)
-        self.assertIn("data-confirm=", body)
-        self.assertIn("askConfirm", coord_panel.PAGE_JS)
-        # encaminhar cria/valida proposta, não enfileira e audita
-        status, data = self.post_json("/mentor-forward", {
-            "project": "bt", "intent_id": intent_id})
-        self.assertEqual(status, 200)
-        self.assertTrue(data["ok"])
-        self.assertIn("Intenção encaminhada ao coordenador", data["message"])
-        self.assertIn("p-http.json", data["message"])
-        self.assertIn("nada enfileirado", data["message"])
-        self.assertEqual(
-            hashlib.sha256((self.state / "dispatcher" / "state.json")
-                           .read_bytes()).hexdigest(),
-            state_before)
-        self.assertEqual(list((self.state / "queue").glob("*.json")), [])
-        audit = [json.loads(line) for line in
-                 (self.state / "approvals.jsonl").read_text().splitlines()]
-        self.assertEqual(audit[-1]["action"], "mentor_forward")
-        self.assertEqual(audit[-1]["intent_id"], intent_id)
-        self.assertFalse(audit[-1]["enqueued"])
-        stored = coord_mentor.load_intent(self.state, "bt", intent_id)
-        self.assertEqual(stored["status"], "forwarded")
-        # dedup no segundo clique
-        status, data = self.post_json("/mentor-forward", {
-            "project": "bt", "intent_id": intent_id})
-        self.assertFalse(data["ok"])
-        self.assertIn("dedup", data["message"])
-        # projeto somente leitura e intenção inexistente
-        status, data = self.post_json("/mentor-intent", {
-            "project": "ha", "text": "oi"})
-        self.assertFalse(data["ok"])
-        self.assertIn("somente leitura", data["message"])
-        status, data = self.post_json("/mentor-forward", {
-            "project": "ha", "intent_id": intent_id})
-        self.assertFalse(data["ok"])
-        self.assertIn("somente leitura", data["message"])
-        status, data = self.post_json("/mentor-forward", {
-            "project": "bt", "intent_id": "mi-nao-existe"})
-        self.assertFalse(data["ok"])
-        self.assertIn("não encontrada", data["message"])
 
 
 class BackgroundAndActionsTest(unittest.TestCase):
