@@ -100,9 +100,59 @@ Correções de compatibilidade feitas nesta branch durante a prova:
   (`coordinator_auto_answer` ausente, `watcher_* = false`, limites
   `80 / 5.000.000 / 0,5`).
 
-## 4. Pendência residual
+## 4. Prova de `device-install` e `device-instrumented` (continuação)
 
-AUTO-18 permanece em aberto apenas para a prova real de `device-install` e
-`device-instrumented`: requer APK debug com `versionCode >= 84` (decisão de
-versão do mantenedor) ou aparelho sem versão instalada mais nova. Todo o
-restante da prova de campo foi concluído.
+O mantenedor autorizou subir o `versionCode` em 01/01/2027. Neste ciclo a
+branch `proof/a34-install-instrumented-20270101` alterou
+`android/app/build.gradle` de `versionCode 82` para `85` (acima do 84
+instalado no A34; `syncBeta` permaneceu 81) e corrigiu mais dois pontos do
+`safe-instrument`/preflight com SDK 37:
+
+- `qa-common.sh`: `qa_apk_package`, `qa_apk_version_code`,
+  `qa_apk_target_package`, `qa_apk_instrumentation_runner` e
+  `qa_installed_version_code` deixaram de usar `awk ... exit`/`head -1`
+  em pipes (SIGPIPE 141 com `set -o pipefail`); o parse do `apksigner` 37
+  também usa `awk` sem saída antecipada. Antes disso o preflight morria
+  com rc 141 antes de imprimir qualquer linha.
+
+### Builds com versionCode 85 (gate real)
+
+| Perfil | Resultado | Tempo | Artefato/SHA-256 |
+|---|---|---|---|
+| `apk` | rc=0, BUILD SUCCESSFUL | 52s (incremental) | `app-publicApp-debug.apk` v85, 117427811 B, `fa9181ad57446b7c6ec6502e1e77afd7b070d2430fe27e8ce99d27e97c9556d3` |
+| `apk-test` | rc=0, BUILD SUCCESSFUL | 19s | `app-publicApp-debug-androidTest.apk` 1227748 B, `9e3adec60884b36c0b667aadd3b5d7a4c34c8291d90609274581636b16700fd9` |
+
+Logs: `/tmp/opencode/a34-build-apk-v85.log`,
+`/tmp/opencode/a34-build-apk-test-v85.log`.
+
+### Device gate real no A34
+
+- **`device-install`** rc=0:
+  `DEVICE_RESULTS=~/.local/state/better-talker/device-results/20270101-122505-82227-device-install`.
+  Preflight OK (debug cert, A34 permitido, pacote
+  `com.bettertalker.app.debug` v85); `adb install -r --no-streaming`
+  retornou `Success` (1 file pushed, 15.7s); versão instalada confirmada
+  `versionCode=85`; dados preservados.
+- **`device-instrumented`** rc=0/PASS:
+  `DEVICE_RESULTS=~/.local/state/better-talker/device-results/20270101-122612-85089-device-instrumented`.
+  Classe `com.bettertalker.app.DecisionMemoryRoomTest` (Room em memória,
+  sem Espresso): preflight OK com banco consistente app parado
+  (`notes=5`, `passages=31118`, `integrity=ok`, WAL), 1 prefs, IME
+  SwiftKey; `OK (9 tests)` em 0,456s; pós-condições de banco/prefs/
+  publicações inalteradas; cleanup restaurou IME e relançou o app;
+  `== PASS` em 29s totais.
+- Tentativa anterior com `HubCurrentNoteLandscapeTest` (Compose/Espresso)
+  retornou rc=73 (4 falhas) por incompatibilidade do Espresso com o
+  Android 17/SDK 37 (`NoSuchMethodException:
+  android.hardware.input.InputManager.getInstance[]`), não pelo gate;
+  evidência em `device-results/20270101-122530-83153-device-instrumented`.
+  O cleanup seguro rodou e o teste Room passou em seguida. Fica como
+  observação de compatibilidade de testes Compose/Espresso no aparelho
+  SDK 37, sem relação com os gates de build/dispositivo.
+
+## 5. Pendência residual
+
+Nenhuma para AUTO-17/18/19/20. Os quatro itens foram provados em campo
+nesta data; `AUTO-18` fechou com `device-observe`, `device-install` e
+`device-instrumented` reais no A34. O `versionCode` 85 e os fixes de
+`qa-common.sh` seguem neste PR de prova para revisão/merge.

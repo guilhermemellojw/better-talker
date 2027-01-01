@@ -191,7 +191,7 @@ nenhum PR aberto parado sem item correspondente neste backlog.
 | 6 | AUTO-6 P57 supervisor conversacional/mentor | automação | P2 | adiado (após retorno ao app) |
 | 7 | AUTO-12 resposta automática limitada de perguntas | automação | P2 | concluído (PR #200 mergeado; AUTO-12 desligado) |
 | 8 | AUTO-17 build gate: `test`/`apk`/`apk-test` com perfis fixos | automação | P1 | concluído (prova real 01/01/2027) |
-| 9 | AUTO-18 device gate A34: install/observe/instrumented | automação | P1 | em-ciclo (observe real; install/instrumented aguardam APK ≥84) |
+| 9 | AUTO-18 device gate A34: install/observe/instrumented | automação | P1 | concluído (prova real 01/01/2027) |
 | 10 | AUTO-19 missão guiada Nível 1 (perguntas ao vivo) | automação | P1 | concluído (prova guiada 01/01/2027) |
 | 11 | AUTO-20 prova guiada no A34 (campo) | automação | P1 | concluído (relatório 01/01/2027) |
 
@@ -772,16 +772,26 @@ de estado (seção própria abaixo).
   lock, install/observe/instrumented com mock); **prova real em
   01/01/2027:** `device-observe` executado pelo worker guiado no A34
   (`SM-A346M`, SDK 37, pacote debug presente, screenshot/UI/logcat em
-  `device-results/20270101-121611-61296-device-observe`). O fix de foco
-  Android 17/retry e o parse do `apksigner` 37 (`qa-common.sh`) estão
-  neste PR de prova. `device-install`/`device-instrumented` reais
-  ficaram bloqueados porque o APK local tem versionCode 82 e o A34 tem
-  84 instalado (`safe-instrument.sh` recusa downgrade, exit 65).
-- **Estado/próxima ação:** `em-ciclo` — falta a prova real de
-  `device-install`/`device-instrumented` com APK debug `versionCode >= 84`
-  (decisão de versão do mantenedor) ou aparelho sem versão mais nova.
+  `device-results/20270101-121611-61296-device-observe`); com o
+  `versionCode` 85 autorizado pelo mantenedor (build gate incremental
+  `apk` 52s / `apk-test` 19s), `device-install` real rc=0
+  (`device-results/20270101-122505-82227-device-install`, APK debug
+  `fa9181ad…` instalado com sucesso) e `device-instrumented` real
+  rc=0/PASS em `DecisionMemoryRoomTest` (9 testes, 29s,
+  `device-results/20270101-122612-85089-device-instrumented`, banco
+  íntegro notes=5/passages=31118, prefs iguais, IME restaurado). O
+  `HubCurrentNoteLandscapeTest` falhou antes por incompatibilidade
+  Espresso×Android 17 (`NoSuchMethodException InputManager.getInstance`),
+  não pelo gate; o cleanup seguro rodou e o teste Room passou em
+  seguida. Detalhes e hashes em
+  `docs/reports/2027-01-01-a34-guided-proof.md`.
+- **Estado/próxima ação:** `concluído` em 01/01/2027 — `device-observe`,
+  `device-install` e `device-instrumented` reais provados no A34; os
+  fixes de foco/retry, `apksigner` 37/SIGPIPE (`qa-common.sh`) e o
+  `versionCode` 85 estão neste PR de prova.
 - **Decisão de Guilherme:** A34 autorizado via device gate sem marcador
-  rígido; uma execução por vez; só o merge.
+  rígido; uma execução por vez; `versionCode` 85 autorizado em
+  01/01/2027; só o merge.
 
 ---
 
