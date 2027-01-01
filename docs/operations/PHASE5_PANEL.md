@@ -665,3 +665,16 @@ Rota experimental **`GET /missoes?project=<id>`** (default = projeto atual; `?q=
 - **Pausada:** banner PAUSADA + fila visível + “Ligar a central” reutilizando **a mesma função/POST `/resume` com confirmação única do F2** (`onClickF2`/`postV2Form`). Sucesso/erro/HOLD/anti-duplo-POST usam o mesmo componente compartilhado.
 - **Refresh/preservação:** 8s via `GET /missoes?project=...&q=...`, pausa em `document.hidden`, offline congela última cena; `canonical_chamados`, animações F1.1 da Central e `/chamados` + Briefing (F2) preservados.
 - **Inventário/testes/evidência:** `INVENTORY["get_routes"]["/missoes"]` e `INVENTORY["missoes"]` com teste de drift. `test_coord_panel_v2.py` passou a **83 testes** (19 novos F3 + 64 anteriores). CDP em fixtures `all`, `success`, `error`, `hold`, `paused`, `empty`, `readerr`: 7 faixas (1920×1080, 1366×768, 1024×640, 976×1080, 900×600, 390×844, 360×640) sem overflow/clipping/alvos <44px/console errors; 4 visões de grupo em 1366×768 e 390×844; busca `MISS-LIM` em 2 toques; ficha com foco/Esc/retorno; Descartar exige confirmação forte (0 POST ao cancelar); Retomar com 1 POST (sucesso 2→1 e Atenção 1→0 + toast/diário, erro real mantém cartão, HOLD com GET de reconciliação e sem reenvio); pausada/vazio/erro-leitura; regressão F2 (`/chamados#...` abre briefing) e F1.1 (Central com animações intactas).
+
+## Painel v2 — F4 `ux/panel-v2-arquivo` (Arquivo global, 2027-01-01)
+
+Rota experimental **`GET /arquivo`** (global, todas as bases; filtros server-side por query: `project`, `period=today|7days|all`, `kind`, `agent`, `mission`, `q`, `all=1` para entregas). Sem POST/escrita.
+
+- **Linha do tempo:** eventos reais de `_timeline_events` (state/results/proposals/approvals.jsonl) mesclados entre bases, mais-recente-primeiro, agrupados por dia; ícone por tipo (despacho/veredito/proposta/aprovação/estado/erro/resultado), título, detalhe curto (truncate + title), hora real (`—` quando ausente, nunca inventada), link para missão (`/missoes?project=&q=`). Limite 80 com aviso explícito de truncamento.
+- **Replay:** controles `data-replay-prev/play/next/counter/detail` e itens `data-timeline-event-index/title/detail/kind` preservados (contrato do drawer legado); Anterior/Próximo/Reproduzir destacam o evento atual; sem POST.
+- **Entregas:** reuso de `_collect_results`/`_history_summary` (tabela com data/hora real, base, missão, resumo, veredito pill, link `.md` via `/api/result`), 20 + “Ver mais” (`all=1`) preservando filtros; `/historico` legado intacto.
+- **Estados:** vazio “Nada registrado ainda.”; erro de leitura por base = fallback explícito marcado (`data-archive-read-error`), sem dados inventados; global (sem projeto não se aplica).
+- **A11y/mobile:** itens empilhados em mobile (sem tabela larga/scroll horizontal), alvos ≥44px, foco visível, Esc não quebra controles.
+- **Preservado:** Central F1.1, Chamados F2, Missões F3, `canonical_chamados`, refresh 8s pausado em `document.hidden` nas páginas que já atualizam, FAB Mentor intacto.
+
+Validação: 11 suítes + `test_coord_panel_v2.py` (96). CDP 7 faixas sem overflow/clipping, alvos ≥44px, zero POST; filtros/replay/truncamento/entregas evidenciados.

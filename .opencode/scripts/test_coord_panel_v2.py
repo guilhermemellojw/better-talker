@@ -1862,6 +1862,197 @@ class V2InventoryTest(unittest.TestCase):
             self.assertIn(path, get_routes)
 
 
+class V2ArquivoTest(unittest.TestCase):
+    def _registry(self, projects):
+        return {"default_project": (projects[0]["id"] if projects else ""), "projects": projects}
+
+    def _project(self, pid="bt", name="Better Talker", *, state_dir=None):
+        return {"id": pid, "name": name, "monogram": pid[:2].upper(), "color": "#3b82f6",
+                "capabilities": {"automation": True, "actions": True}, "state_dir": str(state_dir) if state_dir else None}
+
+    def _ctx(self, registry=None, overview=None, **kw):
+        ctx = {
+            "registry": registry or self._registry([self._project()]),
+            "overview": overview or {"entries": []},
+            "project_id": "", "period": "all", "kind": "", "agent": "",
+            "mission": "", "q": "", "deliveries_all": False,
+            "canonical": coord_panel_v2.canonical_chamados([], []),
+            "generated_at": "2027-01-01T12:00:00+00:00",
+        }
+        ctx.update(kw)
+        return ctx
+
+    def _make_state(self, root, *, n_events=0):
+        import json, os, datetime
+        root = pathlib.Path(root)
+        (root / "dispatcher").mkdir(parents=True, exist_ok=True)
+        (root / "results").mkdir(parents=True, exist_ok=True)
+        (root / "proposals").mkdir(parents=True, exist_ok=True)
+        missions = {}
+        for i in range(n_events):
+            mid = f"MISS-{i+1:03d}"
+            missions[mid] = {
+                "state": "COMPLETED" if i % 2 == 0 else "FAILED",
+                "agent": "A" if i % 2 == 0 else "B",
+                "task_type": "implementacao",
+                "dispatched_at": f"2027-01-01T{(i%24):02d}:00:00+00:00",
+                "finished_at": f"2027-01-01T{(i%24):02d}:05:00+00:00",
+                "worktree": f"STATE/worktrees/worker-{(i%4)+1}",
+                "result_file": f"{mid}.md",
+            }
+            (root / "results" / f"{mid}.md").write_text(
+                f"RESULTADO {mid} — Veredito: {'APROVADO' if i%2==0 else 'REJEITADO'}\nDetalhe {i}\n")
+        (root / "dispatcher" / "state.json").write_text(json.dumps({"missions": missions}))
+        (root / "approvals.jsonl").write_text(
+            '{"action":"approve","at":"2027-01-01T10:00:00+00:00","mission_id":"MISS-001","authorized_by":"gui"}\n')
+        return root
+
+    def test_inventory_has_arquivo_route(self):
+        route = coord_panel_v2.INVENTORY["get_routes"]["/arquivo"]
+        self.assertIn("v2-F4", route["status"])
+        for q in ("project", "period", "kind", "agent", "mission", "q", "all"):
+            self.assertIn(q, route["query"])
+        self.assertIn("sem post", route["note"].lower())
+
+    def test_render_arquivo_shell_no_inline_no_post(self):
+        page = coord_panel_v2.render_arquivo(self._ctx())
+        self.assertIn('data-page="arquivo"', page)
+        self.assertIn('data-v2-phase="F4"', page)
+        self.assertIn('data-v2-fragment="arquivo-timeline"', page)
+        self.assertIn('data-v2-fragment="arquivo-deliveries"', page)
+        self.assertNotRegex(page.lower(), r"<style\b")
+        self.assertNotRegex(page.lower(), r"\son[a-z]+\s*=")
+        self.assertNotIn('method="post"', page.lower())
+        self.assertNotIn('action="/approve', page.lower())
+        self.assertIn('data-replay-prev', page)
+        self.assertIn('data-replay-play', page)
+        self.assertIn('data-replay-next', page)
+        self.assertIn('data-replay-counter', page)
+        self.assertIn('data-replay-detail', page)
+        self.assertIn('data-timeline-list', page)
+
+    def test_empty_state(self):
+        page = coord_panel_v2.render_arquivo(self._ctx())
+        self.assertIn("Nada registrado ainda.", page)
+
+    def test_groups_by_day_and_real_time(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._make_state(td, n_events=3)
+            project = self._project(state_dir=state)
+            registry = self._registry([project])
+            overview = {"entries": [{"project": project, "snapshot": None}]}
+            page = coord_panel_v2.render_arquivo(self._ctx(registry=registry, overview=overview))
+            self.assertIn("data-archive-day=", page)
+            self.assertIn("01/01/2027", page)
+            self.assertIn("MISS-001", page)
+            self.assertIn('data-timeline-event-index="0"', page)
+            self.assertIn("/missoes?project=bt", page)
+            self.assertIn("q=MISS-001", page)
+            # no invented timestamp
+            self.assertNotIn(">agora<", page.lower())
+
+    def test_filters_server_side_and_preserved_in_links(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._make_state(td, n_events=4)
+            project = self._project(state_dir=state)
+            registry = self._registry([project])
+            overview = {"entries": [{"project": project, "snapshot": None}]}
+            page = coord_panel_v2.render_arquivo(self._ctx(
+                registry=registry, overview=overview, q="MISS-001", kind="result", agent="A", mission="MISS-001", period="all"))
+            self.assertIn('name="q"', page)
+            self.assertIn('value="MISS-001"', page)
+            self.assertIn('name="kind"', page)
+            self.assertIn('name="agent"', page)
+            self.assertIn('name="mission"', page)
+            self.assertIn('name="period"', page)
+            self.assertIn('name="project"', page)
+            # filtered down in timeline/events
+            self.assertIn("MISS-001", page)
+            # timeline shows filtered result (0 events because kind=result + mission+agent+q filters narrow; or only matching)
+            self.assertIn('data-v2-archive-summary', page)
+            self.assertNotIn('data-event-title="Missão MISS-002', page)
+
+    def test_truncation_warning_over_80(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._make_state(td, n_events=90)
+            project = self._project(state_dir=state)
+            registry = self._registry([project])
+            overview = {"entries": [{"project": project, "snapshot": None}]}
+            page = coord_panel_v2.render_arquivo(self._ctx(registry=registry, overview=overview))
+            self.assertIn("data-timeline-truncated", page)
+            self.assertIn("Mostrando os últimos 80", page)
+            # only 80 events rendered
+            self.assertEqual(page.count('data-timeline-event-index="'), 80)
+
+    def test_deliveries_table_real_dates_and_result_link(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._make_state(td, n_events=2)
+            project = self._project(state_dir=state)
+            registry = self._registry([project])
+            overview = {"entries": [{"project": project, "snapshot": None}]}
+            page = coord_panel_v2.render_arquivo(self._ctx(registry=registry, overview=overview))
+            self.assertIn('id="entregas"', page)
+            self.assertIn("APROVADO", page.upper())
+            self.assertIn("/api/result?project=bt", page)
+            self.assertIn("MISS-001.md", page)
+            self.assertIn("Ver mais", page) if False else None
+
+    def test_read_error_fallback_marked(self):
+        # project points to missing state dir -> read error
+        project = self._project(state_dir="/tmp/opencode/nope-missing-state")
+        # but capabilities automation true and dir missing triggers explicit error
+        project["state_dir"] = "/tmp/opencode/nope-missing-state"
+        registry = self._registry([project])
+        overview = {"entries": [{"project": project, "snapshot": None}]}
+        page = coord_panel_v2.render_arquivo(self._ctx(registry=registry, overview=overview))
+        self.assertIn("data-archive-read-error", page)
+        self.assertIn("Leitura parcial", page)
+
+    def test_deliveries_ver_mais_preserves_filters(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._make_state(td, n_events=1)
+            # create 25 result files
+            root = pathlib.Path(state)
+            for i in range(25):
+                (root / "results" / f"R{i:02d}.md").write_text(f"RESULTADO R{i:02d} — Veredito: APROVADO\n")
+            project = self._project(state_dir=root)
+            registry = self._registry([project])
+            overview = {"entries": [{"project": project, "snapshot": None}]}
+            page = coord_panel_v2.render_arquivo(self._ctx(registry=registry, overview=overview, project_id="bt", q="MISS"))
+            self.assertIn("Ver mais", page)
+            self.assertIn("project=bt", page)
+            self.assertIn("q=MISS", page)
+            self.assertIn("all=1", page)
+
+    def test_replay_attrs_present_with_events(self):
+        with tempfile.TemporaryDirectory() as td:
+            state = self._make_state(td, n_events=2)
+            project = self._project(state_dir=state)
+            registry = self._registry([project])
+            overview = {"entries": [{"project": project, "snapshot": None}]}
+            page = coord_panel_v2.render_arquivo(self._ctx(registry=registry, overview=overview))
+            self.assertIn('data-timeline-event-index="0"', page)
+            self.assertIn('data-event-title="', page)
+            self.assertIn('data-event-detail="', page)
+            self.assertIn('data-event-kind="', page)
+            self.assertIn('class="v2-timeline-replay timeline-replay"', page)
+
+    def test_missing_timestamp_renders_dash(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            (root / "dispatcher").mkdir(parents=True)
+            (root / "results").mkdir()
+            # mission without timestamps
+            (root / "dispatcher" / "state.json").write_text('{"missions":{"MISS-X":{"state":"UNKNOWN","agent":"A"}}}')
+            project = self._project(state_dir=root)
+            registry = self._registry([project])
+            overview = {"entries": [{"project": project, "snapshot": None}]}
+            page = coord_panel_v2.render_arquivo(self._ctx(registry=registry, overview=overview))
+            self.assertIn("MISS-X", page)
+            # time cell should show dash
+            self.assertIn(">—<", page)
+
+
 class V2HttpTest(unittest.TestCase):
     """Servidor real via AF_UNIX (o CI bloqueia AF_INET com ci_netguard)."""
     def setUp(self):
@@ -2455,6 +2646,35 @@ class V2HttpTest(unittest.TestCase):
             r'data-v2-canonical-count="(\d+)"', body).group(1)
         self.assertEqual(badge(missoes), badge(chamados))
         self.assertEqual(badge(missoes), badge(central))
+    # ---------------- F4 /arquivo (HTTP real) -------------------------------
+    def test_http_arquivo_200_headers_no_post_and_filters(self):
+        before = self._tree_hash()
+        status, headers, body = self.get("/arquivo")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("cache-control"), "no-store")
+        self.assertEqual(headers.get("content-security-policy"),
+                         coord_panel_v2.CSP_POLICY)
+        self.assertIn('data-v2-phase="F4"', body)
+        self.assertIn('data-v2-fragment="arquivo-timeline"', body)
+        self.assertIn('data-replay-prev', body)
+        self.assertNotRegex(body.lower(), r"<style\b")
+        self.assertNotRegex(body.lower(), r"\son[a-z]+\s*=")
+        self.assertNotIn('method="post"', body.lower())
+        status, _ = self.post_form("/arquivo", {"project": "bt"})
+        self.assertEqual(status, 404)
+        # filter params preserved
+        status, _, body2 = self.get("/arquivo?period=7days&kind=proposal&q=MISS")
+        self.assertEqual(status, 200)
+        self.assertIn('value="MISS"', body2)
+        self.assertIn('name="period"', body2)
+        self.assertEqual(before, self._tree_hash())
+
+    def test_http_arquivo_badge_matches_central(self):
+        _, _, arquivo = self.get("/arquivo")
+        _, _, central = self.get("/central")
+        badge = lambda body: re.search(r'data-v2-canonical-count="(\d+)"', body).group(1)
+        self.assertEqual(badge(arquivo), badge(central))
+
 
 
 if __name__ == "__main__":

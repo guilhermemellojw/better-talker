@@ -1757,6 +1757,171 @@
     }
   }
 
+  // -------------------------------------------------------------------------
+  // F4 — Arquivo: replay leve (contrato data-replay-*) + refresh read-only.
+  // -------------------------------------------------------------------------
+  var archiveReplay = { index: -1, timer: null };
+
+  function archiveEventNodes() { return qsa('[data-timeline-event-index]'); }
+
+  function stopArchiveReplay() {
+    clearInterval(archiveReplay.timer);
+    archiveReplay.timer = null;
+    var play = qs('[data-replay-play]');
+    if (play) {
+      play.setAttribute('aria-pressed', 'false');
+      play.textContent = '▶ Reproduzir';
+    }
+  }
+
+  function updateArchiveReplayUi(total) {
+    var prev = qs('[data-replay-prev]');
+    var next = qs('[data-replay-next]');
+    var play = qs('[data-replay-play]');
+    var counter = qs('[data-replay-counter]');
+    if (counter) counter.textContent = (total ? archiveReplay.index + 1 : 0) + '/' + total;
+    if (prev) prev.disabled = total === 0 || archiveReplay.index <= 0;
+    if (next) next.disabled = total === 0 || archiveReplay.index >= total - 1;
+    if (play) play.disabled = total === 0;
+  }
+
+  function archiveSelect(index) {
+    var events = archiveEventNodes();
+    if (!events.length) {
+      archiveReplay.index = -1;
+      updateArchiveReplayUi(0);
+      return;
+    }
+    var nextIndex = Math.max(0, Math.min(events.length - 1, index));
+    events.forEach(function (item, i) {
+      var active = i === nextIndex;
+      item.classList.toggle('current', active);
+      if (active) item.setAttribute('aria-current', 'true');
+      else item.removeAttribute('aria-current');
+    });
+    archiveReplay.index = nextIndex;
+    updateArchiveReplayUi(events.length);
+    var detail = qs('[data-replay-detail]');
+    if (detail) {
+      var event = events[nextIndex];
+      var title = event.getAttribute('data-event-title') || '';
+      var extra = event.getAttribute('data-event-detail') || '';
+      detail.textContent = (nextIndex + 1) + '/' + events.length + ' · ' + title + (extra ? ' — ' + extra : '');
+    }
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    try { events[nextIndex].scrollIntoView({ block: 'nearest', behavior: reduce ? 'auto' : 'smooth' }); } catch (_) {}
+  }
+
+  function archivePlayToggle() {
+    var events = archiveEventNodes();
+    if (!events.length) return;
+    var play = qs('[data-replay-play]');
+    if (archiveReplay.timer) {
+      stopArchiveReplay();
+      return;
+    }
+    if (archiveReplay.index >= events.length - 1) archiveSelect(-1);
+    if (play) {
+      play.setAttribute('aria-pressed', 'true');
+      play.textContent = '⏸ Pausar';
+    }
+    archiveSelect(archiveReplay.index + 1);
+    archiveReplay.timer = setInterval(function () {
+      var current = archiveEventNodes();
+      if (!current.length || archiveReplay.index >= current.length - 1) {
+        stopArchiveReplay();
+        return;
+      }
+      archiveSelect(archiveReplay.index + 1);
+    }, 1200);
+  }
+
+  function onClickArquivo(event) {
+    var target = event.target;
+    if (!target || !target.closest) return false;
+    if (target.closest('[data-replay-prev]')) {
+      event.preventDefault();
+      stopArchiveReplay();
+      var events = archiveEventNodes();
+      if (events.length) archiveSelect(archiveReplay.index <= 0 ? 0 : archiveReplay.index - 1);
+      return true;
+    }
+    if (target.closest('[data-replay-next]')) {
+      event.preventDefault();
+      stopArchiveReplay();
+      var events2 = archiveEventNodes();
+      if (events2.length) archiveSelect(archiveReplay.index < 0 ? 0 : archiveReplay.index + 1);
+      return true;
+    }
+    if (target.closest('[data-replay-play]')) {
+      event.preventDefault();
+      archivePlayToggle();
+      return true;
+    }
+    return false;
+  }
+
+  function refreshArquivo() {
+    var main = qs('#v2-main');
+    var url = window.location.pathname + window.location.search;
+    return fetch(url, { method: 'GET', headers: { 'Accept': 'text/html' }, cache: 'no-store', credentials: 'same-origin' })
+      .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+      .then(function (html) {
+        var parsed = new DOMParser().parseFromString(html, 'text/html');
+        swapInner(parsed, 'hud-status');
+        swapInner(parsed, 'arquivo-timeline');
+        swapInner(parsed, 'arquivo-deliveries');
+        var generated = qs('[data-v2-generated]', parsed) || qs('#v2-main', parsed);
+        var iso = generated ? generated.getAttribute('data-v2-generated') : '';
+        if (iso && main) main.setAttribute('data-v2-generated', iso);
+        updateLastUpdated(iso);
+        // keep replay index valid after refresh
+        var events = archiveEventNodes();
+        if (archiveReplay.index >= events.length) archiveReplay.index = events.length - 1;
+        if (archiveReplay.index >= 0 && events.length) {
+          var keep = archiveReplay.index;
+          archiveReplay.index = -1;
+          archiveSelect(keep);
+          if (archiveReplay.timer) { stopArchiveReplay(); }
+        } else {
+          updateArchiveReplayUi(events.length);
+        }
+        markOnline();
+      }).catch(function (err) { markOffline(err && err.message ? err.message : ''); });
+  }
+
+  function initArquivo() {
+    var select = qs('[data-v2-base-select]');
+    if (select) {
+      select.addEventListener('change', function () {
+        var params = new URLSearchParams(window.location.search);
+        var value = select.value || '';
+        if (value) params.set('project', value); else params.delete('project');
+        var qs2 = params.toString();
+        window.location.assign('/arquivo' + (qs2 ? '?' + qs2 : ''));
+      });
+    }
+    syncDocumentVisibility();
+    syncMotionEvents();
+    updateLastUpdated(qs('#v2-main') ? qs('#v2-main').getAttribute('data-v2-generated') : '');
+    updateArchiveReplayUi(archiveEventNodes().length);
+    document.addEventListener('click', function (event) { if (onClickArquivo(event)) return; onClick(event); });
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('submit', onSubmitF2);
+    document.addEventListener('visibilitychange', function () {
+      syncDocumentVisibility();
+      if (!document.hidden) refreshArquivo();
+    });
+    setInterval(function () { if (!document.hidden) refreshArquivo(); }, REFRESH_MS);
+    window.__btPanelV2 = {
+      phase: 'F4',
+      refreshMs: REFRESH_MS,
+      liveMs: LIVE_MS,
+      refreshNow: refreshArquivo,
+      syncDocumentVisibility: syncDocumentVisibility
+    };
+  }
+
   function init() {
     if (!document.body) return;
     var page = document.body.getAttribute('data-page');
@@ -1767,6 +1932,10 @@
     }
     if (page === 'missoes') {
       initMissoes();
+      return;
+    }
+    if (page === 'arquivo') {
+      initArquivo();
       return;
     }
     if (page !== 'central') return;
