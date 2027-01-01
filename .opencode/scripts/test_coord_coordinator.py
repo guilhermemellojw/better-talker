@@ -715,6 +715,21 @@ class CoordinatorTest(unittest.TestCase):
         self.assertEqual(queued["execution_profile"], "code")
 
 
+class BacklogBoundaryTest(unittest.TestCase):
+    def test_last_item_decision_stops_before_next_section(self):
+        items = coord.parse_backlog(
+            "# BACKLOG\n\n"
+            "### BL-001 — Item final\n\n"
+            "- **Decisão de Guilherme:** só o merge.\n\n"
+            "---\n\n"
+            "## Decisões aguardando Guilherme\n\n"
+            "- **Decisão de Guilherme:** pendente.\n")
+        self.assertEqual(len(items), 1)
+        self.assertTrue(items[0]["decision"].startswith("só o merge."),
+                        items[0]["decision"])
+        self.assertNotIn("pendente", items[0]["decision"])
+
+
 class ExplainStateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

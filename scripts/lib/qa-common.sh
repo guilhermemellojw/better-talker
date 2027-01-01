@@ -38,8 +38,11 @@ qa_apk_version_code() { # <apk>
 qa_apk_cert() { # <apk>
   local signer="${APKSIGNER:-$(qa_find_tool apksigner)}"
   [ -n "$signer" ] || return 1
+  # apksigner 36: "Signer #1 certificate SHA-256 digest: ...";
+  # apksigner 37+: "V2 Signer: certificate SHA-256 digest: ...".
   "$signer" verify --print-certs "$1" 2>/dev/null \
-    | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1
+    | sed -n -E 's/^(Signer #1 certificate|V[0-9]+ Signer: certificate) SHA-256 digest: //p' \
+    | head -1
 }
 
 qa_apk_target_package() { # <test-apk>

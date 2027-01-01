@@ -186,8 +186,11 @@ class DeviceProfilesTest(unittest.TestCase):
                 }.get(prop, "\n"))
             if argv[-3:] == ["pm", "path", gate.PKG_DEBUG]:
                 return completed(stdout="package:/data/app/base.apk\n")
-            if "dumpsys" in argv:
-                return completed(stdout="  mCurrentFocus=Window{1 Main}\n")
+            if "dumpsys" in argv and "window" in argv:
+                return completed(stdout="")
+            if "dumpsys" in argv and "activity" in argv:
+                return completed(stdout=(
+                    "  topResumedActivity=ActivityRecord{1 Main}\n"))
             if "screencap" in argv:
                 return completed(stdout=PNG)
             if "uiautomator" in argv:
@@ -203,6 +206,7 @@ class DeviceProfilesTest(unittest.TestCase):
         self.assertIn("serial=SERIAL1", report)
         self.assertIn("model=SM-A346M", report)
         self.assertIn("installed_debug=package:/data/app/base.apk", report)
+        self.assertIn("topResumedActivity=ActivityRecord{1 Main}", report)
         self.assertEqual((self.results / "screenshot.png").read_bytes(), PNG)
         self.assertIn("<hierarchy", (self.results / "ui.xml").read_text())
         self.assertIn("01-01 log line",

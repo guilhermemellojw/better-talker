@@ -115,6 +115,12 @@ def parse_backlog(text: str) -> list[dict[str, Any]]:
         end = matches[index + 1].start() if index + 1 < len(matches) \
             else len(text)
         body = text[match.end():end]
+        # O último item não pode absorver as seções seguintes do BACKLOG
+        # (ex.: "## Decisões aguardando Guilherme" com outro campo
+        # "Decisão de Guilherme" que sobrescreveria o do item).
+        next_section = re.search(r"(?m)^##\s", body)
+        if next_section is not None:
+            body = body[:next_section.start()]
         fields: dict[str, str] = {}
         field_matches = list(_FIELD_RE.finditer(body))
         for f_index, f_match in enumerate(field_matches):
