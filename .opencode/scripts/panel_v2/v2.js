@@ -708,6 +708,7 @@
   }
 
   function onKeyDown(event) {
+    if (onKeyDownF2(event)) return;
     if (!panelState.open) return;
     if (event.key === 'Escape') {
       event.preventDefault();
@@ -731,6 +732,7 @@
   }
 
   function onClick(event) {
+    if (onClickF2(event)) return;
     var target = event.target;
     if (!target || !target.closest) return;
     var listButton = target.closest('[data-v2-list-toggle]');
@@ -790,13 +792,591 @@
     });
   }
 
-  function init() {
-    if (!document.body || document.body.getAttribute('data-page') !== 'central') {
+
+  // -------------------------------------------------------------------------
+  // F2 — Chamados globais + Briefing + ações existentes (sem POST sem gesto).
+  // -------------------------------------------------------------------------
+  var f2State = {
+    filterKind: '',
+    briefingId: '',
+    opener: null,
+    toastTimer: null
+  };
+
+  function showToast(message, project) {
+    var toast = qs('[data-v2-toast]');
+    if (!toast) return;
+    toast.innerHTML = '';
+    toast.appendChild(el('span', { text: String(message || 'Ação concluída.') }));
+    var diary = el('a', {
+      href: '/historico' + (project ? '?project=' + encode(project) : ''),
+      text: 'Ver no diário'
+    });
+    toast.appendChild(diary);
+    var closeBtn = el('button', { type: 'button', text: 'Fechar' });
+    closeBtn.addEventListener('click', function () {
+      setHidden(toast, true);
+    });
+    toast.appendChild(closeBtn);
+    setHidden(toast, false);
+    if (f2State.toastTimer) clearTimeout(f2State.toastTimer);
+    f2State.toastTimer = setTimeout(function () { setHidden(toast, true); }, 12000);
+  }
+
+  function briefingDialog() {
+    return qs('[data-v2-briefing-dialog]');
+  }
+
+  function briefingOpen() {
+    var d = briefingDialog();
+    return Boolean(d && !d.hasAttribute('hidden'));
+  }
+
+  function setBriefingStatus(node, className, message) {
+    if (!node) return null;
+    var box = el('p', { className: className, text: message });
+    node.appendChild(box);
+    return box;
+  }
+
+  function openBriefing(itemId, opener) {
+    var dialog = briefingDialog();
+    var body = qs('[data-v2-briefing-body]', dialog);
+    if (!dialog || !body) return;
+    itemId = String(itemId || '');
+    var template = qs('[data-v2-briefing-for="' + escapeSelector(itemId) + '"]');
+    body.innerHTML = '';
+    f2State.opener = opener || document.activeElement;
+    f2State.briefingId = itemId;
+    if (!template) {
+      setText(qs('[data-v2-briefing-kicker]', dialog), 'Briefing');
+      setText(qs('[data-v2-briefing-title]', dialog), 'Chamado');
+      setBriefingStatus(
+        qs('[data-v2-briefing-actions]', body), 'v2-briefing-status',
+        'Este chamado já foi resolvido ou não está mais na lista atual. '
+        + 'O contador foi reconciliado.');
+      setHidden(qs('[data-v2-briefing-backdrop]'), false);
+      setHidden(dialog, false);
+      var close = qs('[data-v2-briefing-close]', dialog);
+      if (close) close.focus();
       return;
     }
-    initBaseSelect();
-    applyListState();
+    body.appendChild(template.content.cloneNode(true));
+    var content = qs('[data-v2-item-id]', body);
+    var kind = content ? (content.getAttribute('data-v2-item-kind') || '') : '';
+    var title = qs('.v2-briefing-title', body);
+    setText(qs('[data-v2-briefing-kicker]', dialog),
+      'Briefing · ' + kind.replace(/_/g, ' '));
+    setText(qs('[data-v2-briefing-title]', dialog),
+      title ? title.textContent : itemId);
+    setHidden(qs('[data-v2-briefing-backdrop]'), false);
+    setHidden(dialog, false);
+    if (location.pathname === '/chamados') {
+      try {
+        history.replaceState(null, '', '#'
+          + encodeURIComponent(itemId));
+      } catch (error) {}
+    }
+    var closeBtn = qs('[data-v2-briefing-close]', dialog);
+    if (closeBtn) closeBtn.focus();
+  }
+
+  function closeBriefing() {
+    var dialog = briefingDialog();
+    if (!dialog || !briefingOpen()) return;
+    setHidden(dialog, true);
+    setHidden(qs('[data-v2-briefing-backdrop]'), true);
+    var opener = f2State.opener;
+    f2State.opener = null;
+    f2State.briefingId = '';
+    if (location.pathname === '/chamados' && location.hash) {
+      try {
+        history.replaceState(null, '', location.pathname + location.search);
+      } catch (error) {}
+    }
+    if (opener && document.contains(opener) &&
+      typeof opener.focus === 'function') opener.focus();
+  }
+
+  function canonicalSetFromApi(decisions, attentionItems) {
+    // Espelho reduzido da chave de dedup de coord_panel_v2.canonical_chamados.
+    var ids = {};
+    function keyOf(item, fallbackProject) {
+      var kind = String(item.kind || '');
+      var target = item.target && typeof item.target === 'object'
+        ? item.target : {};
+      var pid = String(item.project_id || fallbackProject || '');
+      if (kind === 'proposal') {
+        return pid + '|proposal|' + String(target.file || item.id || '');
+      }
+      if (kind === 'question') {
+        return pid + '|question|' + String(target.session_id || '')
+          + '|' + String(target.form_id || '');
+      }
+      if (kind === 'mentor_intent') {
+        return pid + '|mentor_intent|'
+          + String(target.intent_id || item.id || '');
+      }
+      if (kind === 'merge_pr' || kind === 'escalation') {
+        return pid + '|merge_pr|'
+          + String(target.pr_url || target.file || item.id || '');
+      }
+      if (kind === 'dirty_worktree') {
+        return pid + '|dirty_worktree|'
+          + String(target.seat || item.id || '');
+      }
+      if (kind === 'config_alert') {
+        return pid + '|config_alert|'
+          + String(item.config_key || target.config_key || item.id || '');
+      }
+      if (kind === 'model_limited') {
+        return pid + '|model_limited|'
+          + String(target.mission_id || item.mission_id || item.id || '');
+      }
+      return pid + '|' + kind + '|' + String(item.id || '');
+    }
+    var seen = {};
+    (decisions || []).forEach(function (item) {
+      if (String(item.severity || 'warn').toLowerCase() === 'info') return;
+      seen[keyOf(item, item.project_id)] = String(item.id || '');
+    });
+    (attentionItems || []).forEach(function (item) {
+      if (String(item.severity || 'warn').toLowerCase() === 'info') return;
+      var key = keyOf(item, item.project_id);
+      if (!seen[key]) seen[key] = String(item.id || '');
+    });
+    var counts = {};
+    Object.keys(seen).forEach(function (key) {
+      var rid = seen[key];
+      counts[rid] = (counts[rid] || 0) + 1;
+    });
+    Object.keys(seen).forEach(function (key) {
+      var rid = seen[key];
+      var pid = key.split('|')[0] || '';
+      var stable = counts[rid] > 1 && pid &&
+        rid.indexOf(pid + ':') !== 0 ? pid + ':' + rid : rid;
+      ids[stable] = true;
+    });
+    return ids;
+  }
+
+  function reconcileItem(itemId, projectId) {
+    // Reconciliação somente GET; nunca reenvia o POST.
+    var targetId = String(itemId || '');
+    var calls = [fetch('/api/attention', {
+      method: 'GET', headers: { 'Accept': 'application/json' },
+      cache: 'no-store', credentials: 'same-origin'
+    }).then(function (r) { return r.json(); })];
+    if (projectId) {
+      calls.push(fetch('/api/decisions?project=' + encode(projectId), {
+        method: 'GET', headers: { 'Accept': 'application/json' },
+        cache: 'no-store', credentials: 'same-origin'
+      }).then(function (r) { return r.json(); }));
+    } else {
+      calls.push(Promise.resolve({ items: [] }));
+    }
+    return Promise.all(calls).then(function (results) {
+      var attention = results[0] && results[0].items ? results[0].items : [];
+      var decisions = results[1] && results[1].items ? results[1].items : [];
+      return Object.prototype.hasOwnProperty.call(
+        canonicalSetFromApi(decisions, attention), targetId);
+    }).catch(function () { return null; });
+  }
+
+  function setFormBusy(form, busy) {
+    if (!form) return;
+    if (busy) form.setAttribute('data-v2-posting', 'true');
+    else form.removeAttribute('data-v2-posting');
+    qsa('button[type="submit"]', form).forEach(function (button) {
+      button.disabled = Boolean(busy);
+      button.setAttribute('aria-busy', busy ? 'true' : 'false');
+    });
+  }
+
+  function showConfirmForForm(form) {
+    if (!form || form.getAttribute('data-v2-posting') === 'true') return;
+    if (form.getAttribute('data-v2-confirmed') === 'true') {
+      postV2Form(form);
+      return;
+    }
+    if (form.getAttribute('data-v2-confirm-pending') === 'true') return;
+    form.setAttribute('data-v2-confirm-pending', 'true');
+    setFormBusy(form, true);
+    var panel = el('div', { className: 'v2-confirm-panel',
+      'data-v2-confirm-panel': '' });
+    panel.appendChild(el('h4', { text: 'Confirmar ação' }));
+    panel.appendChild(el('p', {
+      text: form.getAttribute('data-v2-confirm-text')
+        || form.getAttribute('data-v2-effect')
+        || 'Confirmar esta ação?'
+    }));
+    var confirmBtn = el('button', {
+      type: 'button', className: 'v2-btn v2-btn-primary',
+      'data-v2-confirm-ok': '',
+      text: 'Confirmar'
+    });
+    var cancelBtn = el('button', {
+      type: 'button', className: 'v2-btn v2-btn-secondary',
+      'data-v2-confirm-cancel': '', text: 'Cancelar'
+    });
+    cancelBtn.addEventListener('click', function () {
+      form.removeAttribute('data-v2-confirm-pending');
+      if (panel.parentNode) panel.parentNode.removeChild(panel);
+      setFormBusy(form, false);
+      var submit = qs('button[type="submit"]', form);
+      if (submit) submit.focus();
+    });
+    confirmBtn.addEventListener('click', function () {
+      if (panel.parentNode) panel.parentNode.removeChild(panel);
+      form.removeAttribute('data-v2-confirm-pending');
+      form.setAttribute('data-v2-confirmed', 'true');
+      setFormBusy(form, false);
+      postV2Form(form);
+    });
+    panel.appendChild(confirmBtn);
+    panel.appendChild(cancelBtn);
+    form.appendChild(panel);
+    confirmBtn.focus();
+  }
+
+  function postV2Form(form) {
+    if (!form || form.getAttribute('data-v2-posting') === 'true') return;
+    var endpoint = form.getAttribute('data-v2-post-url')
+      || form.getAttribute('action');
+    if (!endpoint) return;
+    var project = form.getAttribute('data-v2-project') || projectId();
+    var itemId = form.getAttribute('data-v2-item-id') || '';
+    setFormBusy(form, true);
+    var controller = typeof AbortController === 'function'
+      ? new AbortController() : null;
+    var timeout = controller
+      ? setTimeout(function () { controller.abort(); }, 10000) : null;
+    var body = new URLSearchParams(new FormData(form)).toString();
+    fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        'X-Requested-With': 'fetch',
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: body,
+      cache: 'no-store',
+      credentials: 'same-origin',
+      signal: controller ? controller.signal : undefined
+    }).then(function (response) {
+      var ct = response.headers.get('content-type') || '';
+      if (ct.indexOf('application/json') === -1) {
+        throw new Error('resposta não JSON (HTTP ' + response.status + ')');
+      }
+      return response.json().then(function (json) {
+        return { okHttp: response.ok, json: json };
+      });
+    }).then(function (result) {
+      if (timeout) clearTimeout(timeout);
+      if (result.json && result.json.ok === true) {
+        handleActionSuccess(form, result.json.message || 'Ação concluída.',
+          project, itemId);
+      } else {
+        handleActionError(form,
+          (result.json && (result.json.message || result.json.error))
+          || 'Ação recusada pelo servidor.');
+      }
+    }).catch(function (error) {
+      if (timeout) clearTimeout(timeout);
+      handleActionHold(form, itemId, project,
+        error && error.name === 'AbortError'
+          ? 'timeout após 10s'
+          : (error && error.message ? error.message : 'falha de rede'));
+    });
+  }
+
+  function handleActionSuccess(form, message, project, itemId) {
+    showToast(message, project);
+    closeBriefing();
+    var card = itemId ? document.getElementById(itemId) : null;
+    if (card) {
+      card.classList.add('v2-card-removing');
+      setTimeout(function () {
+        if (location.pathname === '/chamados') refreshChamados();
+        else refreshCentral();
+      }, 280);
+    } else {
+      if (location.pathname === '/chamados') refreshChamados();
+      else refreshCentral();
+    }
+    announce('Ação concluída: ' + message);
+  }
+
+  function handleActionError(form, message) {
+    var holder = form.parentNode || qs('[data-v2-briefing-body]') ||
+      qs('#v2-main');
+    var old = qs('[data-v2-briefing-error]', holder);
+    if (old) old.parentNode.removeChild(old);
+    holder.appendChild(el('p', {
+      className: 'v2-briefing-error',
+      'data-v2-briefing-error': '',
+      text: 'Não foi possível concluir: ' + message
+    }));
+    form.removeAttribute('data-v2-confirmed');
+    setFormBusy(form, false);
+    announce('Erro: ' + message);
+  }
+
+  function handleActionHold(form, itemId, project, reason) {
+    var holder = form.parentNode || qs('[data-v2-briefing-body]') ||
+      qs('#v2-main');
+    setFormBusy(form, true);
+    var box = setBriefingStatus(
+      holder, 'v2-briefing-hold',
+      'HOLD — resultado indeterminado (' + reason + '). Não reenviei '
+      + 'automaticamente. Reconciliando via GET…');
+    box.setAttribute('data-v2-briefing-hold', '');
+    announce('HOLD: resultado indeterminado; reconciliando via GET');
+    reconcileItem(itemId, project).then(function (stillPresent) {
+      if (stillPresent === false) {
+        setText(box, 'Já resolvido: o item não está mais na lista; '
+          + 'contador reconciliado.');
+        showToast('Já resolvido por outro caminho.', project);
+        closeBriefing();
+        if (location.pathname === '/chamados') refreshChamados();
+        else refreshCentral();
+        return;
+      }
+      if (stillPresent === null) {
+        setText(box, 'HOLD: não foi possível reconciliar (sem conexão); '
+          + 'nenhum POST foi reenviado e os dados anteriores foram mantidos.');
+        return;
+      }
+      setText(box, 'HOLD: o chamado continua na lista e a ação não foi '
+        + 'confirmada. Nenhum reenvio automático; faça nova ação só com '
+        + 'gesto explícito.');
+      var reset = el('button', {
+        type: 'button', className: 'v2-btn v2-btn-secondary',
+        'data-v2-hold-reset': '', text: 'Reavaliar ação'
+      });
+      reset.addEventListener('click', function () {
+        box.parentNode.removeChild(box);
+        form.removeAttribute('data-v2-confirmed');
+        setFormBusy(form, false);
+        var submit = qs('button[type="submit"]', form);
+        if (submit) submit.focus();
+      });
+      box.appendChild(reset);
+    });
+  }
+
+  function applyKindFilter(kind) {
+    f2State.filterKind = String(kind || '');
+    qsa('[data-v2-kind-filter]').forEach(function (button) {
+      var active = button.getAttribute('data-v2-kind-filter') === f2State.filterKind;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    qsa('[data-v2-section]').forEach(function (section) {
+      var key = section.getAttribute('data-v2-section');
+      if (!key) return;
+      var visible = 0;
+      qsa('[data-v2-call-id]', section).forEach(function (card) {
+        var match = !f2State.filterKind
+          || card.getAttribute('data-v2-kind') === f2State.filterKind
+          || (f2State.filterKind === 'config_alert'
+              && card.getAttribute('data-v2-kind') === 'config_alert');
+        // cards hidden por "Ver mais" também contam no total filtrado
+        if (match) visible += 1;
+        setHidden(card, !match || card.getAttribute('data-v2-extra') === 'true'
+          && !section.getAttribute('data-v2-expanded'));
+      });
+      var count = qs('[data-v2-section-count="' + key + '"]', section);
+      if (count) count.textContent = String(visible);
+      var empty = qs('[data-v2-section-empty]', section);
+      if (empty) setHidden(empty, visible > 0);
+    });
+    var summary = qs('[data-v2-filter-summary]');
+    if (summary) {
+      var agora = qs('[data-v2-section-count="agora"]');
+      var aguardando = qs('[data-v2-section-count="aguardando"]');
+      var avisos = qs('[data-v2-section-count="avisos"]');
+      summary.textContent = (Number(agora ? agora.textContent : 0)
+        + Number(aguardando ? aguardando.textContent : 0))
+        + ' chamado(s) de atenção · '
+        + (avisos ? avisos.textContent : '0') + ' aviso(s)';
+    }
+  }
+
+  function syncRailFrom(parsed) {
+    var rail = qs('.v2-rail');
+    var source = qs('.v2-rail', parsed);
+    if (rail && source) rail.innerHTML = source.innerHTML;
+  }
+
+  function refreshChamados() {
+    var current = document.body.getAttribute('data-project') || '';
+    var url = '/chamados' + (current ? '?project=' + encode(current) : '');
+    return fetch(url, {
+      method: 'GET',
+      headers: { 'Accept': 'text/html' },
+      cache: 'no-store',
+      credentials: 'same-origin'
+    }).then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.text();
+    }).then(function (html) {
+      var parsed = new DOMParser().parseFromString(html, 'text/html');
+      var opened = f2State.briefingId;
+      swapInner(parsed, 'hud-status');
+      swapInner(parsed, 'chamados-list');
+      syncRailFrom(parsed);
+      applyKindFilter(f2State.filterKind);
+      var generated = qs('[data-v2-generated]', parsed);
+      var main = qs('#v2-main');
+      if (generated && main) {
+        var iso = generated.getAttribute('data-v2-generated') || '';
+        main.setAttribute('data-v2-generated', iso);
+        updateLastUpdated(iso);
+      }
+      markOnline();
+      if (opened && !qs('[data-v2-briefing-for="' +
+        escapeSelector(opened) + '"]')) {
+        showToast('Chamado já resolvido; contador atualizado.',
+          projectId());
+        openBriefing(opened);
+      }
+    }).catch(function (error) {
+      markOffline(error && error.message ? error.message : '');
+    });
+  }
+
+  function onClickF2(event) {
+    var target = event.target;
+    if (!target || !target.closest) return false;
+    var filter = target.closest('[data-v2-kind-filter]');
+    if (filter) {
+      applyKindFilter(filter.getAttribute('data-v2-kind-filter') || '');
+      return true;
+    }
+    var more = target.closest('[data-v2-show-more]');
+    if (more) {
+      var key = more.getAttribute('data-v2-show-more');
+      var section = qs('[data-v2-section="' + key + '"]');
+      if (section) {
+        section.setAttribute('data-v2-expanded', 'true');
+        qsa('[data-v2-extra="true"]', section).forEach(function (card) {
+          card.removeAttribute('hidden');
+        });
+      }
+      more.setAttribute('aria-expanded', 'true');
+      setHidden(more, true);
+      return true;
+    }
+    if (target.closest('[data-v2-briefing-close]')
+      || target.closest('[data-v2-briefing-backdrop]')
+      || target.closest('[data-v2-briefing-dismiss]')) {
+      closeBriefing();
+      return true;
+    }
+    var opener = target.closest('[data-v2-open-briefing]');
+    if (opener) {
+      event.preventDefault();
+      openBriefing(opener.getAttribute('data-v2-open-briefing')
+        || opener.getAttribute('data-v2-href') || '', opener);
+      return true;
+    }
+    var postBtn = target.closest('[data-v2-post-url]');
+    if (postBtn && postBtn.tagName === 'BUTTON') {
+      event.preventDefault();
+      var form = postBtn.closest('form');
+      if (!form) {
+        form = el('form', { method: 'post',
+          'data-v2-post-url': postBtn.getAttribute('data-v2-post-url'),
+          'data-v2-post-project': postBtn.getAttribute('data-v2-post-project'),
+          'data-v2-confirm-text': postBtn.getAttribute('data-v2-confirm-text'),
+          'data-v2-effect': postBtn.getAttribute('data-v2-effect'),
+          'data-v2-action-label': postBtn.textContent });
+        var parent = postBtn.parentNode;
+        parent.insertBefore(form, postBtn);
+        form.appendChild(el('input', { type: 'hidden', name: 'project',
+          value: postBtn.getAttribute('data-v2-post-project') || '' }));
+        form.appendChild(postBtn);
+      }
+      showConfirmForForm(form);
+      return true;
+    }
+    return false;
+  }
+
+  function onKeyDownF2(event) {
+    if (!briefingOpen()) return false;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeBriefing();
+      return true;
+    }
+    if (event.key !== 'Tab') return false;
+    var dialog = briefingDialog();
+    var nodes = focusable(dialog);
+    if (!nodes.length) return false;
+    var first = nodes[0];
+    var last = nodes[nodes.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+    return true;
+  }
+
+  function onSubmitF2(event) {
+    var form = event.target;
+    if (!form || !form.getAttribute) return;
+    if (!form.classList || !form.classList.contains('v2-action-form')) return;
+    event.preventDefault();
+    showConfirmForForm(form);
+  }
+
+  function initChamados() {
+    var select = qs('[data-v2-base-select]');
+    if (select) {
+      select.addEventListener('change', function () {
+        var value = select.value || '';
+        window.location.assign('/chamados'
+          + (value ? '?project=' + encode(value) : ''));
+      });
+    }
+    applyKindFilter('');
     syncDocumentVisibility();
+    syncMotionPreference();
+    updateLastUpdated(qs('#v2-main')
+      ? qs('#v2-main').getAttribute('data-v2-generated') : '');
+    document.addEventListener('click', onClick);
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('submit', onSubmitF2);
+    window.addEventListener('hashchange', function () {
+      var id = location.hash ? decodeURIComponent(location.hash.slice(1)) : '';
+      if (id && id !== f2State.briefingId) openBriefing(id);
+    });
+    document.addEventListener('visibilitychange', function () {
+      syncDocumentVisibility();
+      if (!document.hidden) refreshChamados();
+    });
+    setInterval(function () {
+      if (!document.hidden) refreshChamados();
+    }, REFRESH_MS);
+    if (location.hash) {
+      var initialId = decodeURIComponent(location.hash.slice(1));
+      if (initialId) openBriefing(initialId);
+    }
+    window.__btPanelV2 = {
+      phase: 'F2',
+      refreshMs: REFRESH_MS,
+      liveMs: LIVE_MS,
+      refreshNow: refreshChamados,
+      syncDocumentVisibility: syncDocumentVisibility
+    };
+  }
+
+  function syncMotionEvents() {
     syncMotionPreference();
     var motionMedia = window.matchMedia
       ? window.matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -807,10 +1387,26 @@
         motionMedia.addListener(syncMotionPreference);
       }
     }
+  }
+
+  function init() {
+    if (!document.body) return;
+    var page = document.body.getAttribute('data-page');
+    if (page === 'chamados') {
+      syncMotionEvents();
+      initChamados();
+      return;
+    }
+    if (page !== 'central') return;
+    initBaseSelect();
+    applyListState();
+    syncDocumentVisibility();
+    syncMotionEvents();
     updateLastUpdated(qs('#v2-main')
       ? qs('#v2-main').getAttribute('data-v2-generated') : '');
     document.addEventListener('click', onClick);
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('submit', onSubmitF2);
     document.addEventListener('visibilitychange', function () {
       syncDocumentVisibility();
       if (!document.hidden) refreshCentral();
@@ -819,7 +1415,7 @@
       if (!document.hidden) refreshCentral();
     }, REFRESH_MS);
     window.__btPanelV2 = {
-      phase: 'F1.1',
+      phase: document.body.getAttribute('data-v2-phase') || 'F1.1',
       refreshMs: REFRESH_MS,
       liveMs: LIVE_MS,
       refreshNow: refreshCentral,
