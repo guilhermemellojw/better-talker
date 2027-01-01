@@ -468,6 +468,70 @@ Decisões (`/api/decisions` → `pending_decisions`) e endpoints reais:
 Fora de `/api/decisions` (só `/api/attention`/overview; documentado para F2):
 `model_limited` (`warn`, ações `resume`/`discard` → `/resume-mission`/`/discard-mission`)
 e `escalation` (`merge` → `/merge` quando há `pr_url`; em `/api/decisions` vira `merge_pr`).
-O badge do HUD v2 em F0 usa exclusivamente a soma de `attention_count` de
-`/api/decisions` por base, como o plano define; F2 deve decidir explicitamente se
-Chamados também agrega `/api/attention`.
+O HUD v2 em F0 usava só a soma de `attention_count` de `/api/decisions` por base;
+a **F1 substitui pelo contador canônico unificado** (abaixo), mantendo `info` fora.
+
+## Painel v2 — F1 (Central read-only, 2027-01-01)
+
+Spec 3.1 (parte somente leitura) no `/central`; sem POST, sem FAB Mentor, sem
+botões de ação ativos (Pausar/Ligar/Acordar/Ver chamado ficam desabilitados
+com motivo e `data-v2-action-pending` até F2).
+
+- **Contador canônico de Chamados:** `canonical_chamados()` em
+  `coord_panel_v2.py` une/deduplica `pending_decisions` de atenção
+  (`/api/decisions`, `severity != info`) com `overview.attention`
+  (`/api/attention`, que traz `model_limited` e `escalation`). Chave de dedup:
+  `(project_id, kind normalizado, alvo)` — `escalation` normaliza para
+  `merge_pr` por `pr_url`/`file`; `proposal` por `file`; `question` por
+  `session_id`/`form_id`; `mentor_intent` por `intent_id`; `model_limited` por
+  `mission_id`; `dirty_worktree` por `seat`; `config_alert` por `config_key`.
+  `default_model_ref` (`info`) nunca entra no badge; aparece separado em
+  “Avisos informativos”. O mesmo SSR alimenta o refresh (sem duplicar regra).
+- **HUD:** seletor de Base, badge Chamados canônico (global), pílula
+  ATIVA/PAUSADA, uso do dia real (`config_status.daily_usage`), status de
+  conexão “Ao vivo/atualizado” ou “Sem conexão · última atualização” (dados
+  anteriores preservados, sem inventar). Mobile compacta em ~2 linhas + avisos.
+- **Cena isométrica:** SVG de sala (`v2-room-svg`) com luzes por
+  `scene.lighting`/`paused` (sem `opacity` global; superfícies escuras +
+  texto claro), unidades reais (`scene.seats`) como botões com papel, estado
+  (ícone + rótulo: ⌨/⚠/Zzz/☕) e balão da missão; porta dos chamados com a
+  contagem canônica; quadro de missões separado com fases reais de
+  `scene.program.steps` (`aria-current="step"` só na etapa atual;
+  `aguardando` quando `program.waiting`), resumo de `tasks_tv.today` e
+  tarefas ativas; alternativa **Ver em lista** (`aria-expanded`,
+  `aria-controls="v2-scene-list"`) com itens e botões “Abrir ficha”.
+  Em mobile o quadro vem depois da faixa Agora para manter o CTA acima da dobra.
+- **Faixa “Agora”:** chamado mais antigo (idade, tipo, título, resumo, base,
+  missão e CTA “Atender” com `data-v2-route-pending="/chamados"` até F2),
+  missão em curso (assento ativo ou `tasks_today` ativo) e última entrega
+  (`snapshot.results[0]`: missão, veredito, arquivo, hora em
+  `America/Sao_Paulo`). Estados vazios explícitos (“Nenhum chamado. A central
+  está tranquila.”, “Nenhuma missão em curso.”, “Nenhuma entrega registrada.”).
+- **Ficha da unidade:** diálogo (`role="dialog"`, `aria-modal="true"`, foco
+  preso, `Esc` fecha e devolve foco ao abridor, backdrop fecha; desktop painel
+  lateral, mobile sheet). Campos: base, papel, estado, missão atual, modelo,
+  tentativa, última atividade (`scene.seats[].timeline`), ações **Sessão ao
+  vivo** (`GET /api/session?project=&mission=`, atualiza a cada `LIVE_MS=1000`
+  enquanto aberta/visível) e **Dossiê** (`GET /api/seat-dossier?project=&seat=`;
+  itens/contagens/truncamento). Sem sessão registrada mostra o motivo;
+  erro da instância aparece real. Contextuais `Acordar` (`/resume-mission`) e
+  `Ver chamado` (`/chamados`) ficam desabilitados até F2.
+- **Estados:** calmo, rodando (digitação/balão/fases), pausada (banner
+  PAUSADA visível sem abrir nada + luzes apagadas + “Ligar a central”
+  desabilitado), limitado (Zzz), worktree suja/erro (⚠), sem base (escolher
+  base), projeto sem automação, erro de leitura do state dir e sem conexão.
+- **Polling/refresh:** `REFRESH_MS=8000` e `LIVE_MS=1000`; timers só rodam
+  quando `!document.hidden` e há refresh ao voltar a visível. O refresh de 8s
+  faz `GET /central?project=<id>` (mesmo SSR read-only/canônico, `no-store`)
+  e troca os fragmentos `hud-status`, `usage`, `banners-wrap`, `scene`, `now`,
+  contagem da rail e campos da ficha aberta, preservando foco/lista/painel;
+  sessão continua via `/api/session`. Sem POST, sem localStorage.
+
+Testes: `test_coord_panel_v2.py` (32 testes) cobre contador canônico
+(fixtures com `model_limited`, `escalation`, dedup, `info` fora, projeto
+distinto, sem idade), render/escape/estados, cena/lista/quadro, faixa Agora,
+ficha, banners, assets/CSP/piso de 11px, HTTP real via AF_UNIX com fixture
+`proposal + merge_pr + model_limited + info` (badge 3, `info_count` 1),
+pausa/404/read-only e drift do inventário. `test_coord_panel.py` ganhou mock
+de `_open_prs` no `SnapshotTest` para ficar hermético sem `gh`/rede (125
+seguem passando).
