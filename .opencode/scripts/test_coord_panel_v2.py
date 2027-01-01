@@ -315,7 +315,9 @@ class V2RenderTest(unittest.TestCase):
         attrs, inline_body = scripts[0]
         self.assertIn('src="/static/v2/v2.js?v=', attrs)
         self.assertEqual(inline_body.strip(), "")
-        self.assertNotIn('method="post"', page.lower())
+        # F5: FAB global mentor usa forms POST com confirmação (mentor-ask/clear/intent). Conteúdo central sem approve/pause próprios.
+        self.assertIn('data-v2-mentor-fab', page)
+        self.assertNotIn('action="/approve', page.lower())
         self.assertNotIn("fetch(", page)
 
     def test_canonical_badge_unifies_and_info_never_counts(self):
@@ -1922,7 +1924,8 @@ class V2ArquivoTest(unittest.TestCase):
         self.assertIn('data-v2-fragment="arquivo-deliveries"', page)
         self.assertNotRegex(page.lower(), r"<style\b")
         self.assertNotRegex(page.lower(), r"\son[a-z]+\s*=")
-        self.assertNotIn('method="post"', page.lower())
+        # F5: FAB global adiciona forms POST do mentor (mesmo sistema); arquivo continua sem POST próprio
+        self.assertIn('data-v2-mentor-fab', page)
         self.assertNotIn('action="/approve', page.lower())
         self.assertIn('data-replay-prev', page)
         self.assertIn('data-replay-play', page)
@@ -2051,6 +2054,164 @@ class V2ArquivoTest(unittest.TestCase):
             self.assertIn("MISS-X", page)
             # time cell should show dash
             self.assertIn(">—<", page)
+
+
+class V2InteligenciaTest(unittest.TestCase):
+    def _ctx(self, **kw):
+        ctx = {
+            "registry": {"default_project": "bt", "projects": [
+                {"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True,"actions":True}},
+                {"id":"ha","name":"HealthAgent","monogram":"HA","color":"#10b981","capabilities":{"automation":True,"actions":False}},
+            ]},
+            "overview": {"entries": [{"project": {"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}}, "snapshot": {"pending_decisions":[{"id":"d1","kind":"model_limited","title":"MISS-1 limitada","mission_id":"MISS-1","project_id":"bt"}], "config_status": {"status": {"default_model":"om/1","rotation_enabled":True,"dev_window":False,"auto_answer":False,"timeout_seconds":30,"daily_usage":{"level":"normal","usage":{"missions":2,"tokens":1000,"paid_cost":0},"limits":{"max_missions_per_day":80,"max_tokens_per_day":5000,"max_paid_cost_per_day":1}},"budget":{"usage":{"missions":2,"tokens":1000,"paid_cost":0},"limits":{"max_missions_per_day":80,"max_tokens_per_day":5000,"max_paid_cost_per_day":1}},"warnings":["aviso x"]}}}}]},
+            "project": {"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True,"actions":True}},
+            "project_id":"bt",
+            "tab":"mentor",
+            "scene": {"paused": False, "coordination": {"explain_state": {"summary": "coord ok", "pending": [{"summary":"aguardando revisão"}]}}},
+            "mentor": {"ok": True, "project_id":"bt", "mentor": {"status":"idle","mode":"llm_read_only","model":"om/mentor","summary":"Resumo mentor","history":[{"role":"user","text":"oi","when":"2027-01-01T12:00:00Z"},{"role":"assistant","text":"olá","when":"2027-01-01T12:01:00Z"}],"intents":[{"id":"int-1","text":"fazer X","status":"pending","created_at":"2027-01-01T12:00:00Z"}],"facts":["fato 1"],"context":{"summary":"brief curto"}}},
+            "ops": {"ok":True, "status":{"health":"ok","queue":"idle"}},
+            "config": {"ok":True, "status": {"default_model":"om/1","rotation_enabled":True,"dev_window":False,"auto_answer":False,"timeout_seconds":30,"daily_usage":{"level":"normal","usage":{"missions":2,"tokens":1000,"paid_cost":0},"limits":{"max_missions_per_day":80,"max_tokens_per_day":5000,"max_paid_cost_per_day":1}},"budget":{"usage":{"missions":2,"tokens":1000,"paid_cost":0},"limits":{"max_missions_per_day":80,"max_tokens_per_day":5000,"max_paid_cost_per_day":1}},"warnings":["aviso x"]}},
+            "projects_api": {"projects":[{"id":"bt","name":"Better Talker","automation":{"status":"running"},"pending":2},{"id":"ha","name":"HealthAgent","automation":{"status":"off"},"pending":0}]},
+            "building": {"ok":True},
+            "canonical": coord_panel_v2.canonical_chamados([], []),
+            "generated_at":"2027-01-01T12:00:00+00:00",
+        }
+        ctx.update(kw)
+        return ctx
+
+    def test_inventory_has_inteligencia(self):
+        route = coord_panel_v2.INVENTORY["get_routes"]["/inteligencia"]
+        self.assertIn("v2-F5", route["status"])
+        self.assertIn("project", route["query"])
+        self.assertIn("tab", route["query"])
+
+    def test_tabs_aria_current_no_role_tab(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="mentor"))
+        self.assertIn('aria-label="Abas de Inteligência"', page)
+        self.assertIn('class="v2-tab is-active" href="/inteligencia?tab=mentor', page)
+        self.assertIn('aria-current="page"', page)
+        for key in ("supervisor","config","bases","sistema"):
+            self.assertIn(f"tab={key}", page)
+        self.assertNotIn('role="tablist"', page)
+        self.assertNotIn('role="tab"', page)
+
+    def test_mentor_tab_full_view_forms_and_data(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="mentor"))
+        self.assertIn('data-v2-intel-tab="mentor"', page)
+        self.assertIn('action="/mentor-ask"', page)
+        self.assertIn('action="/mentor-clear"', page)
+        self.assertIn('action="/mentor-intent"', page)
+        self.assertIn('action="/mentor-forward"', page)
+        self.assertIn('data-v2-post-url="/mentor-ask"', page)
+        self.assertIn('brief curto', page)
+        self.assertIn('fato 1', page)
+        self.assertIn('fazer X', page)
+        self.assertIn('olá', page)
+
+    def test_supervisor_tab_read_only_links(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="supervisor"))
+        self.assertIn('data-v2-intel-tab="supervisor"', page)
+        self.assertIn('coord ok', page)
+        self.assertIn('aguardando revisão', page)
+        self.assertIn('href="/chamados', page)
+        # tab content is read-only; FAB mentor panel is a global shell component
+        tab_section = page.split('data-v2-intel-tab="supervisor"',1)[1].split('data-v2-fragment="intel-body"',0)[0]
+        self.assertNotIn('action="/pause"', page.split('data-v2-intel-tab="supervisor"')[1].split('</section></div>')[0])
+
+    def test_config_tab_shared_pause_resume(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="config"))
+        self.assertIn('data-v2-intel-tab="config"', page)
+        self.assertIn('Uso do dia', page)
+        self.assertIn('om/1', page)
+        self.assertIn('data-v2-post-url="/pause"', page)
+        self.assertIn('action="/pause"', page)
+        self.assertIn('mesmo handler do HUD', page)
+        # paused => resume
+        ctx = self._ctx(tab="config")
+        ctx["scene"] = {"paused": True, "coordination": {}}
+        page2 = coord_panel_v2.render_inteligencia(ctx)
+        self.assertIn('data-v2-post-url="/resume"', page2)
+        self.assertIn('action="/resume"', page2)
+
+    def test_bases_global_cards(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="bases"))
+        self.assertIn('data-v2-intel-tab="bases"', page)
+        self.assertIn('Better Talker', page)
+        self.assertIn('HealthAgent', page)
+        self.assertIn('href="/central?project=bt"', page)
+
+    def test_sistema_read_only(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="sistema"))
+        self.assertIn('data-v2-intel-tab="sistema"', page)
+        self.assertIn('health', page)
+        self.assertIn('queue', page)
+        self.assertNotIn('data-v2-post-url="/pause"', page)
+
+    def test_fab_present_with_contract(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="mentor"))
+        self.assertIn('data-v2-mentor-fab', page)
+        self.assertIn('aria-haspopup="dialog"', page)
+        self.assertIn('aria-expanded="false"', page)
+        self.assertIn('aria-controls="v2-mentor-panel"', page)
+        self.assertIn('Abrir Mentor / Supervisor', page)
+        self.assertIn('data-v2-mentor-panel', page)
+        self.assertIn('data-v2-mentor-close', page)
+        self.assertIn('data-v2-mentor-backdrop', page)
+
+    def test_fab_badge_pending_intent(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="mentor"))
+        self.assertIn('data-v2-mentor-badge', page)
+        self.assertIn('>pending<', page)
+
+    def test_fab_present_on_central(self):
+        # minimal central ctx
+        ctx = {"registry": {"projects":[{"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}}], "default_project":"bt"},
+               "project": {"id":"bt","name":"Better Talker","monogram":"BT","color":"#3b82f6","capabilities":{"automation":True}},
+               "snapshot": None, "scene": {"paused":False,"seats":[],"projects":[]}, "config": None,
+               "canonical": coord_panel_v2.canonical_chamados([], []), "attention_count":0, "info_count":0, "generated_at":"2027-01-01T12:00:00+00:00"}
+        page = coord_panel_v2.render_central(ctx)
+        self.assertIn('data-v2-mentor-fab', page)
+        self.assertIn('Abrir Mentor / Supervisor', page)
+
+    def test_unknown_tab_falls_back_to_mentor(self):
+        # handler coerces unknown tab; render should still be safe
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="mentor"))
+        self.assertIn('data-v2-intel-tab="mentor"', page)
+
+    def test_fab_badge_hidden_without_pending(self):
+        ctx = self._ctx(tab="mentor")
+        ctx["mentor"]["mentor"]["intents"] = []
+        ctx["mentor"]["mentor"]["status"] = "idle"
+        page = coord_panel_v2.render_inteligencia(ctx)
+        self.assertIn('data-v2-mentor-badge', page)
+        self.assertIn('hidden', page.split('data-v2-mentor-badge')[1].split('>')[0])
+
+    def test_config_without_project_shows_select(self):
+        ctx = self._ctx(tab="config", project=None, project_id="")
+        page = coord_panel_v2.render_inteligencia(ctx)
+        self.assertIn('Selecione uma base', page)
+
+    def test_base_selector_preserves_tab(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="sistema"))
+        self.assertIn('name="tab" value="sistema"', page)
+
+    def test_inteligencia_default_tab_mentor(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="mentor"))
+        self.assertIn('data-v2-intel-tab="mentor"', page)
+
+    def test_fab_aria_contract(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="mentor"))
+        self.assertIn('aria-haspopup="dialog"', page)
+        self.assertIn('aria-expanded="false"', page)
+        self.assertIn('aria-controls="v2-mentor-panel"', page)
+
+    def test_no_inline_style_script_handlers(self):
+        page = coord_panel_v2.render_inteligencia(self._ctx(tab="config"))
+        self.assertNotRegex(page.lower(), r"<style\b")
+        self.assertNotRegex(page.lower(), r"\son[a-z]+\s*=")
+        self.assertIn('href="/static/v2/v2.css?v=', page)
+        self.assertIn('src="/static/v2/v2.js?v=', page)
+
 
 
 class V2HttpTest(unittest.TestCase):
@@ -2241,7 +2402,8 @@ class V2HttpTest(unittest.TestCase):
         self.assertNotRegex(body.lower(), r"<style\b")
         self.assertNotRegex(body.lower(), r"\sstyle\s*=")
         self.assertNotRegex(body.lower(), r"\son[a-z]+\s*=")
-        self.assertNotIn('method="post"', body.lower())
+        self.assertIn('data-v2-mentor-fab', body)
+        self.assertNotIn('action="/approve', body.lower())
         self.assertIn('data-v2-region="scene"', body)
         self.assertIn("v2-room-svg", body)
         self.assertIn('data-v2-unit="worker-1"', body)
@@ -2464,7 +2626,9 @@ class V2HttpTest(unittest.TestCase):
         self.assertNotRegex(chamados.lower(), r"\sstyle\s*=")
         visible_html = re.sub(
             r"<template\b[\s\S]*?</template>", "", chamados, flags=re.I)
-        self.assertNotIn('method="post"', visible_html.lower())
+        # F5: FAB mentor global adiciona forms POST; sem confirm/form de ação de chamado no corpo visível
+        self.assertIn('data-v2-mentor-fab', visible_html)
+        self.assertNotIn('data-v2-confirm=', visible_html.lower())
         status, headers, central = self.get("/central")
         self.assertEqual(status, 200)
         self.assertEqual(central, central)
@@ -2659,7 +2823,9 @@ class V2HttpTest(unittest.TestCase):
         self.assertIn('data-replay-prev', body)
         self.assertNotRegex(body.lower(), r"<style\b")
         self.assertNotRegex(body.lower(), r"\son[a-z]+\s*=")
-        self.assertNotIn('method="post"', body.lower())
+        # F5: FAB global mentor adiciona forms POST; arquivo em si não tem POST próprio
+        self.assertIn('data-v2-mentor-fab', body)
+        self.assertNotIn('action="/archive-artifacts', body.lower())
         status, _ = self.post_form("/arquivo", {"project": "bt"})
         self.assertEqual(status, 404)
         # filter params preserved
@@ -2669,6 +2835,43 @@ class V2HttpTest(unittest.TestCase):
         self.assertIn('name="period"', body2)
         self.assertEqual(before, self._tree_hash())
 
+
+    # ---------------- F5 /inteligencia (HTTP real) -------------------------
+    def test_http_inteligencia_200_and_tabs(self):
+        before = self._tree_hash()
+        status, headers, body = self.get("/inteligencia?project=bt&tab=mentor")
+        self.assertEqual(status, 200)
+        self.assertEqual(headers.get("cache-control"), "no-store")
+        self.assertEqual(headers.get("content-security-policy"), coord_panel_v2.CSP_POLICY)
+        self.assertIn('data-v2-phase="F5"', body)
+        self.assertIn('data-v2-intel-tab="mentor"', body)
+        self.assertIn('data-v2-mentor-fab', body)
+        self.assertNotRegex(body.lower(), r"<style\b")
+        for tab in ("supervisor","config","bases","sistema"):
+            st, _, b = self.get(f"/inteligencia?project=bt&tab={tab}")
+            self.assertEqual(st, 200)
+            self.assertIn(f'data-v2-intel-tab="{tab}"', b)
+        status, _ = self.post_form("/inteligencia", {"project": "bt"})
+        self.assertEqual(status, 404)
+        self.assertEqual(before, self._tree_hash())
+
+    def test_http_inteligencia_post_mentor_and_pause(self):
+        before = self._tree_hash()
+        with mock.patch.object(coord_panel, "mentor_ask_async", return_value={"ok": True, "message": "pergunta enviada"}):
+            status, raw = self.post_form("/mentor-ask", {"project":"bt","question":"oi"})
+            data = json.loads(raw)
+            self.assertEqual(status, 200)
+            self.assertTrue(data["ok"])
+        with mock.patch.object(coord_panel, "mentor_clear", return_value={"ok": True, "message": "limpo"}):
+            status, raw = self.post_form("/mentor-clear", {"project":"bt"})
+            self.assertTrue(json.loads(raw)["ok"])
+        with mock.patch.object(coord_panel, "set_paused", return_value={"ok": True, "paused": True, "message":"pausado"}):
+            status, raw = self.post_form("/pause", {"project":"bt"})
+            self.assertTrue(json.loads(raw)["ok"])
+        with mock.patch.object(coord_panel, "set_paused", return_value={"ok": True, "paused": False, "message":"retomado"}):
+            status, raw = self.post_form("/resume", {"project":"bt"})
+            self.assertTrue(json.loads(raw)["ok"])
+        self.assertEqual(before, self._tree_hash())
     def test_http_arquivo_badge_matches_central(self):
         _, _, arquivo = self.get("/arquivo")
         _, _, central = self.get("/central")

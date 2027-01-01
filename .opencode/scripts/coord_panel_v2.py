@@ -131,6 +131,11 @@ INVENTORY = {
             "note": "global (todas as bases), read-only; filtros server-side; "
                     "timeline agrupada por dia + replay + entregas; sem POST",
         },
+        "/inteligencia": {
+            "status": "v2-F5 experimental",
+            "query": ["project", "tab"],
+            "note": "abas mentor|supervisor|config|bases|sistema; mentor+FAB mesmo sistema; config pausa/retoma compartilhado",
+        },
         "/": {
             "status": "legado",
             "query": ["project"],
@@ -748,15 +753,15 @@ def _rail_html(project_id: str, attention_count: int,
     missoes_aria = ' aria-current="page"' if active == "missoes" else ""
     arquivo_cls = "v2-rail-link" + (" is-active" if active == "arquivo" else "")
     arquivo_aria = ' aria-current="page"' if active == "arquivo" else ""
+    intel_cls = "v2-rail-link" + (" is-active" if active == "inteligencia" else "")
+    intel_aria = ' aria-current="page"' if active == "inteligencia" else ""
     return (
         '<nav class="v2-rail" aria-label="Navegação principal">'
         f'<a class="{central_cls}" href="/central{_esc(query)}"{central_aria}>Central</a>'
         f'<a class="{chamados_cls}" href="/chamados" data-v2-route="/chamados"{chamados_aria}>Chamados {count_html}</a>'
         f'<a class="{missoes_cls}" href="/missoes{_esc(query)}"{missoes_aria}>Missões</a>'
         f'<a class="{arquivo_cls}" href="/arquivo"{arquivo_aria}>Arquivo</a>'
-        '<span class="v2-rail-link is-pending" '
-        'data-v2-route-pending="/inteligencia" aria-disabled="true" '
-        'title="Disponível na fatia F5">Inteligência</span>'
+        f'<a class="{intel_cls}" href="/inteligencia{_esc(query)}" data-v2-route="/inteligencia"{intel_aria}>Inteligência</a>'
         '</nav>')
 
 
@@ -2151,7 +2156,7 @@ def render_central(ctx: dict | None = None) -> str:
  <div class="v2-hud-usage-wrap" data-v2-fragment="usage">{_usage_html(config if project is not None else None)}</div>
  <span class="v2-conn" id="v2-conn" data-v2-conn data-state="online" role="status" aria-live="polite"><span class="v2-conn-dot" aria-hidden="true"></span><span data-v2-conn-label>Ao vivo</span><span class="v2-conn-sep" aria-hidden="true"> · </span><span data-v2-last-updated data-datetime="{_esc(generated_at)}">atualizado {_esc(_fmt_local(generated_at))}</span></span>
 </header>
-{_rail_html(current_id, canonical_count, active='missoes')}
+{_rail_html(current_id, canonical_count, active='central')}
 <main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
  <header class="v2-page-head">
   <p class="v2-eyebrow">{_esc(eyebrow)}</p>
@@ -2169,6 +2174,7 @@ def render_central(ctx: dict | None = None) -> str:
  <div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
 </main>
 </div>
+{_v2_fab_html(current_id)}
 <script src="/static/v2/v2.js?v={version}" defer></script>
 </body></html>"""
 
@@ -2860,6 +2866,7 @@ def render_chamados(ctx: dict | None = None) -> str:
  <div class="v2-briefing-body" data-v2-briefing-body tabindex="-1"></div>
 </section>
 <div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
+{_v2_fab_html(filter_project)}
 <script src="/static/v2/v2.js?v={version}" defer></script>
 </body></html>"""
 
@@ -4164,6 +4171,398 @@ def render_missoes(ctx: dict | None = None) -> str:
 </section>
 <script src="/static/v2/v2.js?v={version}" defer></script>
 </body></html>"""
+def _mentor_badge_state(mentor_payload: dict | None) -> str:
+    """Return 'pending' | 'thinking' | '' for FAB badge."""
+    m = (mentor_payload or {}).get("mentor") if isinstance(mentor_payload, dict) else None
+    if not isinstance(m, dict):
+        return ""
+    status = str(m.get("status") or m.get("state") or "").lower()
+    if status in ("thinking", "running", "pending_question", "asking"):
+        return "thinking"
+    intents = m.get("intents") or []
+    if isinstance(intents, list):
+        for it in intents:
+            if isinstance(it, dict) and str(it.get("status") or "pending").lower() in ("pending", "new", "open"):
+                return "pending"
+    return ""
+
+
+def _mentor_panel_html(project_id: str, mentor_payload: dict | None = None, *, tab_mode: bool = False) -> str:
+    """Painel Mentor compartilhado (FAB/página). Sem segundo sistema."""
+    m = (mentor_payload or {}).get("mentor") if isinstance(mentor_payload, dict) else {}
+    ok = isinstance(mentor_payload, dict) and mentor_payload.get("ok")
+    status = m if isinstance(m, dict) else {}
+    history = status.get("history") if isinstance(status.get("history"), list) else []
+    intents = status.get("intents") if isinstance(status.get("intents"), list) else []
+    facts = status.get("facts") if isinstance(status.get("facts"), list) else []
+    brief = status.get("context") if isinstance(status.get("context"), dict) else {}
+    summary = str(brief.get("summary") or status.get("summary") or "")
+    model = str(status.get("model") or status.get("model_ref") or "—")
+    mode = str(status.get("mode") or "llm_read_only")
+    can_ask = bool(project_id) and ok is not False
+    ask_disabled = "" if can_ask else " disabled"
+    pid_input = f'<input type="hidden" name="project" value="{_esc(project_id)}">'
+
+    history_rows = []
+    for item in history[-20:]:
+        if not isinstance(item, dict):
+            continue
+        role = str(item.get("role") or item.get("kind") or "msg")
+        text = str(item.get("text") or item.get("content") or item.get("question") or "")
+        when = _fmt_local(item.get("when") or item.get("at") or item.get("created_at"))
+        history_rows.append(
+            f'<li class="v2-mentor-msg role-{_esc(role)}">'
+            f'<div class="v2-mentor-msg-meta"><span class="v2-badge v2-badge-muted">{_esc(role)}</span> <time>{_esc(when)}</time></div>'
+            f'<p class="v2-mentor-msg-text">{_esc(text)}</p></li>')
+    history_html = ('<ul class="v2-mentor-history">' + ''.join(history_rows) + '</ul>') if history_rows else '<p class="v2-empty">Nenhuma conversa registrada ainda.</p>'
+
+    fact_rows = ''.join(f'<li>{_esc(str(f))}</li>' for f in facts[-12:]) if facts else '<li class="v2-muted">Sem fatos registrados.</li>'
+    intent_rows = []
+    for it in intents[:20]:
+        if not isinstance(it, dict):
+            continue
+        iid = str(it.get("id") or it.get("intent_id") or it.get("file") or "")
+        text = str(it.get("text") or it.get("summary") or it.get("title") or "(sem texto)")
+        istatus = str(it.get("status") or "pending")
+        when = _fmt_local(it.get("when") or it.get("created_at") or it.get("at"))
+        fwd = ''
+        if iid and project_id:
+            fwd = (
+                f'<form method="post" action="/mentor-forward" data-v2-post-url="/mentor-forward" '
+                f'data-v2-confirm-text="Encaminhar esta intenção para o backlog/chamado do projeto?" '
+                f'data-v2-effect="A intenção será encaminhada pelo endpoint existente /mentor-forward; pode gerar chamado/proposta sem duplicar decisão." '
+                f'data-v2-action-label="Encaminhar intenção" class="v2-inline-form">'
+                f'{pid_input}<input type="hidden" name="intent_id" value="{_esc(iid)}">'
+                f'<button type="submit" class="v2-btn v2-btn-secondary"{ask_disabled}>Encaminhar</button></form>')
+        intent_rows.append(
+            f'<li class="v2-mentor-intent"><div class="v2-mentor-intent-head"><span class="v2-badge v2-badge-muted">{_esc(istatus)}</span> <time>{_esc(when)}</time></div>'
+            f'<p class="v2-mentor-intent-text">{_esc(text)}</p>{fwd}</li>')
+    intents_html = ('<ul class="v2-mentor-intents">' + ''.join(intent_rows) + '</ul>') if intent_rows else '<p class="v2-empty">Nenhuma intenção pendente.</p>'
+
+    ask_form = (
+        f'<form method="post" action="/mentor-ask" data-v2-post-url="/mentor-ask" class="v2-mentor-form" '
+        f'data-v2-confirm-text="Enviar pergunta ao Mentor?" data-v2-effect="A pergunta será enviada ao Mentor (endpoint existente /mentor-ask) e a resposta aparecerá no histórico." data-v2-action-label="Perguntar ao Mentor">'
+        f'{pid_input}'
+        f'<label class="v2-field"><span class="v2-field-label">Pergunta / intenção</span>'
+        f'<textarea name="question" rows="3" class="v2-input v2-textarea" placeholder="Descreva a dúvida ou intenção…"{" " if can_ask else " disabled"}></textarea></label>'
+        f'<div class="v2-form-actions"><button type="submit" class="v2-btn v2-btn-primary"{ask_disabled}>Perguntar</button></div></form>')
+    intent_form = (
+        f'<form method="post" action="/mentor-intent" data-v2-post-url="/mentor-intent" class="v2-mentor-form" '
+        f'data-v2-confirm-text="Registrar intenção para o Mentor?" data-v2-effect="A intenção será registrada via /mentor-intent e ficará visível para encaminhamento." data-v2-action-label="Registrar intenção">'
+        f'{pid_input}'
+        f'<label class="v2-field"><span class="v2-field-label">Registrar intenção</span>'
+        f'<textarea name="text" rows="2" class="v2-input v2-textarea" placeholder="Quero que o sistema…"{" " if can_ask else " disabled"}></textarea></label>'
+        f'<div class="v2-form-actions"><button type="submit" class="v2-btn v2-btn-secondary"{ask_disabled}>Registrar intenção</button></div></form>')
+    clear_form = (
+        f'<form method="post" action="/mentor-clear" data-v2-post-url="/mentor-clear" class="v2-mentor-form" '
+        f'data-v2-confirm-text="Limpar histórico do Mentor desta base?" data-v2-effect="O histórico de conversa do Mentor será limpo via /mentor-clear." data-v2-action-label="Limpar conversa">'
+        f'{pid_input}'
+        f'<div class="v2-form-actions"><button type="submit" class="v2-btn v2-btn-ghost"{ask_disabled}>Limpar conversa</button></div></form>')
+
+    badge = _mentor_badge_state(mentor_payload)
+    badge_html = f'<span class="v2-mentor-fab-badge" data-v2-mentor-badge>{_esc(badge)}</span>' if badge else '<span class="v2-mentor-fab-badge" data-v2-mentor-badge hidden></span>'
+    project_label = _esc(project_id or "base")
+
+    body = f"""
+      <div class="v2-mentor-status" data-v2-mentor-status>
+        <p class="v2-muted">Projeto: <strong class="mono">{project_label}</strong> · modo: <span class="mono">{_esc(mode)}</span> · modelo: <span class="mono">{_esc(model)}</span></p>
+        {f'<p class="v2-mentor-summary">{_esc(summary)}</p>' if summary else ''}
+      </div>
+      <section class="v2-mentor-block"><h3>Conversa</h3>{ask_form}{clear_form}<div class="v2-mentor-history-wrap">{history_html}</div></section>
+      <section class="v2-mentor-block"><h3>Intenções</h3>{intent_form}{intents_html}</section>
+      <section class="v2-mentor-block"><h3>Fatos / brief</h3><ul class="v2-mentor-facts">{fact_rows}</ul></section>
+      <p class="v2-muted"><a class="v2-archive-link" href="/inteligencia?tab=mentor&amp;project={_esc(project_id)}">Abrir visão completa do Mentor</a></p>
+    """
+    panel = f"""
+<div class="v2-modal-backdrop" data-v2-mentor-backdrop hidden></div>
+<aside id="v2-mentor-panel" class="v2-mentor-panel v2-modal" role="dialog" aria-modal="true" aria-labelledby="v2-mentor-title" data-v2-mentor-panel hidden>
+  <div class="v2-modal-head">
+    <div><p class="v2-kicker">Mentor / Supervisor</p><h2 id="v2-mentor-title">Mentor</h2></div>
+    <button type="button" class="v2-btn v2-btn-ghost" data-v2-mentor-close aria-label="Fechar Mentor">✕</button>
+  </div>
+  <div class="v2-modal-body" data-v2-mentor-body>{body}</div>
+</aside>"""
+    fab = f"""
+<button type="button" class="v2-mentor-fab" data-v2-mentor-fab aria-haspopup="dialog" aria-expanded="false" aria-controls="v2-mentor-panel" aria-label="Abrir Mentor / Supervisor">
+  <span class="v2-mentor-fab-icon" aria-hidden="true">✦</span>
+  <span class="v2-mentor-fab-label">Mentor</span>
+  {badge_html}
+</button>"""
+    return panel + fab
+
+
+
+def _v2_fab_html(project_id: str = "", mentor_payload: dict | None = None) -> str:
+    """FAB + painel mentor para shell v2 (mesma fonte/ações)."""
+    return _mentor_panel_html(project_id, mentor_payload)
+def _intel_tabs_html(active: str, project_id: str) -> str:
+    tabs = [("mentor","Mentor"),("supervisor","Supervisor"),("config","Configuração"),("bases","Bases"),("sistema","Sistema")]
+    out = ['<nav class="v2-tabs" aria-label="Abas de Inteligência">']
+    for key,label in tabs:
+        href = f"/inteligencia?tab={urllib.parse.quote(key)}"
+        if project_id and key != "bases":
+            href += f"&project={urllib.parse.quote(project_id)}"
+        elif project_id and key == "bases":
+            href += f"&project={urllib.parse.quote(project_id)}"
+        cls = "v2-tab" + (" is-active" if key == active else "")
+        aria = ' aria-current="page"' if key == active else ''
+        out.append(f'<a class="{cls}" href="{_esc(href)}"{aria}>{_esc(label)}</a>')
+    out.append('</nav>')
+    return ''.join(out)
+
+
+def render_inteligencia(ctx: dict | None = None) -> str:
+    ctx = dict(ctx or {})
+    registry = ctx.get("registry") if isinstance(ctx.get("registry"), dict) else {"projects": []}
+    project = ctx.get("project") if isinstance(ctx.get("project"), dict) else None
+    project_id = str(ctx.get("project_id") or (project or {}).get("id") or "")
+    tab = str(ctx.get("tab") or "mentor")
+    canonical = ctx.get("canonical") if isinstance(ctx.get("canonical"), dict) else canonical_chamados([], [])
+    canonical_count = int(canonical.get("attention_count") or 0)
+    info_count = int(canonical.get("info_count") or 0)
+    generated_at = str(ctx.get("generated_at") or "")
+    version = asset_version()
+    mentor = ctx.get("mentor") if isinstance(ctx.get("mentor"), dict) else {}
+    scene = ctx.get("scene") if isinstance(ctx.get("scene"), dict) else {}
+    config_payload = ctx.get("config") if isinstance(ctx.get("config"), dict) else {}
+    ops = ctx.get("ops") if isinstance(ctx.get("ops"), dict) else {}
+    overview = ctx.get("overview") if isinstance(ctx.get("overview"), dict) else {"entries":[]}
+    projects_api_data = ctx.get("projects_api") if isinstance(ctx.get("projects_api"), dict) else {}
+    building = ctx.get("building") if isinstance(ctx.get("building"), dict) else {}
+
+    project_name = str((project or {}).get("name") or "Todas as bases")
+    # base selector
+    projects = list(registry.get("projects") or [])
+    options = ['<option value="">Selecionar base…</option>'] if not project_id else []
+    for item in projects:
+        if not isinstance(item, dict): continue
+        pid = str(item.get("id") or "")
+        if not pid: continue
+        selected = " selected" if pid == project_id else ""
+        label = str(item.get("name") or pid)
+        options.append(f'<option value="{_esc(pid)}"{selected}>{_esc(label)}</option>')
+
+    body_inner = ""
+    if tab == "mentor":
+        m = (mentor or {}).get("mentor") if isinstance(mentor, dict) else {}
+        ok = isinstance(mentor, dict) and mentor.get("ok")
+        status = m if isinstance(m, dict) else {}
+        history = status.get("history") if isinstance(status.get("history"), list) else []
+        intents = status.get("intents") if isinstance(status.get("intents"), list) else []
+        facts = status.get("facts") if isinstance(status.get("facts"), list) else []
+        brief = status.get("context") if isinstance(status.get("context"), dict) else {}
+        summary = str(brief.get("summary") or status.get("summary") or "")
+        model = str(status.get("model") or status.get("model_ref") or "—")
+        mode = str(status.get("mode") or "llm_read_only")
+        can_ask = bool(project_id)
+        ask_disabled = "" if can_ask else " disabled"
+        pid_input = f'<input type="hidden" name="project" value="{_esc(project_id)}">'
+        history_rows = []
+        for item in history[-20:]:
+            if not isinstance(item, dict): continue
+            role = str(item.get("role") or item.get("kind") or "msg")
+            text = str(item.get("text") or item.get("content") or item.get("question") or "")
+            when = _fmt_local(item.get("when") or item.get("at") or item.get("created_at"))
+            history_rows.append(f'<li class="v2-mentor-msg role-{_esc(role)}"><div class="v2-mentor-msg-meta"><span class="v2-badge v2-badge-muted">{_esc(role)}</span> <time>{_esc(when)}</time></div><p class="v2-mentor-msg-text">{_esc(text)}</p></li>')
+        history_html = ('<ul class="v2-mentor-history">' + ''.join(history_rows) + '</ul>') if history_rows else '<p class="v2-empty">Nenhuma conversa registrada ainda.</p>'
+        fact_rows = ''.join(f'<li>{_esc(str(f))}</li>' for f in facts[-12:]) if facts else '<li class="v2-muted">Sem fatos registrados.</li>'
+        intent_rows = []
+        for it in intents[:20]:
+            if not isinstance(it, dict): continue
+            iid = str(it.get("id") or it.get("intent_id") or it.get("file") or "")
+            text = str(it.get("text") or it.get("summary") or it.get("title") or "(sem texto)")
+            istatus = str(it.get("status") or "pending")
+            when = _fmt_local(it.get("when") or it.get("created_at") or it.get("at"))
+            fwd = ''
+            if iid and project_id:
+                fwd = (f'<form method="post" action="/mentor-forward" data-v2-post-url="/mentor-forward" data-v2-confirm-text="Encaminhar esta intenção para o backlog/chamado do projeto?" data-v2-effect="A intenção será encaminhada pelo endpoint existente /mentor-forward; pode gerar chamado/proposta sem duplicar decisão." data-v2-action-label="Encaminhar intenção" class="v2-inline-form">{pid_input}<input type="hidden" name="intent_id" value="{_esc(iid)}"><button type="submit" class="v2-btn v2-btn-secondary"{ask_disabled}>Encaminhar</button></form>')
+            intent_rows.append(f'<li class="v2-mentor-intent"><div class="v2-mentor-intent-head"><span class="v2-badge v2-badge-muted">{_esc(istatus)}</span> <time>{_esc(when)}</time></div><p class="v2-mentor-intent-text">{_esc(text)}</p>{fwd}</li>')
+        intents_html = ('<ul class="v2-mentor-intents">' + ''.join(intent_rows) + '</ul>') if intent_rows else '<p class="v2-empty">Nenhuma intenção pendente.</p>'
+        ask_form = (f'<form method="post" action="/mentor-ask" data-v2-post-url="/mentor-ask" class="v2-mentor-form" data-v2-confirm-text="Enviar pergunta ao Mentor?" data-v2-effect="A pergunta será enviada ao Mentor (endpoint existente /mentor-ask) e a resposta aparecerá no histórico." data-v2-action-label="Perguntar ao Mentor">{pid_input}<label class="v2-field"><span class="v2-field-label">Pergunta / intenção</span><textarea name="question" rows="4" class="v2-input v2-textarea" placeholder="Descreva a dúvida ou intenção…"{" " if can_ask else " disabled"}></textarea></label><div class="v2-form-actions"><button type="submit" class="v2-btn v2-btn-primary"{ask_disabled}>Perguntar</button></div></form>')
+        intent_form = (f'<form method="post" action="/mentor-intent" data-v2-post-url="/mentor-intent" class="v2-mentor-form" data-v2-confirm-text="Registrar intenção para o Mentor?" data-v2-effect="A intenção será registrada via /mentor-intent e ficará visível para encaminhamento." data-v2-action-label="Registrar intenção">{pid_input}<label class="v2-field"><span class="v2-field-label">Registrar intenção</span><textarea name="text" rows="2" class="v2-input v2-textarea" placeholder="Quero que o sistema…"{" " if can_ask else " disabled"}></textarea></label><div class="v2-form-actions"><button type="submit" class="v2-btn v2-btn-secondary"{ask_disabled}>Registrar intenção</button></div></form>')
+        clear_form = (f'<form method="post" action="/mentor-clear" data-v2-post-url="/mentor-clear" class="v2-mentor-form" data-v2-confirm-text="Limpar histórico do Mentor desta base?" data-v2-effect="O histórico de conversa do Mentor será limpo via /mentor-clear." data-v2-action-label="Limpar conversa">{pid_input}<div class="v2-form-actions"><button type="submit" class="v2-btn v2-btn-ghost"{ask_disabled}>Limpar conversa</button></div></form>')
+        err = ''
+        if isinstance(mentor, dict) and not mentor.get("ok", True):
+            err = f'<p class="v2-error" role="status">{_esc(str(mentor.get("error") or "Mentor indisponível"))}</p>'
+        body_inner = f"""
+        <section class="v2-card v2-intel-section" data-v2-intel-tab="mentor">
+          <div class="v2-section-head"><div><p class="v2-kicker">Mentor</p><h2 class="v2-section-title">Conversa e intenções</h2></div></div>
+          {err}
+          <p class="v2-muted">Projeto: <strong class="mono">{_esc(project_id or "—")}</strong> · modo: <span class="mono">{_esc(mode)}</span> · modelo: <span class="mono">{_esc(model)}</span></p>
+          {f'<p class="v2-mentor-summary">{_esc(summary)}</p>' if summary else ''}
+          <div class="v2-intel-grid">
+            <section class="v2-mentor-block"><h3>Perguntar</h3>{ask_form}{clear_form}</section>
+            <section class="v2-mentor-block"><h3>Registrar intenção</h3>{intent_form}</section>
+          </div>
+          <section class="v2-mentor-block"><h3>Histórico</h3>{history_html}</section>
+          <section class="v2-mentor-block"><h3>Intenções</h3>{intents_html}</section>
+          <section class="v2-mentor-block"><h3>Fatos / brief</h3><ul class="v2-mentor-facts">{fact_rows}</ul></section>
+        </section>"""
+    elif tab == "supervisor":
+        coord = scene.get("coordination") if isinstance(scene.get("coordination"), dict) else {}
+        explain = coord.get("explain_state") if isinstance(coord.get("explain_state"), dict) else {}
+        summary = str(explain.get("summary") or coord.get("summary") or "Sem resumo de coordenação.")
+        pending = explain.get("pending") if isinstance(explain.get("pending"), list) else []
+        pending_html = ''.join(f'<li>{_esc(str(x.get("summary") or x.get("title") or x))}</li>' for x in pending[:20]) or '<li class="v2-muted">Nenhuma pendência explícita.</li>'
+        decisions = overview.get("attention") or []
+        # use canonical attention count for coherence
+        dec_items = []
+        for entry in (overview.get("entries") or []):
+            snap = entry.get("snapshot") or {}
+            for d in (snap.get("pending_decisions") or []):
+                if isinstance(d, dict): dec_items.append(d)
+        dec_html = ''.join(
+            f'<li><a class="v2-archive-link" href="/chamados#{_esc(str(d.get("id") or ""))}">{_esc(str(d.get("kind") or "chamado"))}</a> · {_esc(str(d.get("title") or d.get("summary") or d.get("mission_id") or ""))}</li>'
+            for d in dec_items[:20]) or '<li class="v2-muted">Sem pendências de decisão.</li>'
+        body_inner = f"""
+        <section class="v2-card v2-intel-section" data-v2-intel-tab="supervisor">
+          <div class="v2-section-head"><div><p class="v2-kicker">Supervisor</p><h2 class="v2-section-title">Coordenação</h2></div></div>
+          <p class="v2-mentor-summary">{_esc(summary)}</p>
+          <div class="v2-intel-grid">
+            <section class="v2-mentor-block"><h3>Estado explicado</h3><ul class="v2-mentor-facts">{pending_html}</ul></section>
+            <section class="v2-mentor-block"><h3>Pendências / Chamados</h3><ul class="v2-mentor-facts">{dec_html}</ul><p><a class="v2-btn v2-btn-secondary" href="/chamados">Abrir Chamados</a></p></section>
+          </div>
+        </section>"""
+    elif tab == "config":
+        cfg = config_payload.get("status") if isinstance(config_payload.get("status"), dict) else {}
+        daily = cfg.get("daily_usage") if isinstance(cfg.get("daily_usage"), dict) else {}
+        budget = cfg.get("budget") if isinstance(cfg.get("budget"), dict) else {}
+        usage = (budget.get("usage") or daily.get("usage") or {})
+        limits = (budget.get("limits") or daily.get("limits") or {})
+        paused = bool(scene.get("paused"))
+        warnings = cfg.get("warnings") if isinstance(cfg.get("warnings"), list) else []
+        warn_html = ''.join(f'<li>{_esc(str(w))}</li>' for w in warnings) or '<li class="v2-muted">Sem avisos.</li>'
+        pause_form = ''
+        if project_id:
+            if paused:
+                pause_form = (f'<form method="post" action="/resume" data-v2-post-url="/resume" class="v2-inline-form" data-v2-confirm-text="Retomar a fila desta base?" data-v2-effect="A fila será retomada via /resume (mesmo handler do HUD)." data-v2-action-label="Retomar fila"><input type="hidden" name="project" value="{_esc(project_id)}"><button type="submit" class="v2-btn v2-btn-primary">Retomar fila</button></form>')
+            else:
+                pause_form = (f'<form method="post" action="/pause" data-v2-post-url="/pause" class="v2-inline-form" data-v2-confirm-text="Pausar a fila desta base?" data-v2-effect="A fila será pausada via /pause (mesmo handler do HUD); nenhuma nova missão será despachada." data-v2-action-label="Pausar fila"><input type="hidden" name="project" value="{_esc(project_id)}"><button type="submit" class="v2-btn v2-btn-secondary">Pausar fila</button></form>')
+        body_inner = f"""
+        <section class="v2-card v2-intel-section" data-v2-intel-tab="config">
+          <div class="v2-section-head"><div><p class="v2-kicker">Configuração</p><h2 class="v2-section-title">Uso, modelo e fila</h2></div></div>
+          <div class="v2-intel-grid">
+            <section class="v2-mentor-block"><h3>Uso do dia / limites</h3>
+              <ul class="v2-mentor-facts">
+                <li>Missões: {_esc(str((usage or {}).get("missions","—")))} / {_esc(str((limits or {}).get("max_missions_per_day","—")))}</li>
+                <li>Tokens: {_esc(str((usage or {}).get("tokens","—")))} / {_esc(str((limits or {}).get("max_tokens_per_day","—")))}</li>
+                <li>Custo pago: {_esc(str((usage or {}).get("paid_cost","—")))} / {_esc(str((limits or {}).get("max_paid_cost_per_day","—")))}</li>
+                <li>Nível: {_esc(str(daily.get("level") or "—"))}</li>
+              </ul>
+            </section>
+            <section class="v2-mentor-block"><h3>Modelo / flags</h3>
+              <ul class="v2-mentor-facts">
+                <li>Modelo padrão: <span class="mono">{_esc(str(cfg.get("default_model") or cfg.get("model") or "—"))}</span></li>
+                <li>Rotação: {_esc(str(cfg.get("rotation_enabled", "—")))}</li>
+                <li>dev-window: {_esc(str(cfg.get("dev_window", "—")))}</li>
+                <li>auto-answer: {_esc(str(cfg.get("auto_answer", "—")))}</li>
+                <li>timeout: {_esc(str(cfg.get("timeout_seconds", "—")))}</li>
+                <li>Pausada: {_esc("sim" if paused else "não")}</li>
+              </ul>
+              <div class="v2-form-actions">{pause_form or '<span class="v2-muted">Selecione uma base.</span>'}</div>
+            </section>
+          </div>
+          <section class="v2-mentor-block"><h3>Avisos</h3><ul class="v2-mentor-facts">{warn_html}</ul></section>
+        </section>"""
+    elif tab == "bases":
+        entries = projects_api_data.get("projects") if isinstance(projects_api_data.get("projects"), list) else []
+        cards = []
+        for p in entries:
+            if not isinstance(p, dict): continue
+            pid = str(p.get("id") or "")
+            name = str(p.get("name") or pid)
+            status = str((p.get("automation") or {}).get("status") or p.get("status") or "—")
+            pending = p.get("pending") or p.get("attention_count") or 0
+            cards.append(f'<article class="v2-card v2-base-card"><h3>{_esc(name)}</h3><p class="v2-muted mono">{_esc(pid)}</p><p>Status: {_esc(status)}</p><p>Pendências: {_esc(str(pending))}</p><p><a class="v2-btn v2-btn-secondary" href="/central?project={_esc(pid)}">Abrir Central</a></p></article>')
+        if not cards:
+            cards.append('<p class="v2-empty">Nenhuma base registrada.</p>')
+        body_inner = f"""
+        <section class="v2-card v2-intel-section" data-v2-intel-tab="bases">
+          <div class="v2-section-head"><div><p class="v2-kicker">Bases</p><h2 class="v2-section-title">Projetos / salas</h2></div></div>
+          <div class="v2-base-cards">{''.join(cards)}</div>
+        </section>"""
+    else: # sistema
+        ops_s = ops.get("status") if isinstance(ops.get("status"), dict) else (ops if isinstance(ops, dict) else {})
+        cfg_s = config_payload.get("status") if isinstance(config_payload.get("status"), dict) else {}
+        def dl(d):
+            if not isinstance(d, dict): return '<li class="v2-muted">Indisponível.</li>'
+            return ''.join(f'<li><span class="mono">{_esc(str(k))}</span>: {_esc(str(v))}</li>' for k,v in list(d.items())[:30]) or '<li class="v2-muted">Sem dados.</li>'
+        body_inner = f"""
+        <section class="v2-card v2-intel-section" data-v2-intel-tab="sistema">
+          <div class="v2-section-head"><div><p class="v2-kicker">Sistema</p><h2 class="v2-section-title">Ops / infra / config</h2></div></div>
+          <div class="v2-intel-grid">
+            <section class="v2-mentor-block"><h3>Ops / Infra</h3><ul class="v2-mentor-facts">{dl(ops_s)}</ul></section>
+            <section class="v2-mentor-block"><h3>Config status</h3><ul class="v2-mentor-facts">{dl(cfg_s)}</ul></section>
+          </div>
+        </section>"""
+
+    tabs_html = _intel_tabs_html(tab, project_id)
+    fab_panel = _mentor_panel_html(project_id, mentor)
+
+    status_html = (
+        f'<a class="v2-hud-badge {"has-attention" if canonical_count else "is-calm"}" '
+        'href="/chamados" data-v2-chamados data-v2-route="/chamados" '
+        f'data-v2-canonical-count="{canonical_count}" '
+        f'data-v2-info-count="{info_count}" role="status" '
+        f'aria-label="Chamados: {canonical_count} de atenção real" '
+        'title="Chamados: atenção real">'
+        '<span class="v2-ico" aria-hidden="true">🔔</span>'
+        '<span class="v2-hud-badge-label">Chamados</span>'
+        f'<strong class="v2-badge-num">{canonical_count}</strong></a>'
+        + (f'<span class="v2-hud-info" data-v2-info-note>Avisos informativos: {info_count} (não contam como atenção)</span>' if info_count else ""))
+    usage_html = (
+        '<div class="v2-hud-usage is-unavailable" data-v2-usage data-v2-usage-level="unavailable">'
+        '<span class="v2-ico" aria-hidden="true">⚡</span>'
+        '<span class="v2-usage-title">Inteligência</span>'
+        '<span class="v2-usage-muted">mentor · supervisor · config</span></div>')
+
+    content = f"""
+ <header class="v2-page-head">
+  <p class="v2-eyebrow">Inteligência</p>
+  <h1>Inteligência</h1>
+  <p class="v2-sub">{_esc(project_name)} · abas por base (Bases global).</p>
+ </header>
+ {tabs_html}
+ <div data-v2-fragment="intel-body">{body_inner}</div>"""
+
+    return f"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#070b10">
+<title>Inteligência — Better Talker</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/v2/v2.css?v={version}">
+</head><body class="v2-body" data-page="inteligencia" data-v2-phase="F5" data-v2-version="{version}" data-project="{_esc(project_id)}" data-v2-refresh-ms="8000" data-v2-live-ms="1000">
+<a class="v2-skip" href="#v2-main">Pular para o conteúdo</a>
+<div class="v2-shell" data-v2-shell>
+<header class="v2-hud" data-v2-region="hud">
+ <div class="v2-hud-base">
+  <form class="v2-base-form" method="get" action="/inteligencia">
+   <input type="hidden" name="tab" value="{_esc(tab)}">
+   <label class="v2-base-label" for="v2-base-select">Base</label>
+   <select class="v2-base-select" id="v2-base-select" name="project" data-v2-base-select aria-label="Selecionar base">{"".join(options)}</select>
+   <noscript><button class="v2-btn" type="submit">Abrir</button></noscript>
+  </form>
+ </div>
+ <div class="v2-hud-status" data-v2-fragment="hud-status">{status_html}</div>
+ <div class="v2-hud-usage-wrap" data-v2-fragment="usage">{usage_html}</div>
+ <p class="v2-updated" data-v2-last-updated aria-live="off">Atualizado agora</p>
+</header>
+<div class="v2-layout">
+ {_rail_html(project_id, canonical_count, active="inteligencia")}
+ <main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
+ {content}
+ </main>
+</div>
+</div>
+{fab_panel}
+<div class="v2-toast" data-v2-toast role="status" aria-live="polite" aria-atomic="true" hidden></div>
+<div class="v2-announcer sr-only" data-v2-announcer aria-live="polite" aria-atomic="true"></div>
+<script defer src="/static/v2/v2.js?v={version}"></script>
+</body></html>"""
+
+
 def render_arquivo(ctx: dict | None = None) -> str:
     """Página Arquivo global (F4), somente leitura (zero POST)."""
     ctx = dict(ctx or {})
@@ -4316,5 +4715,6 @@ def render_arquivo(ctx: dict | None = None) -> str:
  </main>
 </div>
 </div>
+{_v2_fab_html(project_id)}
 <script defer src="/static/v2/v2.js?v={version}"></script>
 </body></html>"""
