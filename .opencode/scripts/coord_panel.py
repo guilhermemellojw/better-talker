@@ -7847,9 +7847,12 @@ select:focus-visible,textarea:focus-visible,summary:focus-visible,
 body.zone-drawer-open .mentor-fab,body.live-open .mentor-fab,.mentor-fab[hidden]{display:none!important}
 .mentor-drawer-body{padding:0}
 .mentor-drawer-body .mentor-panel{border:0;background:transparent;padding:0;box-shadow:none}
+.mentor-drawer-body .btn,.mentor-drawer-body button{min-height:2.75rem}
 @media(max-width:720px){
  .mentor-fab{width:56px;height:56px;min-height:56px;padding:0;justify-content:center;bottom:calc(4.6rem + env(safe-area-inset-bottom,0px) + 12px);right:16px}
  .mentor-fab-label{display:none}
+ .project-room[data-office-first="1"]{padding-bottom:calc(5.5rem + env(safe-area-inset-bottom,0px))!important}
+ .hrm-program-bar{padding-right:4.5rem}
 }
 @media(prefers-reduced-motion:no-preference){
  .mentor-fab{transition:background .15s ease,border-color .15s ease,transform .15s ease}
