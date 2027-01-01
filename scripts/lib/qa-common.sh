@@ -24,15 +24,16 @@ qa_find_tool() { # <aapt2|apksigner>
 qa_apk_package() { # <apk>
   local aapt2="${AAPT2:-$(qa_find_tool aapt2)}"
   [ -n "$aapt2" ] || return 1
+  # sem `exit` no awk: aapt2 pode receber SIGPIPE com pipefail
   "$aapt2" dump badging "$1" 2>/dev/null \
-    | awk -F"'" '/^package:/ {print $2; exit}'
+    | awk -F"'" '/^package:/ && !found {print $2; found=1}'
 }
 
 qa_apk_version_code() { # <apk>
   local aapt2="${AAPT2:-$(qa_find_tool aapt2)}"
   [ -n "$aapt2" ] || return 1
   "$aapt2" dump badging "$1" 2>/dev/null \
-    | awk -F"'" '/^package:/ {print $4; exit}'
+    | awk -F"'" '/^package:/ && !found {print $4; found=1}'
 }
 
 qa_apk_cert() { # <apk>
@@ -40,23 +41,23 @@ qa_apk_cert() { # <apk>
   [ -n "$signer" ] || return 1
   # apksigner 36: "Signer #1 certificate SHA-256 digest: ...";
   # apksigner 37+: "V2 Signer: certificate SHA-256 digest: ...".
+  # awk lê toda a entrada (sem SIGPIPE com pipefail) e imprime só o primeiro.
   "$signer" verify --print-certs "$1" 2>/dev/null \
-    | sed -n -E 's/^(Signer #1 certificate|V[0-9]+ Signer: certificate) SHA-256 digest: //p' \
-    | head -1
+    | awk 'match($0, /^(Signer #1 certificate|V[0-9]+ Signer: certificate) SHA-256 digest: /) && !found {sub(/^.*SHA-256 digest: /, ""); print; found=1}'
 }
 
 qa_apk_target_package() { # <test-apk>
   local aapt2="${AAPT2:-$(qa_find_tool aapt2)}"
   [ -n "$aapt2" ] || return 1
   "$aapt2" dump xmltree "$1" --file AndroidManifest.xml 2>/dev/null \
-    | sed -n 's/.*targetPackage[^=]*="\([^"]*\)".*/\1/p' | head -1
+    | awk 'match($0, /targetPackage[^=]*="([^"]*)"/) && !found {s=substr($0, RSTART, RLENGTH); sub(/^targetPackage[^=]*="/, "", s); sub(/"$/, "", s); print s; found=1}'
 }
 
 qa_apk_instrumentation_runner() { # <test-apk>
   local aapt2="${AAPT2:-$(qa_find_tool aapt2)}"
   [ -n "$aapt2" ] || return 1
   "$aapt2" dump xmltree "$1" --file AndroidManifest.xml 2>/dev/null \
-    | grep -o 'androidx\.test\.runner\.[A-Za-z0-9_.$]*' | head -1
+    | awk 'match($0, /androidx\.test\.runner\.[A-Za-z0-9_.$]*/) && !found {print substr($0, RSTART, RLENGTH); found=1}'
 }
 
 qa_devices_all() { # linhas "serial<TAB>state"
@@ -64,7 +65,8 @@ qa_devices_all() { # linhas "serial<TAB>state"
 }
 
 qa_adb_state() { # <serial>
-  adb devices 2>/dev/null | awk -v s="$1" '$1==s {print $2; exit}'
+  adb devices 2>/dev/null \
+    | awk -v s="$1" '$1==s && !found {print $2; found=1}'
 }
 
 qa_readprop() { # <serial> <prop>
@@ -73,12 +75,13 @@ qa_readprop() { # <serial> <prop>
 
 qa_installed_path() { # <serial> <pkg>
   adb -s "$1" shell pm path "$2" 2>/dev/null \
-    | tr -d '\r' | sed 's/^package://' | head -1
+    | tr -d '\r' \
+    | awk '/^package:/ && !found {sub(/^package:/, ""); print; found=1}'
 }
 
 qa_installed_version_code() { # <serial> <pkg>
   adb -s "$1" shell dumpsys package "$2" 2>/dev/null \
-    | sed -n 's/.*versionCode=\([0-9][0-9]*\).*/\1/p' | head -1
+    | awk 'match($0, /versionCode=[0-9][0-9]*/) && !found {s=substr($0, RSTART, RLENGTH); sub(/^versionCode=/, "", s); print s; found=1}'
 }
 
 qa_pull_installed_apk() { # <serial> <pkg> <dest>
