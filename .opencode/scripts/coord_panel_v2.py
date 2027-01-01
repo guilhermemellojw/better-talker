@@ -1,12 +1,22 @@
 #!/usr/bin/env python3
-"""Painel Better Talker v2 — Central F1/F1.1 + Chamados F2 (experimental).
+"""Painel Better Talker v2 — Central F1/F1.1 + Chamados F2 + Missões F3.
 
 Rotas desta fatia:
 
     GET /central?project=<id>       Central v2 read-only (dados reais)
     GET /chamados?project=<id>      Chamados globais + Briefing (F2)
+    GET /missoes?project=<id>&q=    Missões por base + ficha (F3)
     GET /static/v2/v2.css?v=<hash>  asset versionado (Cache-Control: no-store)
     GET /static/v2/v2.js?v=<hash>   asset versionado (Cache-Control: no-store)
+
+Contratos F3 (Missões):
+- `render_missoes` agrupa `snapshot.missions`/`pending_queue`/`results` e
+  `scene.seats[].timeline` em Em curso / Na fila / Atenção / Concluídas
+  (recolhível, por dia, limite 30 + "Ver todas"); busca `?q=` por ID;
+  estágio/trilha SÓ com fases observadas; ficha com ações existentes
+  `/resume-mission` e `/discard-mission` (confirmação forte), sessão/dossiê/
+  resultado somente leitura, `allowed=false` e erro de leitura sem ações;
+  banner pausado reutiliza o mesmo POST `/resume` + confirmação do F2.
 
 Contratos F2 (Briefing/ações só com gesto + endpoints existentes):
 - `render_chamados` usa `canonical_chamados` (sem info), seções Agora /
@@ -54,6 +64,7 @@ ver `INVENTORY` abaixo e o resumo em `docs/operations/PHASE5_PANEL.md`.
 """
 from __future__ import annotations
 
+import pathlib
 import hashlib
 import html
 import urllib.parse
@@ -107,6 +118,12 @@ INVENTORY = {
             "query": ["project", "base"],
             "note": "lista global (todas as bases) + Briefing; canonical_chamados; "
                     "filtro ?project=/base= opcional; âncora #<id-estavel>",
+        },
+        "/missoes": {
+            "status": "v2-F3 experimental",
+            "query": ["project", "q"],
+            "note": "por base (default=projeto atual); grupos Em curso/Na fila/"
+                    "Atenção/Concluídas; busca ?q= por ID; ficha da missão",
         },
         "/": {
             "status": "legado",
@@ -556,6 +573,42 @@ INVENTORY = {
                       "fields": ["project", "pr_url"], "confirm": True,
                       "note": "apenas quando há pr_url; se não houver, "
                               "orientação manual sem POST"},
+        },
+    },
+    "missoes": {
+        "source": "snapshot (missions, pending_queue, results) + "
+                  "scene (seats[].timeline, tasks_today.queued, paused) + "
+                  "canonical_chamados",
+        "groups": {
+            "em_curso": "states DISPATCHING/RUNNING/UNKNOWN/"
+                        "RESULT_NOT_OBSERVED",
+            "na_fila": "pending_queue / tasks_today.queued com posição real",
+            "atencao": "missões que geram chamado (canonical attention "
+                       "por mission_id/target.mission_id ou estados limitados) "
+                       "com link /chamados#<id-estavel>",
+            "concluidas": "COMPLETED/DISCARDED (recolhível, agrupada por dia, "
+                          "link ao resultado/veredito)",
+        },
+        "fases": "Diagnóstico→Implementação→Revisão→Correção→Publicação "
+                 "somente com fases observadas em coordinator.stage/task_type "
+                 "ou seats[].timeline; nunca inventar etapa",
+        "acoes": {
+            "resume": {"method": "POST", "path": "/resume-mission",
+                       "fields": ["project", "mission_id"],
+                       "confirm": True,
+                       "nota": "reconcilia sessão, reaproveita checkpoint e "
+                               "renova teto sob auditoria"},
+            "discard": {"method": "POST", "path": "/discard-mission",
+                        "fields": ["project", "mission_id", "reason"],
+                        "confirm": "forte"},
+            "set_mission_model": {
+                "method": None, "path": "/set-mission-model",
+                "nota": "endpoint real, mas sem fluxo/briefing F2; não "
+                        "oferecido em F3",
+            },
+            "sessao": {"method": "GET", "path": "/api/session"},
+            "dossie": {"method": "GET", "path": "/api/seat-dossier"},
+            "resultado": {"method": "GET", "path": "/api/result"},
         },
     },
     "animation_states": {
@@ -2799,5 +2852,800 @@ def render_chamados(ctx: dict | None = None) -> str:
  <div class="v2-briefing-body" data-v2-briefing-body tabindex="-1"></div>
 </section>
 <div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
+<script src="/static/v2/v2.js?v={version}" defer></script>
+</body></html>"""
+
+# ---------------------------------------------------------------------------
+# F3 — Missões por base (somente endpoints/GET/POST existentes).
+# ---------------------------------------------------------------------------
+_MISSION_ACTIVE_STATES = (
+    "DISPATCHING", "RUNNING", "UNKNOWN", "RESULT_NOT_OBSERVED")
+_MISSION_DONE_STATES = ("COMPLETED", "DISCARDED")
+_MISSION_LIMITED_STATES = ("MODEL_LIMITED", "BLOCKED_LIMIT")
+_MISSION_DISCARDABLE_STATES = (
+    "MODEL_LIMITED", "BLOCKED_LIMIT", "BLOCKED", "FAILED")
+_PHASE_ORDER = (
+    ("diagnostico", "Diagnóstico"),
+    ("implementacao", "Implementação"),
+    ("revisao", "Revisão"),
+    ("correcao", "Correção"),
+    ("publicacao", "Publicação"),
+)
+_PHASE_LABELS = dict(_PHASE_ORDER)
+_MISSIONS_DONE_LIMIT = 30
+
+
+def _mission_age_text(mission: dict) -> str:
+    if mission.get("age_seconds") is not None:
+        return _age_text(mission["age_seconds"])
+    raw = (mission.get("when") or mission.get("finished_at")
+           or mission.get("dispatched_at") or mission.get("updated_at") or "")
+    if not raw:
+        return "—"
+    try:
+        import datetime as _dt
+        text = str(raw).strip()
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        dt = _dt.datetime.fromisoformat(text)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return _age_text(int(max(0, (
+            _dt.datetime.now(_dt.timezone.utc) - dt).total_seconds())))
+    except Exception:
+        return "—"
+
+
+def _norm_phase(value) -> str:
+    raw = str(value or "").strip().lower()
+    if not raw:
+        return ""
+    return raw.replace(" ", "_").replace("-", "_")
+
+
+def _mission_phase(mission: dict) -> str:
+    coord = mission.get("coordinator") if isinstance(
+        mission.get("coordinator"), dict) else {}
+    for raw in (coord.get("stage"), mission.get("task_type")):
+        key = _norm_phase(raw)
+        if key in _PHASE_LABELS:
+            return key
+    return ""
+
+
+def _mission_stage_label(mission: dict) -> str:
+    coord = mission.get("coordinator") if isinstance(
+        mission.get("coordinator"), dict) else {}
+    key = _mission_phase(mission)
+    if key:
+        return _PHASE_LABELS[key]
+    raw = coord.get("stage") or mission.get("task_type") or ""
+    return str(raw)
+
+
+def _mission_seat(mission: dict) -> str:
+    worktree = str(mission.get("worktree") or "")
+    if not worktree:
+        return ""
+    path = pathlib.Path(worktree)
+    name = path.name
+    if name.startswith("worker-") and path.parent.name == "worktrees":
+        return name
+    return name if name.startswith("worker-") else ""
+
+
+def _observed_stages(mission: dict, seats: list[dict] | None) -> list[tuple[str, str]]:
+    """Fases realmente observadas (coordinator.stage/task_type + timeline)."""
+    keys: set[str] = set()
+    key = _mission_phase(mission)
+    if key:
+        keys.add(key)
+    mid = str(mission.get("mission_id") or "")
+    for seat in seats or []:
+        if not isinstance(seat, dict):
+            continue
+        for entry in seat.get("timeline") or []:
+            if not isinstance(entry, dict) or str(
+                    entry.get("mission_id") or "") != mid:
+                continue
+            for raw in (entry.get("role"), entry.get("task_type")):
+                phase = _norm_phase(raw)
+                if phase in _PHASE_LABELS:
+                    keys.add(phase)
+    return [(k, label) for k, label in _PHASE_ORDER if k in keys]
+
+
+def _local_day(value) -> str:
+    if not value:
+        return "—"
+    try:
+        import datetime as _dt
+        from zoneinfo import ZoneInfo
+        raw = str(value).strip()
+        if raw.endswith("Z"):
+            raw = raw[:-1] + "+00:00"
+        dt = _dt.datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=_dt.timezone.utc)
+        return dt.astimezone(ZoneInfo("America/Sao_Paulo")).strftime("%d/%m/%Y")
+    except Exception:
+        return str(value)[:10]
+
+
+def _attention_mission_map(canonical_items: list[dict],
+                           project_id: str = "") -> dict[str, str]:
+    out: dict[str, str] = {}
+    for item in canonical_items or []:
+        if not isinstance(item, dict):
+            continue
+        item_pid = str(item.get("project_id") or "")
+        if project_id and item_pid and item_pid != project_id:
+            continue
+        target = item.get("target") if isinstance(item.get("target"), dict) else {}
+        mid = str(item.get("mission_id") or target.get("mission_id") or "")
+        if mid and mid not in out:
+            out[mid] = str(item.get("stable_id") or item.get("id") or "")
+    return out
+
+
+def _mission_state_label(state) -> str:
+    raw = str(state or "—")
+    return _MISSION_STATE_LABELS.get(raw, raw.replace("_", " ").title())
+
+
+def _mission_state_chip(state) -> str:
+    raw = str(state or "")
+    if raw in ("RUNNING", "DISPATCHING", "UNKNOWN", "RESULT_NOT_OBSERVED"):
+        cls, icon = "is-working", "⌨"
+    elif raw in _MISSION_LIMITED_STATES:
+        cls, icon = "is-limited", "Zzz"
+    elif raw in ("FAILED", "BLOCKED", "CLOSED_UNKNOWN"):
+        cls, icon = "is-warn", "⚠"
+    elif raw in _MISSION_DONE_STATES:
+        cls, icon = "is-done", "✓"
+    elif raw == "QUEUED":
+        cls, icon = "is-queued", "⏳"
+    else:
+        cls, icon = "is-idle", "•"
+    return (f'<span class="v2-state-chip {cls}">'
+            f'<span aria-hidden="true">{_esc(icon)}</span> '
+            f'{_esc(_mission_state_label(raw))}</span>')
+
+
+def _mission_search_match(mission: dict, query: str) -> bool:
+    if not query:
+        return True
+    q = query.strip().lower()
+    haystacks = [str(mission.get("mission_id") or ""),
+                 str(mission.get("item_id") or "")]
+    coord = mission.get("coordinator") if isinstance(
+        mission.get("coordinator"), dict) else {}
+    haystacks.append(str(coord.get("item_id") or ""))
+    return any(q in value.lower() for value in haystacks)
+
+
+def _classify_missoes(ctx: dict) -> dict:
+    snapshot = ctx.get("snapshot") if isinstance(
+        ctx.get("snapshot"), dict) else None
+    scene = ctx.get("scene") if isinstance(ctx.get("scene"), dict) else {}
+    query = str(ctx.get("query") or "").strip()
+    canonical = ctx.get("canonical") if isinstance(
+        ctx.get("canonical"), dict) else canonical_chamados([], [])
+    project = ctx.get("project") if isinstance(ctx.get("project"), dict) else {}
+    attention_map = _attention_mission_map(
+        canonical.get("items") or [], str(project.get("id") or ""))
+    seats = [s for s in (scene.get("seats") or []) if isinstance(s, dict)]
+    missions = [m for m in ((snapshot or {}).get("missions") or [])
+                if isinstance(m, dict)]
+    queue_entries = [q for q in ((snapshot or {}).get("queue") or [])
+                     if isinstance(q, dict)]
+    pending_queue = [q for q in ((snapshot or {}).get("pending_queue") or [])
+                     if isinstance(q, dict)]
+    if not pending_queue and not queue_entries:
+        for row in ((scene.get("tasks_today") or {}).get("queued") or []):
+            if isinstance(row, dict):
+                pending_queue.append({"data": row})
+    results_by_mission: dict[str, dict] = {}
+    for result in ((snapshot or {}).get("results") or []):
+        if isinstance(result, dict):
+            mid = str(result.get("mission_id") or "")
+            if mid and mid not in results_by_mission:
+                results_by_mission[mid] = result
+
+    groups: dict[str, list[dict]] = {
+        "em_curso": [], "na_fila": [], "atencao": [], "concluidas": [],
+    }
+    for mission in missions:
+        mid = str(mission.get("mission_id") or "")
+        if not _mission_search_match(mission, query):
+            continue
+        state = str(mission.get("state") or "")
+        row = {
+            "kind": "mission", "mission": mission,
+            "mission_id": mid, "state": state,
+            "attention_id": attention_map.get(mid, ""),
+            "phases": _observed_stages(mission, seats),
+            "result": results_by_mission.get(mid),
+            "seat": _mission_seat(mission),
+        }
+        if state in _MISSION_ACTIVE_STATES:
+            groups["em_curso"].append(row)
+        if state in _MISSION_LIMITED_STATES or mid in attention_map \
+                or state in ("BLOCKED", "FAILED"):
+            groups["atencao"].append(row)
+        if state in _MISSION_DONE_STATES:
+            groups["concluidas"].append(row)
+    for position, entry in enumerate(pending_queue, start=1):
+        data = entry.get("data") if isinstance(entry.get("data"), dict) else entry
+        mission = dict(data) if isinstance(data, dict) else {}
+        if not mission.get("state"):
+            mission["state"] = "QUEUED"
+        mid = str(mission.get("mission_id") or "")
+        if not mid or not _mission_search_match(mission, query):
+            continue
+        groups["na_fila"].append({
+            "kind": "queued", "mission": mission, "mission_id": mid,
+            "state": "QUEUED", "position": position,
+            "attention_id": attention_map.get(mid, ""),
+            "phases": [], "result": results_by_mission.get(mid),
+            "seat": _mission_seat(mission),
+        })
+    groups["em_curso"].sort(key=lambda r: str(
+        r["mission"].get("when") or ""), reverse=True)
+    groups["atencao"].sort(key=lambda r: str(
+        r["mission"].get("when") or ""), reverse=True)
+    groups["concluidas"].sort(key=lambda r: str(
+        r["mission"].get("when") or ""), reverse=True)
+    total_concluidas = len(groups["concluidas"])
+    capped = not bool(ctx.get("all")) and total_concluidas > _MISSIONS_DONE_LIMIT
+    if capped:
+        groups["concluidas"] = groups["concluidas"][:_MISSIONS_DONE_LIMIT]
+    return {"groups": groups, "attention_map": attention_map,
+            "results_by_mission": results_by_mission, "query": query,
+            "total_concluidas": total_concluidas, "capped": capped}
+
+
+def _mission_card_html(row: dict, *, group: str, project_id: str,
+                       allowed: bool) -> str:
+    mission = row["mission"]
+    mid = str(row["mission_id"] or "")
+    state = str(row["state"] or "")
+    seat = str(row["seat"] or "")
+    agent = str(mission.get("agent") or "")
+    attempt = mission.get("attempt")
+    model_text = _seat_model_text(mission.get("model"))
+    stage_label = _mission_stage_label(mission)
+    role_label = str(mission.get("role_label") or "")
+    when = str(mission.get("when")
+               or mission.get("finished_at")
+               or mission.get("dispatched_at")
+               or "")
+    age = _mission_age_text(mission)
+    reason = str(mission.get("block_reason") or "")
+    result = row.get("result") if isinstance(row.get("result"), dict) else {}
+    attention_id = str(row.get("attention_id") or "")
+    phases = row.get("phases") or []
+    meta_bits = []
+    if seat:
+        meta_bits.append(f'<span class="v2-mono">{_esc(seat)}</span>')
+    if agent:
+        meta_bits.append(f'agente {_esc(agent)}')
+    if attempt not in (None, ""):
+        meta_bits.append(f'tentativa {_esc(attempt)}')
+    if group == "na_fila":
+        meta_bits.insert(0, f'<strong>#{int(row.get("position") or 1)}</strong> na fila')
+    trail_html = ""
+    if phases:
+        items = "".join(
+            f'<li class="v2-phase-step" data-v2-phase="{_esc(key)}">'
+            f'<span aria-hidden="true">✓</span> {_esc(label)}</li>'
+            for key, label in phases)
+        trail_html = (f'<ol class="v2-phase-trail" '
+                      f'data-v2-phases="{",".join(k for k, _ in phases)}">'
+                      f'{items}</ol>')
+    reason_html = ""
+    if reason:
+        preview = reason if len(reason) <= 110 else reason[:110].rstrip() + "…"
+        reason_html = (
+            '<div class="v2-mission-reason">'
+            f'<p class="v2-mission-reason-preview">{_esc(preview)}</p>'
+            '<details><summary>ver completo</summary>'
+            f'<p>{_esc(reason)}</p></details></div>')
+    verdict_html = ""
+    if result:
+        verdict = str(result.get("verdict_line") or "")
+        file_name = str(result.get("file") or "")
+        if verdict or file_name:
+            href = ("/api/result?project=" + urllib.parse.quote(project_id)
+                    + "&file=" + urllib.parse.quote(file_name)) if file_name else ""
+            label = verdict.split("—")[-1].strip() if "—" in verdict else verdict
+            verdict_html = (
+                '<p class="v2-mission-verdict">'
+                + (f'<a href="{_esc(href)}" target="_blank" rel="noopener">'
+                   f'{_esc(label or file_name)}</a>' if href else
+                   _esc(label)) + '</p>')
+    attention_html = ""
+    if attention_id:
+        attention_html = (
+            f'<a class="v2-btn v2-btn-secondary" '
+            f'href="/chamados#{urllib.parse.quote(attention_id, safe="")}" '
+            'data-v2-mission-chamado>Ver chamado</a>')
+    readonly_note = "" if allowed else '<span class="v2-chip">somente leitura</span>'
+    return (
+        f'<article class="v2-mission-card" data-v2-mission-id="{_esc(mid)}" '
+        f'data-v2-group="{group}" data-v2-state="{_esc(state)}" '
+        f'data-v2-attention-id="{_esc(attention_id)}">'
+        '<div class="v2-mission-card-head">'
+        f'<span class="v2-mono">{_esc(mid)}</span>'
+        f'{_mission_state_chip(state)}{readonly_note}'
+        f'<span class="v2-now-age">{_esc(age)}</span></div>'
+        f'<h3 class="v2-mission-stage">{_esc(stage_label or role_label or "Estágio não observado")}</h3>'
+        + (f'<p class="v2-mission-meta">{" · ".join(meta_bits)}</p>'
+           if meta_bits else "")
+        + (f'<p class="v2-mission-model v2-mono">{_esc(model_text)}</p>'
+           if model_text else "")
+        + f'<time class="v2-mission-when" datetime="{_esc(when)}">{_esc(_fmt_local(when))}</time>'
+        f'{trail_html}{reason_html}{verdict_html}'
+        '<div class="v2-mission-card-foot">'
+        f'{attention_html}'
+        f'<button type="button" class="v2-btn v2-btn-secondary" '
+        f'data-v2-open-mission="{_esc(mid)}">Abrir ficha</button>'
+        '</div></article>')
+
+
+def _mission_sheet_html(row: dict, *, project_id: str,
+                        allowed: bool, read_only_reason: str) -> str:
+    mission = row["mission"]
+    mid = str(row["mission_id"] or "")
+    state = str(row["state"] or "")
+    seat = str(row["seat"] or "")
+    when = str(mission.get("when") or mission.get("finished_at")
+               or mission.get("dispatched_at") or "")
+    result = row.get("result") if isinstance(row.get("result"), dict) else {}
+    result_file = str(mission.get("result_file") or result.get("file") or "")
+    attention_id = str(row.get("attention_id") or "")
+    caption = _mission_stage_label(mission) or str(
+        mission.get("role_label") or "Sem estágio observado")
+    fields = [
+        ("Base", _esc(project_id)),
+        ("Estado", _mission_state_chip(state)),
+        ("Papel / estágio real", _esc(caption)),
+        ("Unidade / agente", _esc(
+            " · ".join(part for part in (seat, str(mission.get("agent") or ""))
+                       if part) or "—")),
+        ("Modelo", _esc(_seat_model_text(mission.get("model")) or "—")),
+        ("Tentativa", _esc(str(mission.get("attempt") if
+                               mission.get("attempt") is not None else "—"))),
+        ("Quando", f'<time datetime="{_esc(when)}">'
+                   f'{_esc(_fmt_local(when))}</time>'),
+        ("Motivo de bloqueio", _esc(
+            str(mission.get("block_reason") or "—"))),
+    ]
+    if result:
+        fields.append(("Veredito", _esc(
+            str(result.get("verdict_line") or result.get("file") or "—"))))
+    fields_html = "".join(
+        f'<div class="v2-field" data-v2-mission-field="{_esc(key)}">'
+        f'<span class="v2-field-label">{_esc(key)}</span>'
+        f'<span class="v2-field-value">{value}</span></div>'
+        for key, value in fields)
+    phases = row.get("phases") or []
+    phases_html = ""
+    if phases:
+        phases_html = (
+            '<div class="v2-field" data-v2-mission-phases>'
+            '<span class="v2-field-label">Fases observadas</span>'
+            '<ol class="v2-phase-trail">'
+            + "".join(f'<li class="v2-phase-step" data-v2-phase="{_esc(k)}">'
+                      f'<span aria-hidden="true">✓</span> {_esc(lbl)}</li>'
+                      for k, lbl in phases)
+            + '</ol></div>')
+    links = []
+    links.append(
+        '<button type="button" class="v2-btn v2-btn-secondary" '
+        f'data-v2-mission-session-open="{_esc(mid)}" '
+        'aria-expanded="false">Sessão ao vivo</button>')
+    if seat:
+        links.append(
+            '<button type="button" class="v2-btn v2-btn-secondary" '
+            f'data-v2-mission-dossier-open="{_esc(seat)}" '
+            'aria-expanded="false">Ficha / Dossiê</button>')
+    else:
+        links.append('<span class="v2-reason">Sem assento associado ao '
+                     'dossiê.</span>')
+    if result_file:
+        href = ("/api/result?project=" + urllib.parse.quote(project_id)
+                + "&file=" + urllib.parse.quote(result_file))
+        links.append(f'<a class="v2-btn v2-btn-secondary" href="{_esc(href)}" '
+                     'target="_blank" rel="noopener">Ver resultado</a>')
+    if attention_id:
+        links.append(
+            f'<a class="v2-btn v2-btn-secondary" '
+            f'href="/chamados#{urllib.parse.quote(attention_id, safe="")}" '
+            'data-v2-mission-chamado>Ver chamado</a>')
+    forms_html = ""
+    if not allowed:
+        forms_html = (
+            f'<p class="v2-readonly-reason" data-v2-readonly-reason>'
+            f'{_esc(read_only_reason)}</p>')
+    else:
+        if state in _MISSION_LIMITED_STATES or state in (
+                "RUNNING", "DISPATCHING", "BLOCKED", "BLOCKED_LIMIT"):
+            # Retomar só faz sentido para estado limitado ou chamado limitado.
+            pass
+        attention_kind = ""
+        if attention_id:
+            for item in (row.get("canonical_items") or []):
+                if str(item.get("stable_id") or item.get("id")) == attention_id:
+                    attention_kind = str(item.get("kind") or "")
+        if state in _MISSION_LIMITED_STATES or attention_kind == "model_limited":
+            attempt = str(mission.get("attempt") if
+                          mission.get("attempt") is not None else "?")
+            effects = (
+                f"Retomar a missão {mid} via /resume-mission: o despachante "
+                "reconcilia a sessão (somente leitura), reaproveita o "
+                "checkpoint e renova o teto de tentativas antes de enviar em "
+                f"outro modelo (tentativa registrada: {attempt}); escrita "
+                "ambígua bloqueia em UNKNOWN sem reenvio.")
+            forms_html += (
+                '<form class="v2-action-form" method="post" '
+                'action="/resume-mission" data-v2-post-url="/resume-mission" '
+                f'data-v2-item-id="{_esc(mid)}" data-v2-item-kind="mission" '
+                f'data-v2-reconcile-id="{_esc(attention_id or mid)}" '
+                f'data-v2-project="{_esc(project_id)}" '
+                f'data-v2-effect="{_esc(effects)}" '
+                f'data-v2-confirm-text="Confirmar retomada da missão '
+                f'{_esc(mid)}? {_esc(effects)}">'
+                f'<input type="hidden" name="project" value="{_esc(project_id)}">'
+                f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
+                '<button type="submit" class="v2-btn v2-btn-primary" '
+                'data-v2-action-label="Retomar missão limitada" '
+                'data-v2-endpoint="/resume-mission">'
+                'Retomar missão limitada</button></form>')
+        if state in _MISSION_DISCARDABLE_STATES:
+            effects = (f"Descartar a missão {mid} via /discard-mission: "
+                       "ela será encerrada sem resultado e não será "
+                       "reexecutada; registrada no diário.")
+            forms_html += (
+                '<form class="v2-action-form" method="post" '
+                'action="/discard-mission" data-v2-post-url="/discard-mission" '
+                f'data-v2-item-id="{_esc(mid)}" data-v2-item-kind="mission" '
+                f'data-v2-reconcile-id="{_esc(attention_id or mid)}" '
+                f'data-v2-project="{_esc(project_id)}" '
+                f'data-v2-effect="{_esc(effects)}" '
+                f'data-v2-confirm-text="CONFIRMAÇÃO FORTE: {_esc(effects)}">'
+                f'<input type="hidden" name="project" value="{_esc(project_id)}">'
+                f'<input type="hidden" name="mission_id" value="{_esc(mid)}">'
+                '<label class="v2-field"><span class="v2-field-label">'
+                'Motivo (opcional)</span>'
+                '<input type="text" name="reason"></label>'
+                '<button type="submit" class="v2-btn v2-btn-danger" '
+                'data-v2-action-label="Descartar missão" '
+                'data-v2-endpoint="/discard-mission">'
+                'Descartar missão</button></form>')
+        if not forms_html:
+            forms_html = ('<p class="v2-empty" data-v2-no-action>'
+                          'Nenhuma ação de escrita disponível para esta '
+                          'missão neste estado.</p>')
+    return (
+        f'<div class="v2-mission-sheet-content" data-v2-mission-id="{_esc(mid)}" '
+        f'data-v2-state="{_esc(state)}" data-v2-project="{_esc(project_id)}" '
+        f'data-v2-allowed="{"true" if allowed else "false"}">'
+        '<div class="v2-briefing-meta">'
+        f'<span class="v2-mono">{_esc(mid)}</span>{_mission_state_chip(state)}'
+        '</div>'
+        f'<h3 class="v2-briefing-title">{_esc(caption)}</h3>'
+        f'<section class="v2-briefing-section" data-v2-mission-fields>'
+        f'{fields_html}{phases_html}</section>'
+        '<section class="v2-briefing-section" data-v2-mission-links>'
+        '<h3>Sessão, dossiê e resultado</h3>'
+        f'<div class="v2-action-list">{"".join(links)}</div>'
+        '<section class="v2-mission-live" data-v2-mission-live hidden '
+        'aria-label="Sessão ao vivo"></section>'
+        '<section class="v2-mission-dossier" data-v2-mission-dossier hidden '
+        'aria-label="Dossiê da unidade"></section>'
+        '</section>'
+        '<section class="v2-briefing-section" data-v2-mission-actions>'
+        f'<h3>Ações</h3><div class="v2-action-list">{forms_html}</div>'
+        '</section></div>')
+
+
+def render_missoes(ctx: dict | None = None) -> str:
+    """Página Missões por base (F3), somente leitura até POST explícito."""
+    ctx = ctx if isinstance(ctx, dict) else {}
+    registry = ctx.get("registry") if isinstance(
+        ctx.get("registry"), dict) else {}
+    projects = registry.get("projects") if isinstance(
+        registry.get("projects"), list) else []
+    project = ctx.get("project") if isinstance(
+        ctx.get("project"), dict) else None
+    snapshot = ctx.get("snapshot") if isinstance(
+        ctx.get("snapshot"), dict) else None
+    scene = ctx.get("scene") if isinstance(ctx.get("scene"), dict) else {}
+    config = ctx.get("config") if isinstance(ctx.get("config"), dict) else None
+    canonical = ctx.get("canonical") if isinstance(
+        ctx.get("canonical"), dict) else canonical_chamados([], [])
+    generated_at = str(ctx.get("generated_at") or "")
+    version = asset_version()
+    project_id = str(project.get("id") or "") if project else ""
+    query = str(ctx.get("query") or "")
+    caps = (project.get("capabilities") or {}) if project else {}
+    allowed = bool(caps.get("actions"))
+    read_only_reason = (
+        "Somente leitura: projeto não tem ações habilitadas (allowed=false).")
+    read_error = bool(project and caps.get("automation") and snapshot is None)
+    paused = bool(scene.get("paused")) if project else False
+    canonical_count = int(canonical.get("attention_count")
+                          or canonical.get("count") or 0)
+    info_count = int(canonical.get("info_count") or 0)
+    classified = _classify_missoes(ctx)
+    groups = classified["groups"]
+    results_by_mission = classified["results_by_mission"]
+    attention_map = classified["attention_map"]
+    counts = {key: len(rows) for key, rows in groups.items()}
+    counts["concluidas"] = classified["total_concluidas"]
+    options = ['<option value=""'
+               + ("" if project_id else " selected")
+               + '>Selecionar base…</option>']
+    for item in projects:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        pid = str(item["id"])
+        selected = " selected" if pid == project_id else ""
+        label = f"{item.get('monogram') or ''} · {item.get('name') or pid}".strip(" ·")
+        options.append(f'<option value="{_esc(pid)}"{selected}>'
+                       f'{_esc(label)}</option>')
+
+    if project is None or snapshot is None and not read_error:
+        content = (
+            '<section class="v2-card v2-mission-empty" data-v2-no-project>'
+            '<h2>Escolha uma base</h2>'
+            '<p>Selecione uma base no topo para acompanhar suas missões. '
+            'Nenhum dado é inventado.</p></section>')
+        banners = ""
+    else:
+        banners = []
+        if read_error:
+            banners.append(
+                '<section class="v2-banner v2-banner-error" '
+                'data-v2-read-error role="alert">'
+                '<div class="v2-banner-text"><strong>Leitura indisponível</strong>'
+                '<span>Não foi possível ler o estado desta base '
+                '(state_dir ausente ou ilegível); somente leitura, '
+                'sem ações.</span></div></section>')
+        if paused:
+            resume_btn = (
+                f'<button type="button" class="v2-btn v2-btn-warn" '
+                'data-v2-post-url="/resume" '
+                f'data-v2-post-project="{_esc(project_id)}" '
+                'data-v2-confirm-text="Retomar a fila? O arquivo PAUSED será '
+                'removido e novas missões poderão iniciar; ação registrada '
+                'no diário via /resume." '
+                'data-v2-effect="A fila volta a despachar; nenhuma missão é '
+                'enfileirada por esta ação, que usa o endpoint /resume." '
+                'data-v2-action-label="Ligar a central">Ligar a central'
+                '</button>' if allowed else
+                '<span class="v2-readonly-reason" data-v2-readonly-reason>'
+                f'{_esc(read_only_reason)}</span>')
+            banners.append(
+                '<section class="v2-banner v2-banner-paused" '
+                'data-v2-paused-banner role="status">'
+                '<div class="v2-banner-text"><strong>PAUSADA</strong>'
+                '<span>A fila está pausada; a fila continua visível e as '
+                'luzes da central estão apagadas.</span></div>'
+                f'{resume_btn}</section>')
+        banners_html = '<div class="v2-banners">' + "".join(banners) + '</div>'
+
+        def section_rows(key: str):
+            return [r for r in groups[key]
+                    for m in [r["mission"]]
+                    if not read_error]
+
+        active_rows = section_rows("em_curso")
+        queued_rows = section_rows("na_fila")
+        attention_rows = section_rows("atencao")
+        done_rows = section_rows("concluidas")
+        chips = "".join(
+            f'<button type="button" class="v2-mission-chip" '
+            f'data-v2-mission-group-filter="{key}" aria-pressed="false">'
+            f'{_esc(label)} <span class="v2-rail-count">{counts[key]}</span>'
+            '</button>'
+            for key, label in (
+                ("em_curso", "Em curso"), ("na_fila", "Na fila"),
+                ("atencao", "Atenção"), ("concluidas", "Concluídas")))
+        chip_all = ('<button type="button" class="v2-mission-chip is-active" '
+                    'data-v2-mission-group-filter="" aria-pressed="true">'
+                    'Todos</button>')
+        search_form = (
+            '<form class="v2-mission-search" method="get" action="/missoes">'
+            f'<input type="hidden" name="project" value="{_esc(project_id)}">'
+            '<label class="v2-sr-only" for="v2-mission-q">Buscar missão por ID'
+            '</label>'
+            '<input id="v2-mission-q" class="v2-mission-input" type="search" '
+            'name="q" placeholder="Buscar por ID da missão…" '
+            f'value="{_esc(query)}" autocomplete="off">'
+            '<button type="submit" class="v2-btn v2-btn-secondary">'
+            'Buscar</button>'
+            + (f'<a class="v2-btn v2-btn-secondary" '
+               f'href="/missoes?project={urllib.parse.quote(project_id)}">'
+               'Limpar</a>' if query else "")
+            + '</form>')
+        group_sections = []
+        for key, title, rows in (
+                ("em_curso", "Em curso", active_rows),
+                ("na_fila", "Na fila", queued_rows),
+                ("atencao", "Atenção", attention_rows)):
+            cards = "".join(
+                _mission_card_html(row, group=key, project_id=project_id,
+                                   allowed=allowed and not read_error)
+                for row in rows)
+            empty = ('<p class="v2-empty" data-v2-group-empty>'
+                     + ("Nenhuma missão neste grupo." if not query else
+                        "Nenhuma missão encontrada para esta busca.") + '</p>'
+                     if not rows else "")
+            group_sections.append(
+                f'<section class="v2-mission-group" data-v2-mission-group="{key}" '
+                f'aria-labelledby="v2-group-{key}">'
+                '<div class="v2-section-head">'
+                f'<h2 id="v2-group-{key}">{_esc(title)}</h2>'
+                f'<span class="v2-chip" data-v2-mission-count="{key}">'
+                f'{len(rows)}</span></div>'
+                f'<div class="v2-mission-grid">{cards}{empty}</div>'
+                '</section>')
+        day_groups: dict[str, list[dict]] = {}
+        for row in done_rows:
+            day = _local_day(row["mission"].get("when"))
+            day_groups.setdefault(day, []).append(row)
+        done_inner = ""
+        for day in sorted(day_groups, reverse=True):
+            cards = "".join(
+                _mission_card_html(row, group="concluidas",
+                                   project_id=project_id,
+                                   allowed=allowed and not read_error)
+                for row in day_groups[day])
+            done_inner += (
+                f'<section class="v2-mission-day" data-v2-day="{_esc(day)}">'
+                f'<h3 class="v2-mission-day-title">{_esc(day)}</h3>'
+                f'<div class="v2-mission-grid">{cards}</div></section>')
+        if not done_inner:
+            done_inner = '<p class="v2-empty" data-v2-group-empty>Nenhuma missão concluída.</p>'
+        capped_note = ""
+        if classified.get("capped"):
+            all_href = ("/missoes?project=" + urllib.parse.quote(project_id)
+                        + "&all=1" + ("&q=" + urllib.parse.quote(query)
+                                      if query else ""))
+            capped_note = (
+                f'<p class="v2-empty" data-v2-done-cap>Mostrando as '
+                f'{_MISSIONS_DONE_LIMIT} mais recentes de '
+                f'{classified["total_concluidas"]} concluídas. '
+                f'<a href="{_esc(all_href)}">Ver todas</a> · '
+                f'<a href="/historico?project={urllib.parse.quote(project_id)}">'
+                'Ver no diário</a>.</p>')
+        group_sections.append(
+            '<details class="v2-mission-group v2-mission-done" '
+            'data-v2-mission-group="concluidas">'
+            '<summary class="v2-section-head v2-mission-done-summary">'
+            '<h2>Concluídas</h2>'
+            f'<span class="v2-chip" data-v2-mission-count="concluidas">'
+            f'{classified["total_concluidas"]}</span></summary>'
+            f'{capped_note}'
+            f'<div class="v2-mission-days">{done_inner}</div></details>')
+        all_empty = not (active_rows or queued_rows or attention_rows or done_rows)
+        if all_empty and not query and not read_error:
+            group_sections.insert(0,
+                '<section class="v2-card v2-mission-empty" data-v2-empty>'
+                '<h2>Nenhuma missão em curso.</h2>'
+                '<p>Nenhuma missão registrada para esta base neste momento.'
+                '</p></section>')
+        templates = "".join(
+            '<template data-v2-mission-briefing-for="'
+            f'{_esc(str(row["mission_id"]))}">'
+            + _mission_sheet_html(
+                {**row, "canonical_items": canonical.get("items") or []},
+                project_id=project_id, allowed=allowed and not read_error,
+                read_only_reason=read_only_reason)
+            + '</template>'
+            for key in ("em_curso", "na_fila", "atencao", "concluidas")
+            for row in groups[key])
+        banners = banners_html
+        total_attention = len(attention_rows)
+        attention_links = "".join(
+            f'<a class="v2-btn v2-btn-secondary" '
+            f'href="/chamados#{urllib.parse.quote(str(row["attention_id"]), safe="")}" '
+            'data-v2-group-attention>'
+            f'{_esc(row["mission_id"])} → chamado</a>'
+            for row in attention_rows if row.get("attention_id"))
+        content = (
+            f'<div class="v2-mission-header" data-v2-fragment="mission-summary">'
+            f'{search_form}'
+            '<div class="v2-mission-chips" role="group" '
+            'aria-label="Filtrar por grupo">'
+            f'{chip_all}{chips}</div>'
+            f'<p class="v2-mission-summary" data-v2-mission-summary>'
+            f'Em curso {counts["em_curso"]} · Na fila {counts["na_fila"]} · '
+            f'Atenção {counts["atencao"]} · Concluídas {counts["concluidas"]}'
+            + (f' · busca “{_esc(query)}”' if query else "")
+            + '</p>'
+            + (f'<div class="v2-mission-attention-links" '
+               f'data-v2-attention-links>{attention_links}</div>'
+               if attention_links else "")
+            + '</div>'
+            '<div class="v2-fragment" data-v2-fragment="missoes-list">'
+            + "".join(group_sections) + '</div>'
+            + templates)
+
+    status_html = (
+        f'<a class="v2-hud-badge {"has-attention" if canonical_count else "is-calm"}" '
+        'href="/chamados" data-v2-chamados data-v2-route="/chamados" '
+        f'data-v2-canonical-count="{canonical_count}" '
+        f'data-v2-info-count="{info_count}" role="status" '
+        f'aria-label="Chamados: {canonical_count} de atenção real" '
+        'title="Chamados: atenção real">'
+        '<span class="v2-ico" aria-hidden="true">🔔</span>'
+        '<span class="v2-hud-badge-label">Chamados</span>'
+        f'<strong class="v2-badge-num">{canonical_count}</strong></a>'
+        + (f'<span class="v2-hud-info" data-v2-info-note>'
+           f'Avisos informativos: {info_count} (não contam como atenção)'
+           '</span>' if info_count else ""))
+    usage_html = _usage_html(config) if project else (
+        '<div class="v2-hud-usage is-unavailable" data-v2-usage '
+        'data-v2-usage-level="unavailable">'
+        '<span class="v2-ico" aria-hidden="true">⚡</span>'
+        '<span class="v2-usage-title">Uso do dia</span>'
+        '<span class="v2-usage-muted">selecione uma base</span></div>')
+    paused_attr = "true" if paused else "false"
+    project_name = str(project.get("name") or project_id) if project else ""
+    eyebrow = (f"Base {project.get('monogram') or ''}".strip()
+               if project else "Missões")
+    return f"""<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#070b10">
+<title>Missões — Better Talker</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/static/v2/v2.css?v={version}">
+</head><body class="v2-body" data-page="missoes" data-v2-phase="F3" data-v2-version="{version}" data-project="{_esc(project_id)}" data-v2-refresh-ms="8000" data-v2-live-ms="1000">
+<a class="v2-skip" href="#v2-main">Pular para o conteúdo</a>
+<div class="v2-shell" data-v2-shell data-v2-paused="{paused_attr}">
+<header class="v2-hud" data-v2-region="hud">
+ <div class="v2-hud-base">
+  <form class="v2-base-form" method="get" action="/missoes">
+   <label class="v2-base-label" for="v2-base-select">Base</label>
+   <select class="v2-base-select" id="v2-base-select" name="project" data-v2-base-select aria-label="Selecionar base">{"".join(options)}</select>
+   <noscript><button class="v2-btn" type="submit">Abrir</button></noscript>
+  </form>
+ </div>
+ <div class="v2-hud-status" data-v2-fragment="hud-status">{status_html}</div>
+ <div class="v2-hud-usage-wrap" data-v2-fragment="usage">{usage_html}</div>
+ <span class="v2-conn" id="v2-conn" data-v2-conn data-state="online" role="status" aria-live="polite"><span class="v2-conn-dot" aria-hidden="true"></span><span data-v2-conn-label>Ao vivo</span><span class="v2-conn-sep" aria-hidden="true"> · </span><span data-v2-last-updated data-datetime="{_esc(generated_at)}">atualizado {_esc(_fmt_local(generated_at))}</span></span>
+</header>
+<nav class="v2-rail" aria-label="Navegação principal">
+ <a class="v2-rail-link" href="/central{('?project=' + urllib.parse.quote(project_id)) if project_id else ''}">Central</a>
+ <a class="v2-rail-link" href="/chamados" data-v2-route="/chamados">Chamados <span class="v2-rail-count">{canonical_count}</span></a>
+ <a class="v2-rail-link is-active" href="/missoes{('?project=' + urllib.parse.quote(project_id)) if project_id else ''}" aria-current="page">Missões</a>
+ <span class="v2-rail-link is-pending" data-v2-route-pending="/arquivo" aria-disabled="true" title="Disponível na fatia F4">Arquivo</span>
+ <span class="v2-rail-link is-pending" data-v2-route-pending="/inteligencia" aria-disabled="true" title="Disponível na fatia F5">Inteligência</span>
+</nav>
+<main id="v2-main" class="v2-main" tabindex="-1" data-v2-generated="{_esc(generated_at)}">
+ <header class="v2-page-head">
+  <p class="v2-eyebrow">{_esc(eyebrow)}</p>
+  <h1>Missões{(' · ' + _esc(project_name)) if project_name else ''}</h1>
+  <p class="v2-sub">Estágios, fila e chamados derivados do estado real da base.</p>
+ </header>
+ {banners if project is not None else ''}
+ {content}
+ <div id="v2-announcer" class="v2-sr-only" role="status" aria-live="polite" aria-atomic="true" data-v2-announcer></div>
+ <div id="v2-toast" class="v2-toast" data-v2-toast role="status" aria-live="polite" hidden></div>
+</main>
+<div class="v2-panel-backdrop" data-v2-mission-backdrop hidden></div>
+<section id="v2-mission-sheet" class="v2-briefing" role="dialog" aria-modal="true" aria-labelledby="v2-mission-sheet-title" data-v2-mission-dialog hidden>
+ <div class="v2-briefing-head">
+  <div><p class="v2-briefing-kicker" data-v2-mission-kicker>Ficha da missão</p>
+   <h2 id="v2-mission-sheet-title" data-v2-mission-sheet-title>Missão</h2></div>
+  <button type="button" class="v2-panel-close" data-v2-mission-close aria-label="Fechar ficha da missão">✕</button>
+ </div>
+ <div class="v2-briefing-body" data-v2-mission-body tabindex="-1"></div>
+</section>
 <script src="/static/v2/v2.js?v={version}" defer></script>
 </body></html>"""

@@ -14187,6 +14187,49 @@ class Handler(BaseHTTPRequestHandler):
                     cache_control="no-store",
                     extra_headers=coord_panel_v2.SECURITY_HEADERS)
 
+    def _serve_v2_missoes(self, query: dict) -> None:
+        """Missões v2 por base (F3): dados reais, ações só com gesto."""
+        import coord_panel_v2
+        registry = safe_load_projects()
+        project_id = (query.get("project") or [""])[0] or None
+        if project_id:
+            project = get_project(registry, project_id)
+            if project is None:
+                self._html_error("Projeto não encontrado.", 404)
+                return
+        else:
+            project = get_project(registry, None)
+        overview = collect_overview(registry, include_github=False)
+        entry = next((item for item in overview["entries"]
+                      if project is not None
+                      and item["project"]["id"] == project["id"]), None)
+        snap = entry["snapshot"] if isinstance(entry, dict) else None
+        scene = (scene_api(project["id"], registry)
+                 if project is not None else
+                 {"ok": False, "paused": False, "seats": [],
+                  "tasks_today": {"queued": []}})
+        config = snap.get("config_status") if isinstance(snap, dict) else None
+        payload = self._v2_canonical_payload(overview)
+        context = {
+            "registry": registry,
+            "project": project,
+            "snapshot": snap,
+            "scene": scene,
+            "config": config if isinstance(config, dict) else None,
+            "decisions": payload["decisions"],
+            "attention_items": payload["attention_items"],
+            "info_items": payload["info_items"],
+            "canonical": payload["canonical"],
+            "query": (query.get("q") or [""])[0].strip(),
+            "all": (query.get("all") or [""])[0] == "1",
+            "generated_at": datetime.datetime.now(
+                datetime.timezone.utc).isoformat(timespec="seconds"),
+        }
+        page = coord_panel_v2.render_missoes(context)
+        self._write(page.encode("utf-8"), "text/html; charset=utf-8",
+                    cache_control="no-store",
+                    extra_headers=coord_panel_v2.SECURITY_HEADERS)
+
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         form = urllib.parse.parse_qs(
@@ -14370,6 +14413,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/chamados":
             self._serve_v2_chamados(query)
+            return
+        if path == "/missoes":
+            self._serve_v2_missoes(query)
             return
         if path.startswith("/static/v2/"):
             self._serve_v2_asset(path)

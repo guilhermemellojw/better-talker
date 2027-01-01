@@ -708,6 +708,7 @@
   }
 
   function onKeyDown(event) {
+    if (onKeyDownF3(event)) return;
     if (onKeyDownF2(event)) return;
     if (!panelState.open) return;
     if (event.key === 'Escape') {
@@ -732,6 +733,7 @@
   }
 
   function onClick(event) {
+    if (onClickF3(event)) return;
     if (onClickF2(event)) return;
     var target = event.target;
     if (!target || !target.closest) return;
@@ -1083,27 +1085,35 @@
       }
     }).catch(function (error) {
       if (timeout) clearTimeout(timeout);
-      handleActionHold(form, itemId, project,
+      handleActionHold(form,
+        form.getAttribute('data-v2-reconcile-id') || itemId, project,
         error && error.name === 'AbortError'
           ? 'timeout após 10s'
           : (error && error.message ? error.message : 'falha de rede'));
     });
   }
 
+  function closeActiveDialog() {
+    if (typeof missionSheetOpen === 'function' && missionSheetOpen()) {
+      closeMissionSheet();
+    } else if (briefingOpen()) {
+      closeBriefing();
+    }
+  }
+
   function handleActionSuccess(form, message, project, itemId) {
     showToast(message, project);
-    closeBriefing();
+    closeActiveDialog();
     var card = itemId ? document.getElementById(itemId) : null;
+    var refreshPage = function () {
+      if (location.pathname === '/missoes') refreshMissoes();
+      else if (location.pathname === '/chamados') refreshChamados();
+      else refreshCentral();
+    };
     if (card) {
       card.classList.add('v2-card-removing');
-      setTimeout(function () {
-        if (location.pathname === '/chamados') refreshChamados();
-        else refreshCentral();
-      }, 280);
-    } else {
-      if (location.pathname === '/chamados') refreshChamados();
-      else refreshCentral();
-    }
+      setTimeout(refreshPage, 280);
+    } else refreshPage();
     announce('Ação concluída: ' + message);
   }
 
@@ -1137,8 +1147,9 @@
         setText(box, 'Já resolvido: o item não está mais na lista; '
           + 'contador reconciliado.');
         showToast('Já resolvido por outro caminho.', project);
-        closeBriefing();
-        if (location.pathname === '/chamados') refreshChamados();
+        closeActiveDialog();
+        if (location.pathname === '/missoes') refreshMissoes();
+        else if (location.pathname === '/chamados') refreshChamados();
         else refreshCentral();
         return;
       }
@@ -1376,6 +1387,363 @@
     };
   }
 
+
+  // -------------------------------------------------------------------------
+  // F3 — Missões por base: grupos, busca, ficha e ações compartilhadas.
+  // -------------------------------------------------------------------------
+  var f3State = {
+    groupFilter: '',
+    missionId: '',
+    opener: null
+  };
+
+  function missionSheet() { return qs('[data-v2-mission-dialog]'); }
+  function missionSheetOpen() {
+    var d = missionSheet();
+    return Boolean(d && !d.hasAttribute('hidden'));
+  }
+
+  function openMissionSheet(missionId, opener) {
+    var dialog = missionSheet();
+    var body = qs('[data-v2-mission-body]', dialog);
+    if (!dialog || !body) return;
+    missionId = String(missionId || '');
+    var template = qs('[data-v2-mission-briefing-for="' +
+      escapeSelector(missionId) + '"]');
+    body.innerHTML = '';
+    f3State.opener = opener || document.activeElement;
+    f3State.missionId = missionId;
+    if (!template) {
+      setText(qs('[data-v2-mission-kicker]', dialog), 'Ficha da missão');
+      setText(qs('[data-v2-mission-sheet-title]', dialog), missionId);
+      setBriefingStatus(qs('[data-v2-mission-actions]', body),
+        'v2-briefing-status',
+        'Esta missão não está mais na lista; o estado foi reconciliado.');
+      setHidden(qs('[data-v2-mission-backdrop]'), false);
+      setHidden(dialog, false);
+      var close0 = qs('[data-v2-mission-close]', dialog);
+      if (close0) close0.focus();
+      return;
+    }
+    body.appendChild(template.content.cloneNode(true));
+    var title = qs('.v2-briefing-title', body);
+    setText(qs('[data-v2-mission-kicker]', dialog), 'Ficha da missão');
+    setText(qs('[data-v2-mission-sheet-title]', dialog),
+      missionId + (title ? ' · ' + title.textContent : ''));
+    setHidden(qs('[data-v2-mission-backdrop]'), false);
+    setHidden(dialog, false);
+    var close = qs('[data-v2-mission-close]', dialog);
+    if (close) close.focus();
+  }
+
+  function closeMissionSheet() {
+    var dialog = missionSheet();
+    if (!dialog || !missionSheetOpen()) return;
+    setHidden(dialog, true);
+    setHidden(qs('[data-v2-mission-backdrop]'), true);
+    var opener = f3State.opener;
+    f3State.opener = null;
+    f3State.missionId = '';
+    if (opener && document.contains(opener) &&
+      typeof opener.focus === 'function') opener.focus();
+  }
+
+  function renderMissionLive(json, region) {
+    if (!region) return;
+    var old = qs('[data-v2-mission-live-body]', region);
+    if (old) old.parentNode.removeChild(old);
+    var box = el('div', { className: 'v2-live-parts',
+      'data-v2-mission-live-body': '' });
+    if (!json || json.ok !== true) {
+      box.appendChild(el('p', { className: 'v2-briefing-error',
+        text: 'Não foi possível ler a sessão: ' +
+          ((json && json.error) || 'indisponível') }));
+      region.appendChild(box);
+      return;
+    }
+    var parts = Array.isArray(json.parts) ? json.parts : [];
+    if (!parts.length) {
+      box.appendChild(el('p', { className: 'v2-live-reason',
+        text: 'Sessão sem partes de texto/ferramenta visíveis.' }));
+    }
+    parts.slice(-60).forEach(function (part) {
+      if (!part || typeof part !== 'object') return;
+      var row = el('p', { className: 'v2-live-part' });
+      row.appendChild(el('span', { className: 'v2-live-meta',
+        text: part.type === 'tool'
+          ? ('Ferramenta · ' + String(part.name || '?'))
+          : (part.type === 'reasoning' ? 'Raciocínio' : 'Texto') }));
+      var text = part.type === 'tool'
+        ? String((part.state && part.state.status) || '')
+        : String(part.text || '');
+      row.appendChild(el('div', { text: text.slice(0, 3000) }));
+      box.appendChild(row);
+    });
+    region.appendChild(box);
+  }
+
+  function openMissionSession(button) {
+    var body = qs('[data-v2-mission-body]');
+    var region = qs('[data-v2-mission-live]', body);
+    if (!region) return;
+    if (!region.hasAttribute('hidden')) {
+      setHidden(region, true);
+      button.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    var mid = button.getAttribute('data-v2-mission-session-open') || '';
+    if (!mid) return;
+    var dossier = qs('[data-v2-mission-dossier]', body);
+    if (dossier) setHidden(dossier, true);
+    setHidden(region, false);
+    button.setAttribute('aria-expanded', 'true');
+    region.innerHTML = '';
+    region.appendChild(el('div', { className: 'v2-region-head' }, [
+      el('h4', { text: 'Sessão ao vivo · ' + mid }),
+      el('button', { className: 'v2-btn v2-btn-secondary',
+        type: 'button', 'data-v2-mission-session-close': '',
+        text: 'Fechar sessão' })
+    ]));
+    region.appendChild(el('p', { className: 'v2-live-meta',
+      text: 'Carregando sessão…' }));
+    var url = '/api/session?project=' + encode(projectId())
+      + '&mission=' + encode(mid);
+    fetch(url, { method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      cache: 'no-store', credentials: 'same-origin'
+    }).then(function (r) { return r.json(); }).then(function (json) {
+      renderMissionLive(json, region);
+    }).catch(function (error) {
+      renderMissionLive({ ok: false, error: error.message }, region);
+    });
+  }
+
+  function openMissionDossier(button) {
+    var body = qs('[data-v2-mission-body]');
+    var region = qs('[data-v2-mission-dossier]', body);
+    if (!region) return;
+    if (!region.hasAttribute('hidden')) {
+      setHidden(region, true);
+      button.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    var seat = button.getAttribute('data-v2-mission-dossier-open') || '';
+    var live = qs('[data-v2-mission-live]', body);
+    if (live) setHidden(live, true);
+    setHidden(region, false);
+    button.setAttribute('aria-expanded', 'true');
+    region.innerHTML = '';
+    region.appendChild(el('div', { className: 'v2-region-head' }, [
+      el('h4', { text: 'Dossiê da unidade · ' + seat }),
+      el('button', { className: 'v2-btn v2-btn-secondary',
+        type: 'button', 'data-v2-mission-dossier-close': '',
+        text: 'Fechar dossiê' })
+    ]));
+    region.appendChild(el('p', { className: 'v2-live-meta',
+      text: 'Carregando dossiê…' }));
+    var url = '/api/seat-dossier?project=' + encode(projectId())
+      + '&seat=' + encode(seat);
+    fetch(url, { method: 'GET',
+      headers: { 'Accept': 'application/json' },
+      cache: 'no-store', credentials: 'same-origin'
+    }).then(function (r) { return r.json(); }).then(function (json) {
+      var old = qs('[data-v2-mission-dossier-body]', region);
+      if (old) old.parentNode.removeChild(old);
+      var box = el('div', { className: 'v2-dossier-list',
+        'data-v2-mission-dossier-body': '' });
+      if (!json || json.ok !== true) {
+        box.appendChild(el('p', { className: 'v2-briefing-error',
+          text: 'Não foi possível ler o dossiê: ' +
+            ((json && json.error) || 'indisponível') }));
+      } else {
+        var counts = json.counts || {};
+        box.appendChild(el('p', { className: 'v2-live-meta',
+          text: 'Somente leitura · ' + (counts.missions || 0)
+            + ' missões · ' + (counts.results || 0) + ' resultados' }));
+        (json.items || []).slice(0, 12).forEach(function (item) {
+          var row = el('p', { className: 'v2-dossier-item',
+            text: [item.kind, item.mission_id, item.verdict,
+                   item.action, item.file].filter(Boolean).join(' · ') });
+          box.appendChild(row);
+        });
+      }
+      region.appendChild(box);
+    }).catch(function (error) {
+      var old = qs('[data-v2-mission-dossier-body]', region);
+      if (old) old.parentNode.removeChild(old);
+      region.appendChild(el('p', { className: 'v2-briefing-error',
+        'data-v2-mission-dossier-body': '',
+        text: 'Não foi possível ler o dossiê: ' + error.message }));
+    });
+  }
+
+  function applyMissionGroupFilter(kind) {
+    f3State.groupFilter = String(kind || '');
+    qsa('[data-v2-mission-group-filter]').forEach(function (button) {
+      var active = (button.getAttribute('data-v2-mission-group-filter') || '')
+        === f3State.groupFilter;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+    qsa('[data-v2-mission-group]').forEach(function (section) {
+      var key = section.getAttribute('data-v2-mission-group') || '';
+      setHidden(section, Boolean(f3State.groupFilter) &&
+        key !== f3State.groupFilter);
+    });
+  }
+
+  function refreshMissoes() {
+    var pid = document.body.getAttribute('data-project') || '';
+    var input = qs('#v2-mission-q');
+    var q = input ? input.value.trim() : '';
+    var all = location.search.indexOf('all=1') !== -1;
+    var url = '/missoes' + (pid ? '?project=' + encode(pid) : '') +
+      (q ? (pid ? '&' : '?') + 'q=' + encode(q) : '') +
+      (all ? ((pid || q) ? '&' : '?') + 'all=1' : '');
+    return fetch(url, {
+      method: 'GET', headers: { 'Accept': 'text/html' },
+      cache: 'no-store', credentials: 'same-origin'
+    }).then(function (response) {
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      return response.text();
+    }).then(function (html) {
+      var parsed = new DOMParser().parseFromString(html, 'text/html');
+      var opened = f3State.missionId;
+      swapInner(parsed, 'hud-status');
+      swapInner(parsed, 'usage');
+      swapInner(parsed, 'missoes-list');
+      var rail = qs('.v2-rail');
+      var railSource = qs('.v2-rail', parsed);
+      if (rail && railSource) rail.innerHTML = railSource.innerHTML;
+      if (input && document.activeElement !== input) {
+        swapInner(parsed, 'mission-summary');
+        var newInput = qs('#v2-mission-q');
+        if (newInput && input) input.value = newInput.value;
+      }
+      applyMissionGroupFilter(f3State.groupFilter);
+      var generated = qs('[data-v2-generated]', parsed);
+      var main = qs('#v2-main');
+      if (generated && main) {
+        var iso = generated.getAttribute('data-v2-generated') || '';
+        main.setAttribute('data-v2-generated', iso);
+        updateLastUpdated(iso);
+      }
+      markOnline();
+      if (opened && !qs('[data-v2-mission-briefing-for="' +
+        escapeSelector(opened) + '"]')) {
+        showToast('Missão já resolvida; contadores atualizados.', projectId());
+        openMissionSheet(opened);
+      }
+    }).catch(function (error) {
+      markOffline(error && error.message ? error.message : '');
+    });
+  }
+
+  function onClickF3(event) {
+    var target = event.target;
+    if (!target || !target.closest) return false;
+    var chip = target.closest('[data-v2-mission-group-filter]');
+    if (chip) {
+      applyMissionGroupFilter(chip.getAttribute('data-v2-mission-group-filter') || '');
+      return true;
+    }
+    var open = target.closest('[data-v2-open-mission]');
+    if (open) {
+      event.preventDefault();
+      openMissionSheet(open.getAttribute('data-v2-open-mission') || '', open);
+      return true;
+    }
+    if (target.closest('[data-v2-mission-close]')
+      || target.closest('[data-v2-mission-backdrop]')) {
+      closeMissionSheet();
+      return true;
+    }
+    if (target.closest('[data-v2-mission-session-close]')) {
+      var live = qs('[data-v2-mission-live]');
+      if (live) setHidden(live, true);
+      var sBtn = qs('[data-v2-mission-session-open]',
+        qs('[data-v2-mission-body]'));
+      if (sBtn) sBtn.setAttribute('aria-expanded', 'false');
+      return true;
+    }
+    if (target.closest('[data-v2-mission-dossier-close]')) {
+      var dossier = qs('[data-v2-mission-dossier]');
+      if (dossier) setHidden(dossier, true);
+      var dBtn = qs('[data-v2-mission-dossier-open]',
+        qs('[data-v2-mission-body]'));
+      if (dBtn) dBtn.setAttribute('aria-expanded', 'false');
+      return true;
+    }
+    var sessionBtn = target.closest('[data-v2-mission-session-open]');
+    if (sessionBtn && sessionBtn.getAttribute('data-v2-mission-session-open')) {
+      event.preventDefault();
+      openMissionSession(sessionBtn);
+      return true;
+    }
+    var dossierBtn = target.closest('[data-v2-mission-dossier-open]');
+    if (dossierBtn) {
+      event.preventDefault();
+      openMissionDossier(dossierBtn);
+      return true;
+    }
+    return false;
+  }
+
+  function onKeyDownF3(event) {
+    if (!missionSheetOpen()) return false;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeMissionSheet();
+      return true;
+    }
+    if (event.key !== 'Tab') return false;
+    var nodes = focusable(missionSheet());
+    if (!nodes.length) return false;
+    var first = nodes[0];
+    var last = nodes[nodes.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+    return true;
+  }
+
+  function initMissoes() {
+    var select = qs('[data-v2-base-select]');
+    if (select) {
+      select.addEventListener('change', function () {
+        var value = select.value || '';
+        window.location.assign('/missoes'
+          + (value ? '?project=' + encode(value) : ''));
+      });
+    }
+    applyMissionGroupFilter('');
+    syncDocumentVisibility();
+    syncMotionEvents();
+    updateLastUpdated(qs('#v2-main')
+      ? qs('#v2-main').getAttribute('data-v2-generated') : '');
+    document.addEventListener('click', onClick);
+    document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('submit', onSubmitF2);
+    document.addEventListener('visibilitychange', function () {
+      syncDocumentVisibility();
+      if (!document.hidden) refreshMissoes();
+    });
+    setInterval(function () {
+      if (!document.hidden) refreshMissoes();
+    }, REFRESH_MS);
+    window.__btPanelV2 = {
+      phase: 'F3',
+      refreshMs: REFRESH_MS,
+      liveMs: LIVE_MS,
+      refreshNow: refreshMissoes,
+      syncDocumentVisibility: syncDocumentVisibility
+    };
+  }
+
   function syncMotionEvents() {
     syncMotionPreference();
     var motionMedia = window.matchMedia
@@ -1395,6 +1763,10 @@
     if (page === 'chamados') {
       syncMotionEvents();
       initChamados();
+      return;
+    }
+    if (page === 'missoes') {
+      initMissoes();
       return;
     }
     if (page !== 'central') return;
