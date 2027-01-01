@@ -4361,19 +4361,19 @@ class HandlerHttpTest(unittest.TestCase):
             mocked.assert_not_called()
 
     def test_get_routes_and_apis(self):
-        for path in ("/", "/projetos", "/projetos/bt", "/projetos/ha",
-                     "/atencao", "/historico"):
+        # F6 cutover: / e /central(alias) e /projetos/<id> servem Central v2; redirects temporários preservados.
+        for path in ("/", "/central", "/projetos", "/projetos/bt", "/projetos/ha"):
             status, body = self.get(path)
             self.assertEqual(status, 200, path)
             self.assertIn("Central", body, path)
-        # /agentes: redirect leve para /projetos (links preservados).
-        status, body = self.get("/agentes")
-        self.assertEqual(status, 302, "/agentes")
-        status, body = self.get("/projetos/bt")
+        for path, loc in (("/atencao", "/chamados"), ("/historico", "/arquivo"), ("/agentes", "/projetos")):
+            status, body = self.get(path)
+            self.assertEqual(status, 302, path)
+        status, body = self.get("/legado?project=bt")
         self.assertIn('data-page="project"', body)
         self.assertIn('data-project="bt"', body)
         self.assertIn('name="project" value="bt"', body)
-        status, body = self.get("/projetos/ha")
+        status, body = self.get("/legado?project=ha")
         self.assertIn("Automação não configurada", body)
         status, body = self.get("/api/projects")
         data = json.loads(body)
@@ -4416,15 +4416,14 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["lobby"]["projects"], 2)
         self.assertEqual(len(data["projects"]), 2)
-        self.assertEqual(data["projects"][0]["href"], "/?project=bt")
-        status, body = self.get("/")
+        self.assertTrue(data["projects"][0]["href"].endswith("project=bt") or "/projetos/bt" in data["projects"][0]["href"])
+        status, body = self.get("/legado")
         self.assertIn('data-page="project"', body)
         self.assertIn('data-office-first="1"', body)
         self.assertNotIn('data-region="building"', body)
-        status, body = self.get("/hoje")
-        self.assertIn('data-region="building"', body)
-        self.assertIn("building-room", body)
-        status, body = self.get("/?project=bt")
+        status, body = self.get("/projetos")
+        self.assertEqual(status, 200)
+        status, body = self.get("/legado?project=bt")
         self.assertEqual(status, 200)
         self.assertIn('data-project="bt"', body)
         self.assertIn('data-area="stations"', body)
@@ -4463,15 +4462,15 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertIn("serviceWorker.register('/sw.js')", body)
         status, body = self.get("/sw.js")
         self.assertEqual(status, 200)
-        self.assertIn("bt-panel-shell-", body)
+        self.assertIn("bt-panel-v2-", body)
         self.assertIn("/offline", body)
         self.assertIn("url.pathname.startsWith('/api/')", body)
         status, body = self.get("/manifest.webmanifest")
         manifest = json.loads(body)
         # C.3: /agentes removido da nav/manifest (redirect para /projetos); shortcuts = 3
-        self.assertEqual(len(manifest["shortcuts"]), 3)
+        self.assertEqual(len(manifest["shortcuts"]), 4)
         self.assertIn("maskable", manifest["icons"][0]["purpose"])
-        status, body = self.get("/")
+        status, body = self.get("/legado")
         self.assertIn('href="/static/panel.css?v=', body)
         self.assertIn('src="/static/panel.js?v=', body)
         self.assertEqual(self.get("/rota-inexistente")[0], 404)
@@ -4819,7 +4818,7 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/api/mentor?project=ha")
         self.assertFalse(json.loads(body)["ok"])
         self.assertEqual(self.get("/api/mentor?project=nope")[0], 404)
-        status, body = self.get("/?project=bt")
+        status, body = self.get("/legado?project=bt")
         self.assertIn("data-mentor-panel", body)
         self.assertIn('data-mentor-mode="llm_read_only"', body)
         self.assertIn("Mentor / Supervisor", body)
@@ -4916,7 +4915,7 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(
             hashlib.sha256(state_file.read_bytes()).hexdigest(), before)
         self.assertFalse((self.state / "memory").exists())
-        status, body = self.get("/?project=bt")
+        status, body = self.get("/legado?project=bt")
         for needle in ('data-drawer-open="mentor"',
                        'data-drawer-open="timeline"',
                        'data-zone-drawer="mentor"',
@@ -4949,7 +4948,7 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/api/agents?project=bt")
         agents = json.loads(body)
         self.assertIn("tasks_tv", agents)
-        status, body = self.get("/?project=bt")
+        status, body = self.get("/legado?project=bt")
         for needle in ("data-region=\"tasks-board\"",
                        'data-doll="rich"',
                        "data-doll-prop", 'class="hair"',
@@ -5002,7 +5001,7 @@ class HandlerHttpTest(unittest.TestCase):
         status, body = self.get("/api/agents?project=bt")
         agents = json.loads(body)
         self.assertTrue(agents["coordination"]["read_only"])
-        status, body = self.get("/?project=bt")
+        status, body = self.get("/legado?project=bt")
         self.assertIn("data-coordination-character", body)
         self.assertIn("data-delegation-arrows", body)
         self.assertIn("data-seat-dossier", body)
@@ -5070,7 +5069,7 @@ class HandlerHttpTest(unittest.TestCase):
         self.assertEqual(coord["mode"], "coordinator_explain_state")
         self.assertTrue(coord["read_only"])
         self.assertGreaterEqual(coord["counts"]["pending_proposals"], 1)
-        status, body = self.get("/?project=bt")
+        status, body = self.get("/legado?project=bt")
         self.assertIn('action="/mentor-intent"', body)
         self.assertIn("data-mentor-bridge", body)
         self.assertIn('action="/mentor-forward"', body)

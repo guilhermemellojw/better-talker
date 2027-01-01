@@ -11794,12 +11794,19 @@ def _asset_version() -> str:
 
 
 def _service_worker_js() -> str:
-    version = _asset_version()
+    legacy = _asset_version()
+    try:
+        import coord_panel_v2 as _v2
+        v2 = _v2.asset_version()
+    except Exception:
+        v2 = legacy
     template = r"""
-const CACHE = 'bt-panel-shell-__VERSION__';
+const CACHE = 'bt-panel-v2-__V2__-__LEGACY__';
 const SHELL = [
-  '/static/panel.css?v=__VERSION__',
-  '/static/panel.js?v=__VERSION__',
+  '/static/v2/v2.css?v=__V2__',
+  '/static/v2/v2.js?v=__V2__',
+  '/static/panel.css?v=__LEGACY__',
+  '/static/panel.js?v=__LEGACY__',
   '/manifest.webmanifest',
   '/icon.svg',
   '/offline'
@@ -11815,8 +11822,16 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  // Nunca cachear API/POST/state sensível.
   if (url.pathname.startsWith('/api/')) return;
-  if (url.pathname.startsWith('/static/') || url.pathname === '/manifest.webmanifest' || url.pathname === '/icon.svg') {
+  if (url.pathname.startsWith('/static/')) {
+    event.respondWith(caches.match(request).then(cached => cached || fetch(request).then(resp => {
+      if (resp && resp.ok) { const copy = resp.clone(); caches.open(CACHE).then(c => c.put(request, copy)); }
+      return resp;
+    })));
+    return;
+  }
+  if (url.pathname === '/manifest.webmanifest' || url.pathname === '/icon.svg' || url.pathname === '/offline') {
     event.respondWith(caches.match(request).then(cached => cached || fetch(request)));
     return;
   }
@@ -11825,7 +11840,7 @@ self.addEventListener('fetch', event => {
   }
 });
 """
-    return template.replace("__VERSION__", version)
+    return template.replace("__V2__", v2).replace("__LEGACY__", legacy)
 
 
 def _render_shell(*, title: str, page: str, active: str,
@@ -12583,15 +12598,15 @@ MANIFEST = {
     "start_url": "/",
     "scope": "/",
     "display": "standalone",
-    "background_color": "#0f1722",
-    "theme_color": "#0f1722",
+    "background_color": "#070b10",
+    "theme_color": "#070b10",
     "icons": [{"src": "/icon.svg", "sizes": "any",
                "type": "image/svg+xml", "purpose": "any maskable"}],
     "shortcuts": [
-        {"name": "Sala", "short_name": "Sala", "url": "/"},
-        {"name": "Atenção", "short_name": "Atenção", "url": "/atencao"},
-        {"name": "Projetos", "short_name": "Projetos", "url": "/projetos"},
-
+        {"name": "Central", "short_name": "Central", "url": "/"},
+        {"name": "Chamados", "short_name": "Chamados", "url": "/chamados"},
+        {"name": "Missões", "short_name": "Missões", "url": "/missoes"},
+        {"name": "Arquivo", "short_name": "Arquivo", "url": "/arquivo"},
     ],
 }
 
@@ -14491,6 +14506,7 @@ class Handler(BaseHTTPRequestHandler):
                         cache_control="public, max-age=31536000, immutable")
             return
         if path == "/central":
+            # alias compatível (canônico é /)
             self._serve_v2_central(query)
             return
         if path == "/chamados":
@@ -14768,7 +14784,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self._json(snap)
             return
-        if path in ("/", "/index.html"):
+        def _redir(location):
+            self.send_response(302)
+            self.send_header("Location", location)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _legacy_home():
             registry = safe_load_projects()
             project_id = (query.get("project") or [""])[0] or None
             overview = None
@@ -14795,12 +14817,25 @@ class Handler(BaseHTTPRequestHandler):
             overview = collect_overview(registry)
             page = _render_overview_page(registry, overview)
             self._write(page.encode(), "text/html; charset=utf-8")
+
+        if path == "/legado":
+            _legacy_home()
+            return
+        if path in ("/", "/index.html"):
+            self._serve_v2_central(query)
+            return
+        if path == "/central":
+            # alias/canonical para / (302 temporário)
+            target = "/"
+            if parsed.query:
+                target += "?" + parsed.query
+            _redir(target)
             return
         if path == "/hoje":
-            registry = safe_load_projects()
-            overview = collect_overview(registry)
-            page = _render_overview_page(registry, overview)
-            self._write(page.encode(), "text/html; charset=utf-8")
+            target = "/"
+            if parsed.query:
+                target += "?" + parsed.query
+            _redir(target)
             return
         if path in ("/projetos", "/projetos/"):
             registry = safe_load_projects()
@@ -14810,22 +14845,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/projetos/"):
             project_id = urllib.parse.unquote(path[len("/projetos/"):].strip("/"))
-            registry = safe_load_projects()
-            project = get_project(registry, project_id)
-            if project is None:
-                self._html_error("Projeto não encontrado.", 404)
-                return
-            overview = collect_overview(registry)
-            entry = next((e for e in overview["entries"]
-                          if e["project"]["id"] == project["id"]), None)
-            snap = entry["snapshot"] if entry else None
-            summary = entry["summary"] if entry else None
-            seats = entry.get("seats") if entry else None
-            building = _building_data(registry, overview)
-            page = _render_project_page(
-                registry, project, snap, summary, seats=seats,
-                building=building)
-            self._write(page.encode(), "text/html; charset=utf-8")
+            # compatível: resolve Central daquela base (v2)
+            q = dict(query)
+            q["project"] = [project_id]
+            self._serve_v2_central(q)
             return
         if path == "/agentes":
             # Redirect leve: assentos vivem em /projetos (links existentes preservados).
@@ -14835,16 +14858,16 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if path == "/atencao":
-            registry = safe_load_projects()
-            overview = collect_overview(registry)
-            page = _render_attention_page(registry, overview)
-            self._write(page.encode(), "text/html; charset=utf-8")
+            target = "/chamados"
+            if parsed.query:
+                target += "?" + parsed.query
+            _redir(target)
             return
         if path == "/historico":
-            registry = safe_load_projects()
-            overview = collect_overview(registry)
-            page = _render_history_page(registry, overview, query=query)
-            self._write(page.encode(), "text/html; charset=utf-8")
+            target = "/arquivo"
+            if parsed.query:
+                target += "?" + parsed.query
+            _redir(target)
             return
         self._html_error("Página não encontrada.", 404)
 
