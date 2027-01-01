@@ -760,8 +760,8 @@ def _hrm_command_tiles_html(snap: dict, project: dict | None,
          patch_a > 0, patch_q > 0,
          {"roles": "implementacao,correcao"}),
         ("PUBLISH", pub_a, pub_q,
-         "ativo(s)", f"{open_prs} PR(s) · {proposals} proposta(s)",
-         f"PUBLISH · {pub_a:02d} ativo(s) · {open_prs} PR(s) · {proposals} proposta(s)",
+         "ativo(s)", f"{_pt_plural(open_prs,'PR','PRs')} · {_pt_plural(proposals,'proposta','propostas')}",
+         f"PUBLISH · {pub_a:02d} ativo(s) · {_pt_plural(open_prs,'PR','PRs')} · {_pt_plural(proposals,'proposta','propostas')}",
          (pub_a > 0 or open_prs > 0), (pub_q > 0 or proposals > 0),
          {"open_prs": open_prs, "proposals": proposals}),
     ]
@@ -1700,6 +1700,34 @@ def pending_decisions(state_dir: Path = STATE_DIR, *,
         project_id=project_id, intents=intents)
 
 
+
+
+def _collect_results(results_dir: Path, *, limit: int = 20) -> list[dict]:
+    rows = []
+    if not results_dir.is_dir():
+        return rows
+    paths = sorted(results_dir.glob("*.md"),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    for path in paths[:max(0, limit)]:
+        head = ""
+        mission_id = path.stem
+        try:
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("RESULTADO"):
+                    head = line.strip()
+                    m = re.search(r"RESULTADO\s+([A-Za-z0-9._:-]+)", head)
+                    if m:
+                        mission_id = m.group(1)
+                    break
+        except Exception:
+            pass
+        try:
+            mtime = datetime.datetime.fromtimestamp(path.stat().st_mtime, tz=datetime.timezone.utc).isoformat(timespec='seconds')
+        except Exception:
+            mtime = None
+        rows.append({"file": path.name, "mission_id": mission_id,
+                     "verdict_line": head, "when": mtime})
+    return rows
 def snapshot(state_dir: Path = STATE_DIR,
              repo_slug: str = DEFAULT_GITHUB_REPO, *,
              allowed_actions: bool = True,
@@ -1712,22 +1740,7 @@ def snapshot(state_dir: Path = STATE_DIR,
     proposals = _list_json(state_dir / "proposals")
     escalations = _pending_escalations(
         _list_json(state_dir / "escalations"), repo_slug=repo_slug)
-    results = []
-    results_dir = state_dir / "results"
-    if results_dir.is_dir():
-        for path in sorted(results_dir.glob("*.md"),
-                           key=lambda p: p.stat().st_mtime,
-                           reverse=True)[:20]:
-            head = ""
-            try:
-                for line in path.read_text(encoding="utf-8",
-                                           errors="replace").splitlines():
-                    if line.startswith("RESULTADO"):
-                        head = line.strip()
-                        break
-            except Exception:
-                pass
-            results.append({"file": path.name, "verdict_line": head})
+    results = _collect_results(state_dir / "results", limit=20)
     usage = _usage_from_state(state)
     known = {m["mission_id"] for m in missions}
     queued_ids = {((q["data"] or {}).get("mission_id")) for q in queue}
@@ -4166,7 +4179,7 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
             "explicar na Mesa de Decisões.")
     if info_notes:
         what_parts.append(
-            f"Há {len(info_notes)} aviso(s) informativo(s) não bloqueante(s).")
+            f"Há {_pt_plural(len(info_notes),'aviso informativo','avisos informativos')} não bloqueante(s).")
     why_parts = []
     if result_why:
         why_parts.append(result_why)
@@ -4191,12 +4204,12 @@ def mentor_brief(snap: dict, *, project: dict | None = None,
             "manualmente; nenhuma ação automática foi tomada.")
     if attention:
         headline = (
-            f"{len(attention)} decisão(ões) precisam de decisão humana"
-            + (f"; {len(info_notes)} aviso(s) informativo(s)." if info_notes else "."))
+            f"{_pt_plural(len(attention),'decisão precisa','decisões precisam')} de decisão humana"
+            + (f"; {_pt_plural(len(info_notes),'aviso informativo','avisos informativos')}." if info_notes else "."))
     elif info_notes:
         headline = (
             f"Nenhuma decisão pendente; {len(info_notes)} aviso(s) "
-            "informativo(s) — nada bloqueia a fila.")
+            "informativos — nada bloqueia a fila.")
     else:
         headline = "Nenhuma decisão pendente na Mesa de Decisões."
     dev = cfg.get("dev_window") if isinstance(cfg.get("dev_window"), dict) else {}
@@ -7493,9 +7506,9 @@ def _building_minimap_html(building: dict | None = None,
         elif room.get("configured") is False:
             bits.append("sem automação")
         else:
-            bits.append(f'{int(room.get("active_seats") or 0)} ativo(s)')
+            bits.append(_pt_plural(int(room.get("active_seats") or 0) or 0,'ativo','ativos'))
         if pending:
-            bits.append(f"{pending} pendência(s)")
+            bits.append(_pt_plural(int(pending),'pendência','pendências'))
         pending_html = (
             f'<span class="minimap-badge" data-minimap-pending>'
             f'{_esc(pending)}</span>' if pending else "")
@@ -8783,10 +8796,10 @@ html,body{max-width:100%;overflow-x:hidden}
  .project-lower.grid{grid-template-columns:1fr}
  .app-main{padding:0 .55rem 5.25rem}
  .header-building{display:none}
- .page-header{gap:.35rem;margin-bottom:.45rem}
- .page-header .eyebrow,.page-header .sub{display:none}
- .page-header h1{font-size:clamp(1.15rem,5vw,1.35rem)}
- body[data-page="project"] .page-header .eyebrow, body[data-page="project"] .page-header .sub{display:block}
+ .page-header{gap:.25rem .5rem;margin-bottom:.45rem;align-items:flex-start}
+ .page-header .eyebrow{display:block;font-size:.75rem;margin-bottom:.1rem}
+ .page-header .sub{display:block;font-size:.8125rem;margin-top:.1rem}
+ .page-header h1{font-size:1.1rem}
  .project-room[data-office-first="1"] .section-head .pill{font-size:.75rem}
 }
 """
@@ -10840,9 +10853,9 @@ SHELL_CSS = r"""
   white-space:nowrap}
  body[data-page="project"] .conn-time{display:none}
  body[data-page="project"] .page-header{display:flex;flex:none;margin:0 0 .2rem;gap:.2rem .5rem;align-items:flex-end}
- body[data-page="project"] .page-header .eyebrow{font-size:.62rem;margin:0}
+ body[data-page="project"] .page-header .eyebrow{font-size:.75rem;margin:0}
  body[data-page="project"] .page-header h1{font-size:1rem;margin:0;line-height:1.1}
- body[data-page="project"] .page-header .sub{margin:0;font-size:.72rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ body[data-page="project"] .page-header .sub{margin:0;font-size:.8125rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
  body[data-page="project"] #main{flex:1 1 auto;min-height:0;overflow:hidden;
   display:flex;flex-direction:column}
  body[data-page="project"] #scene-region{flex:1 1 auto;min-height:0;
@@ -12001,14 +12014,18 @@ def _render_history_page(registry: dict, overview: dict, *, query: dict | None =
 
     items = []
     for entry in overview["entries"]:
-        snap = entry["snapshot"]
-        if not snap:
-            continue
         project = entry["project"]
         pid = str(project.get("id") or "")
         if project_filter and pid != project_filter:
             continue
-        for result in snap.get("results") or []:
+        state_dir = (project or {}).get("state_dir")
+        # use full results list for history (snapshot keeps only 20)
+        if state_dir and Path(str(state_dir)).is_dir():
+            result_rows = _collect_results(Path(str(state_dir)) / "results", limit=9999)
+        else:
+            snap = entry["snapshot"] or {}
+            result_rows = snap.get("results") or []
+        for result in result_rows:
             fname = str(result.get("file") or "")
             mission = str(result.get("mission_id") or fname.replace('.md', ''))
             when = str(result.get("when") or result.get("updated_at") or result.get("mtime") or "")
