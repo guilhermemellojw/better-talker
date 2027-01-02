@@ -842,6 +842,36 @@
       openDossier(dossierButton.getAttribute('data-v2-dossier-open') || '',
         dossierButton);
     }
+    var tdToggle = target.closest('[data-v2-3d-toggle]');
+    if (tdToggle) {
+      if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        return;
+      }
+      var root = qs('[data-bt-3d-root]');
+      if (!root) return;
+      if (root.getAttribute('data-loaded') === 'true') {
+        setHidden(root, !root.hasAttribute('hidden'));
+        tdToggle.setAttribute('aria-pressed', root.hasAttribute('hidden') ? 'false' : 'true');
+        return;
+      }
+      fetch('/api/scene?project=' + encode(projectId()), {
+        method: 'GET', headers: { 'Accept': 'application/json' },
+        cache: 'no-store', credentials: 'same-origin'
+      }).then(function (r) { return r.json(); }).then(function (json) {
+        window.__BT_SCENE__ = json;
+        root.removeAttribute('hidden');
+        root.setAttribute('data-loaded', 'true');
+        tdToggle.setAttribute('aria-pressed', 'true');
+        if (!document.querySelector('script[data-bt-3d]')) {
+          var sc = document.createElement('script');
+          sc.type = 'module';
+          sc.src = '/static/v2/3d/bt-3d.js';
+          sc.setAttribute('data-bt-3d', '');
+          document.head.appendChild(sc);
+        }
+      }).catch(function () {});
+      return;
+    }
     var lookToggle = target.closest('[data-v2-look-toggle]');
     if (lookToggle) {
       var seatId = lookToggle.getAttribute('data-v2-look-toggle') || '';
