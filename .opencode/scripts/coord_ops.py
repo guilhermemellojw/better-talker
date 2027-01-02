@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Higiene e reconciliação de trabalho da automação (Item 4).
+"""Higiene e reconciliação de trabalho da automação (Item 4 + S2).
 
-Módulo stdlib puro (sem importar coord_dispatcher/coord_coordinator):
+Módulo stdlib puro (sem importar coord_dispatcher/coord_coordinator no
+caminho somente leitura; ``expire-unknown`` usa coord_dispatcher apenas
+na reconciliação/fechamento explícito com ``--apply``):
 - ``status``: fila, propostas, escalações (com idade), missões ativas,
   leases, worktrees sujas, question-waits, auto_answer_counts,
   DEV-WINDOW e orçamento diário;
@@ -10,11 +12,15 @@ Módulo stdlib puro (sem importar coord_dispatcher/coord_coordinator):
 - ``reconcile``: somente leitura na worktree, preserva diff 0600 em
   ``<state>/reconciliation/`` e cria branch ``reconcile/<nome>-<sha>``
   com os arquivos sujos sobre a referência (origin/main), sem
-  checkout/reset/clean e sem tocar em divergências não invocadas.
+  checkout/reset/clean e sem tocar em divergências não invocadas;
+- ``expire_unknown_safe``: expiração segura e opt-in de UNKNOWN/
+  RESULT_NOT_OBSERVED stale após reconciliação somente leitura, sem
+  alterar ACTIVE_STATES/close_unknown/archive.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import contextlib
 import datetime
 import fcntl
@@ -1001,6 +1007,223 @@ def _add_state_arg(parser: argparse.ArgumentParser, *,
              "~/.local/state/better-talker)", **kwargs)
 
 
+UNKNOWN_STALE_STATES = frozenset({"UNKNOWN", "RESULT_NOT_OBSERVED"})
+DEFAULT_STALE_AFTER_SECONDS = 10800.0
+
+
+def _parse_iso_utc(value: Any) -> Optional[float]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        dt = datetime.datetime.fromisoformat(
+            value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.timezone.utc)
+    return dt.timestamp()
+
+
+def stale_seconds_for_record(
+        record: dict[str, Any], *, now: Optional[float] = None,
+        stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS
+        ) -> Optional[int]:
+    """Idade do último timestamp confiável, só quando atinge o limiar.
+
+    Sem timestamp confiável ou limiar <= 0, devolve None (não classifica).
+    """
+    if not isinstance(record, dict) or \
+            record.get("state") not in UNKNOWN_STALE_STATES or \
+            stale_after_seconds <= 0:
+        return None
+    evidence = record.get("evidence_final")
+    ev_time = evidence.get("time") if isinstance(evidence, dict) else {}
+    updated = ev_time.get("updated") if isinstance(ev_time, dict) else None
+    candidates = (
+        updated,
+        record.get("last_progress_at"),
+        record.get("updated_at"),
+        record.get("finished_at"),
+        record.get("dispatched_at"),
+    )
+    stamps = [t for t in (_parse_iso_utc(v) for v in candidates)
+              if t is not None]
+    if not stamps:
+        return None
+    age = max(0.0, (time.time() if now is None else now) - max(stamps))
+    return int(age) if age >= stale_after_seconds else None
+
+
+class _LocalClient:
+    """Cliente GET somente leitura da instância OpenCode local (S2)."""
+
+    def __init__(self, endpoint: str, password: str):
+        self.endpoint = endpoint.rstrip("/")
+        self.password = password
+
+    def request(self, method: str, path: str, body: Any = None
+                ) -> tuple[int, Any]:
+        import urllib.error
+        import urllib.request
+        if method != "GET":
+            return 403, {"error": "cliente S2 somente leitura"}
+        req = urllib.request.Request(
+            self.endpoint + path,
+            headers={"Authorization": "Basic " + base64.b64encode(
+                f":{self.password}".encode()).decode()},
+            method="GET")
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                return resp.status, json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+            except Exception:
+                return exc.code, {}
+        except Exception as exc:
+            return 0, {"error": str(exc)}
+
+
+def _local_client(root: Path) -> Optional[_LocalClient]:
+    endpoint_data = _read_json(root / "endpoint.json") or {}
+    endpoint = (endpoint_data.get("url") or endpoint_data.get("endpoint")
+                if isinstance(endpoint_data, dict) else None)
+    if not endpoint:
+        endpoint = os.environ.get("OPENCODE_ENDPOINT",
+                                  "http://127.0.0.1:42623")
+    password = os.environ.get("PW") or os.environ.get(
+        "OPENCODE_SERVER_PASSWORD") or ""
+    if not password:
+        cred = Path(os.environ.get(
+            "BT_OPENCODE_CREDENTIAL",
+            "/run/credentials/bt-painel.service/opencode-password"))
+        try:
+            password = cred.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None
+    return _LocalClient(str(endpoint), password) if password else None
+
+
+def expire_unknown_safe(
+        state_dir: Any = None, mission_id: str = "", *,
+        stale_after_seconds: float = DEFAULT_STALE_AFTER_SECONDS,
+        dry_run: bool = True, authorized_by: str = "cli",
+        client: Any = None, now: Optional[float] = None) -> dict[str, Any]:
+    """Expiração segura e opt-in de UNKNOWN/RESULT_NOT_OBSERVED (S2).
+
+    Etapa 1: reconciliação somente leitura (GET sessão/mensagens) → se
+    aparecer resultado integral, fecha COMPLETED com result_file/sha256,
+    posts: 0. Etapa 2: sem resultado + idade >= limiar + worktree
+    conhecida/limpa + sem permissões pendentes → CLOSED_UNKNOWN com
+    ``closure.reason``, posts: 0, auditoria e ``release_cycle_seat``.
+    Etapa 3: worktree suja/desconhecida ou reconciliação ambígua →
+    mantém UNKNOWN e escala. Nunca DISCARDED, nunca retry. Execução
+    automática: nenhuma (dry-run por padrão).
+    """
+    root = resolve_state_root(state_dir)
+    mid = str(mission_id or "").strip()
+    state = _load_state(root)
+    record = (state.get("missions") or {}).get(mid)
+    if not isinstance(record, dict):
+        return {"ok": False, "error": f"missão {mid!r} sem registro",
+                "posts": 0}
+    current = record.get("state")
+    if current in ("CLOSED_UNKNOWN", "COMPLETED") \
+            and isinstance(record.get("closure"), dict):
+        return {"ok": True, "idempotent": True, "dry_run": dry_run,
+                "state": current, "mission_id": mid, "posts": 0,
+                "reason": "já encerrada; nada a fazer"}
+    if current not in UNKNOWN_STALE_STATES:
+        return {"ok": False, "error": f"missão {mid!r} está em {current}; "
+                "expiração segura só vale para UNKNOWN/"
+                "RESULT_NOT_OBSERVED", "posts": 0}
+    if stale_after_seconds <= 0:
+        return {"ok": False, "reason": "limiar desligado (0)",
+                "stale_unknown": False, "posts": 0}
+    age = stale_seconds_for_record(
+        record, now=now, stale_after_seconds=stale_after_seconds)
+    if age is None:
+        return {"ok": False, "reason": "sem timestamp confiável ou idade "
+                "abaixo do limiar", "stale_unknown": False, "posts": 0,
+                "stale_after_seconds": stale_after_seconds}
+    if not dry_run and not str(authorized_by or "").strip():
+        return {"ok": False, "reason": "--apply exige --authorized-by",
+                "stale_unknown": True, "stale_seconds": age, "posts": 0}
+
+    session_id = record.get("session_id")
+    result = None
+    evidence = None
+    reconciliation = "sem sessão ativa"
+    if session_id:
+        if client is None:
+            if not dry_run:
+                return {"ok": False, "reason": "sessão presente sem cliente "
+                        "de reconciliação somente leitura; UNKNOWN "
+                        "preservado", "stale_unknown": True,
+                        "stale_seconds": age, "posts": 0}
+            reconciliation = "dry-run sem cliente: não executada"
+        else:
+            import coord_dispatcher as disp  # tardio: só na reconciliação
+            try:
+                evidence = disp._session_evidence(client, str(session_id))
+                result = disp._assistant_result(client, str(session_id), mid)
+                reconciliation = "somente leitura executada"
+            except Exception as exc:
+                return {"ok": False, "reason": f"reconciliação ambígua: {exc}",
+                        "stale_unknown": True, "stale_seconds": age,
+                        "posts": 0}
+
+    if result is not None:
+        action = "complete"
+        reason = "reconciliação encontrou resultado"
+        checks: dict[str, Any] = {}
+    else:
+        checks = {
+            "worktree_status_known": record.get(
+                "worktree_status_known") is True,
+            "changed_files_empty": record.get("changed_files") == [],
+            "pending_permissions_zero": record.get(
+                "pending_permissions") == 0,
+        }
+        if not all(checks.values()):
+            return {"ok": False, "reason": "worktree suja/desconhecida ou "
+                    "permissões pendentes; UNKNOWN mantido e escalado",
+                    "stale_unknown": True, "stale_seconds": age,
+                    "checks": checks, "keep_unknown": True, "posts": 0}
+        action = "close"
+        reason = "expiração segura: sem resultado após reconciliação"
+
+    if dry_run:
+        return {"ok": True, "dry_run": True, "action": action,
+                "mission_id": mid, "stale_unknown": True,
+                "stale_seconds": age, "checks": checks, "posts": 0,
+                "reconciliation": reconciliation,
+                "reason": "dry-run: " + reason}
+
+    import coord_dispatcher as disp  # tardio: escrita só com --apply
+    state_path = root / "dispatcher" / "state.json"
+    closed = disp.close_unknown(
+        client, state_path=str(state_path), mission_id=mid, reason=reason)
+    audit = {
+        "action": "expire_unknown_safe",
+        "authorized_by": str(authorized_by),
+        "mission_id": mid,
+        "at": _iso(),
+        "dry_run": False,
+        "action_taken": action,
+        "stale_seconds": age,
+        "state": closed.get("state"),
+        "posts": 0,
+        "reason": reason,
+    }
+    warning = _audit_append(root, audit)
+    return {"ok": True, "dry_run": False, "posts": 0, "mission_id": mid,
+            "state": closed.get("state"),
+            "stale_unknown": True, "stale_seconds": age, "action": action,
+            "checks": checks, "reason": reason, "closed": closed,
+            "evidence": evidence, "audit_warning": warning}
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Higiene e reconciliação da automação (Item 4)")
@@ -1039,6 +1262,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         "--authorized-by", default="cli",
         help="autor da ação para auditoria (default cli)")
 
+    expire_parser = subparsers.add_parser(
+        "expire-unknown",
+        help="expiração segura e opt-in de UNKNOWN stale (S2)")
+    _add_state_arg(expire_parser, suppress_default=True)
+    expire_parser.add_argument(
+        "--mission", required=True, help="ID da missão UNKNOWN")
+    expire_parser.add_argument(
+        "--stale-after-seconds", type=float,
+        default=DEFAULT_STALE_AFTER_SECONDS,
+        help="idade mínima sem sinal (default 10800; 0 desliga)")
+    expire_parser.add_argument(
+        "--apply", action="store_true",
+        help="executa o fechamento (default: dry-run)")
+    expire_parser.add_argument(
+        "--authorized-by", default="cli",
+        help="autor da ação para auditoria (default cli)")
+
     args = parser.parse_args(argv)
     state_dir = getattr(args, "state_dir", None)
     if args.command == "status":
@@ -1049,6 +1289,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             older_than_hours=args.older_than_hours,
             dry_run=not args.apply,
             authorized_by=args.authorized_by)
+    elif args.command == "expire-unknown":
+        client = _local_client(resolve_state_root(state_dir)) \
+            if args.apply else None
+        result = expire_unknown_safe(
+            state_dir, args.mission,
+            stale_after_seconds=args.stale_after_seconds,
+            dry_run=not args.apply,
+            authorized_by=args.authorized_by, client=client)
     else:
         result = reconcile_worktree(
             state_dir, args.worktree, against=args.against,

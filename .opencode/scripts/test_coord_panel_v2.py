@@ -1842,7 +1842,8 @@ class V2InventoryTest(unittest.TestCase):
         actual = set(re.findall(r'"([^"]+)"', block.group(1)))
         documented = set(coord_panel_v2.INVENTORY["post_routes"])
         self.assertEqual(actual, documented)
-        self.assertEqual(len(actual), 18)
+        self.assertEqual(len(actual), 19)
+        self.assertIn("/expire-unknown", actual)
 
     def test_decision_kinds_match_decisions_from_snap(self):
         start = self.panel_source.index("def _decisions_from_snap(")
