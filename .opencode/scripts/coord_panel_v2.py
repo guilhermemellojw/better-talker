@@ -269,8 +269,9 @@ INVENTORY = {
             "fields": ["ok", "loading", "observed_at", "free[]", "paid[]"],
         },
         "/api/session": {
-            "query": ["project", "mission"],
-            "fields": ["ok", "mission_id", "parts[]"],
+            "query": ["project", "mission", "seat"],
+            "fields": ["ok", "mission_id", "parts[]", "seat", "active",
+                       "reason"],
         },
         "/api/result": {
             "query": ["project", "file"],
@@ -1653,11 +1654,16 @@ def _unit_actions_html(seat: dict, project: dict | None) -> str:
             'Sessão ao vivo</button>'
             '<span class="v2-reason" data-v2-session-reason>'
             'Sem sessão registrada para esta unidade.</span>')
+    look_btn = (
+        '<button type="button" class="v2-btn v2-btn-secondary" '
+        f'data-v2-look-toggle="{_esc(seat_id)}" '
+        f'aria-pressed="false" aria-controls="v2-look-{_esc(seat_id)}">'
+        'Olhar unidade</button>')
     dossier_btn = (
         '<button type="button" class="v2-btn v2-btn-secondary" '
         f'data-v2-dossier-open="{_esc(seat_id)}" '
         'aria-expanded="false">Dossiê</button>')
-    return session_btn + dossier_btn
+    return look_btn + session_btn + dossier_btn
 
 
 def _chamado_href_for_seat(seat: dict, canonical_items: list[dict] | None,
@@ -1726,6 +1732,17 @@ def _unit_panel_html(project: dict | None, seats: list[dict],
                 'aria-label="Sessão ao vivo"></section>'
                 '<section class="v2-dossier-region" data-v2-dossier-region '
                 'hidden aria-label="Dossiê da unidade"></section>'
+                f'<section id="v2-look-{_esc(seat.get("id"))}" '
+                f'data-v2-look-region hidden aria-label="Visão da unidade">'
+                f'<header data-v2-look-header>'
+                f'<span data-v2-look-seat>{_esc(seat.get("id"))}</span> '
+                f'<span data-v2-look-mission>{_esc(seat.get("mission_id") or "—")}</span> '
+                f'<span data-v2-look-role>{_esc(seat.get("role_label") or "—")}</span> '
+                f'<span data-v2-look-model>{_esc(_seat_model_text(seat.get("model")))}</span> '
+                f'<span data-v2-look-state>{_esc(seat.get("state") or "idle")}</span>'
+                f'</header>'
+                f'<button type="button" data-v2-look-exit>Sair da visão</button>'
+                f'</section>'
                 '</section>')
         body = "".join(details)
     else:
