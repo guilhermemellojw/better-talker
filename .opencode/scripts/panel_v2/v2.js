@@ -16,6 +16,56 @@
     dossier: { open: false, seat: '', request: 0 }
   };
   var listVisible = false;
+  var sse = { source: null, active: false, debounce: null };
+  window.__btSseActive = false;
+
+  function setSseActive(active) {
+    sse.active = !!active;
+    window.__btSseActive = sse.active;
+    if (window.__btPanelV2) window.__btPanelV2.sseActive = sse.active;
+  }
+
+  function activeRefreshNow() {
+    var api = window.__btPanelV2;
+    if (api && typeof api.refreshNow === 'function') api.refreshNow();
+  }
+
+  function onSseState() {
+    if (sse.debounce) clearTimeout(sse.debounce);
+    sse.debounce = setTimeout(function () {
+      sse.debounce = null;
+      activeRefreshNow();
+      if (panelState.session.open && typeof fetchSession === 'function') {
+        fetchSession();
+      }
+    }, 150);
+  }
+
+  function startEventStream() {
+    if (sse.source || document.hidden || typeof EventSource !== 'function') return;
+    var es = new EventSource('/api/events');
+    sse.source = es;
+    es.addEventListener('hello', function () { setSseActive(true); });
+    es.addEventListener('state', onSseState);
+    es.addEventListener('ping', function () {});
+    es.onerror = function () {
+      es.close();
+      if (sse.source === es) sse.source = null;
+      setSseActive(false);
+    };
+  }
+
+  function stopEventStream() {
+    if (sse.debounce) { clearTimeout(sse.debounce); sse.debounce = null; }
+    if (sse.source) { sse.source.close(); sse.source = null; }
+    setSseActive(false);
+  }
+
+  function onVisibilityChangeForStream() {
+    if (document.hidden) { stopEventStream(); return; }
+    activeRefreshNow();
+    startEventStream();
+  }
 
   function qs(selector, root) {
     return (root || document).querySelector(selector);
@@ -574,7 +624,7 @@
     if (button) button.setAttribute('aria-expanded', 'true');
     fetchSession();
     panelState.session.timer = setInterval(function () {
-      if (!document.hidden) fetchSession();
+      if (!document.hidden && !window.__btSseActive) fetchSession();
     }, LIVE_MS);
   }
 
@@ -1369,10 +1419,10 @@
     });
     document.addEventListener('visibilitychange', function () {
       syncDocumentVisibility();
-      if (!document.hidden) refreshChamados();
+      onVisibilityChangeForStream();
     });
     setInterval(function () {
-      if (!document.hidden) refreshChamados();
+      if (!document.hidden && !window.__btSseActive) refreshChamados();
     }, REFRESH_MS);
     if (location.hash) {
       var initialId = decodeURIComponent(location.hash.slice(1));
@@ -1730,10 +1780,10 @@
     document.addEventListener('submit', onSubmitF2);
     document.addEventListener('visibilitychange', function () {
       syncDocumentVisibility();
-      if (!document.hidden) refreshMissoes();
+      onVisibilityChangeForStream();
     });
     setInterval(function () {
-      if (!document.hidden) refreshMissoes();
+      if (!document.hidden && !window.__btSseActive) refreshMissoes();
     }, REFRESH_MS);
     window.__btPanelV2 = {
       phase: 'F3',
@@ -1910,9 +1960,11 @@
     document.addEventListener('submit', onSubmitF2);
     document.addEventListener('visibilitychange', function () {
       syncDocumentVisibility();
-      if (!document.hidden) refreshArquivo();
+      onVisibilityChangeForStream();
     });
-    setInterval(function () { if (!document.hidden) refreshArquivo(); }, REFRESH_MS);
+    setInterval(function () {
+      if (!document.hidden && !window.__btSseActive) refreshArquivo();
+    }, REFRESH_MS);
     window.__btPanelV2 = {
       phase: 'F4',
       refreshMs: REFRESH_MS,
@@ -2047,15 +2099,18 @@
     document.addEventListener('submit', onSubmitF2);
     document.addEventListener('visibilitychange', function () {
       syncDocumentVisibility();
-      if (!document.hidden) refreshInteligencia();
+      onVisibilityChangeForStream();
     });
-    setInterval(function () { if (!document.hidden) refreshInteligencia(); }, REFRESH_MS);
+    setInterval(function () {
+      if (!document.hidden && !window.__btSseActive) refreshInteligencia();
+    }, REFRESH_MS);
     window.__btPanelV2 = { phase: 'F5', refreshMs: REFRESH_MS, liveMs: LIVE_MS, refreshNow: refreshInteligencia, syncDocumentVisibility: syncDocumentVisibility };
   }
 
   function init() {
     if (!document.body) return;
     initMentorFab();
+    setTimeout(startEventStream, 0);
     var page = document.body.getAttribute('data-page');
     if (page === 'chamados') {
       syncMotionEvents();
@@ -2086,10 +2141,10 @@
     document.addEventListener('submit', onSubmitF2);
     document.addEventListener('visibilitychange', function () {
       syncDocumentVisibility();
-      if (!document.hidden) refreshCentral();
+      onVisibilityChangeForStream();
     });
     setInterval(function () {
-      if (!document.hidden) refreshCentral();
+      if (!document.hidden && !window.__btSseActive) refreshCentral();
     }, REFRESH_MS);
     window.__btPanelV2 = {
       phase: document.body.getAttribute('data-v2-phase') || 'F1.1',

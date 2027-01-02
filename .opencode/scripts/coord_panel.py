@@ -21,19 +21,53 @@ import html
 import json
 import os
 import base64
+import queue
 import re
+import select
+import socket
 import subprocess
 import sys
+import threading
 import time
 import unicodedata
 import urllib.request
 import urllib.parse
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+import coord_panel_ingest
+import coord_panel_stream
 
 STATE_DIR = Path(os.environ.get(
     "BETTER_TALKER_STATE_DIR",
     str(Path.home() / ".local" / "state" / "better-talker")))
+SSE_MAX_CLIENTS = 4
+SSE_CSP = (
+    "default-src 'self'; connect-src 'self'; script-src 'self'; "
+    "style-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+_SSE_LOCK = threading.RLock()
+_SSE_ACTIVE = 0
+_STATE_WATCHER: coord_panel_stream.StateWatcher | None = None
+
+
+def _get_state_watcher() -> coord_panel_stream.StateWatcher:
+    global _STATE_WATCHER
+    with _SSE_LOCK:
+        if _STATE_WATCHER is None or _STATE_WATCHER.state_dir != STATE_DIR:
+            if _STATE_WATCHER is not None:
+                _STATE_WATCHER.stop()
+            _STATE_WATCHER = coord_panel_stream.StateWatcher(STATE_DIR)
+            _STATE_WATCHER.start()
+        return _STATE_WATCHER
+
+
+def _reset_state_watcher() -> None:
+    """Para e limpa o watcher global (uso em testes host-only)."""
+    global _STATE_WATCHER
+    with _SSE_LOCK:
+        if _STATE_WATCHER is not None:
+            _STATE_WATCHER.stop()
+        _STATE_WATCHER = None
 DEFAULT_MENTOR_MODEL_REF = "opencode/muse-ember-1.1-free#high"
 DEFAULT_MENTOR_MAX_MESSAGES_PER_DAY = 20
 DEFAULT_MENTOR_MAX_TOKENS_PER_DAY = 200_000
@@ -11822,7 +11856,7 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
-  // Nunca cachear API/POST/state sensível.
+  // Nunca cachear API/POST/state sensível nem text/event-stream (/api/events).
   if (url.pathname.startsWith('/api/')) return;
   if (url.pathname.startsWith('/static/')) {
     event.respondWith(caches.match(request).then(cached => cached || fetch(request).then(resp => {
@@ -13865,6 +13899,8 @@ def action_message(path: str, result, form: dict) -> str:
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
     def _write(self, body: bytes, content_type: str,
                status: int = 200,
                cache_control: str = "no-store",
@@ -13884,6 +13920,102 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, payload, status: int = 200) -> None:
         self._write(json.dumps(payload, ensure_ascii=False).encode(),
                     "application/json; charset=utf-8", status)
+
+    def _sse_chunk(self, frame: str) -> bool:
+        """Escreve um chunk HTTP/1.1 e faz flush; False se cliente saiu."""
+        raw = frame.encode("utf-8")
+        data = f"{len(raw):x}\r\n".encode("ascii") + raw + b"\r\n"
+        try:
+            self.wfile.write(data)
+            self.wfile.flush()
+            return True
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            return False
+
+    def _sse_peer_closed(self) -> bool:
+        """Detecta FIN do cliente sem consumir bytes da requisição."""
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            if not ready:
+                return False
+            data = self.connection.recv(
+                1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            return data == b""
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            return True
+
+    def _serve_sse(self) -> None:
+        global _SSE_ACTIVE
+        guard = coord_panel_ingest.check_loopback_request(
+            self.headers, port=8765)
+        if not guard.ok:
+            self._json({"ok": False, "error": guard.reason}, guard.status)
+            return
+        with _SSE_LOCK:
+            if _SSE_ACTIVE >= SSE_MAX_CLIENTS:
+                body = json.dumps({
+                    "ok": False,
+                    "error": "limite de clientes SSE atingido",
+                    "retry_after": 5,
+                }, ensure_ascii=False).encode()
+                self.send_response(503)
+                self.send_header("Retry-After", "5")
+                self.send_header("Content-Type",
+                                 "application/json; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                try:
+                    self.wfile.write(body)
+                except OSError:
+                    pass
+                return
+            _SSE_ACTIVE += 1
+        watcher = _get_state_watcher()
+        q = None
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", SSE_CSP)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            q = watcher.subscribe()
+            if not self._sse_chunk(coord_panel_stream.format_event(
+                    "hello", watcher.hello_payload())):
+                return
+            next_ping = time.monotonic() + 15.0
+            while True:
+                try:
+                    frame = q.get(timeout=1.0)
+                except queue.Empty:
+                    if self._sse_peer_closed():
+                        return
+                    if time.monotonic() < next_ping:
+                        continue
+                    frame = coord_panel_stream.format_event(
+                        "ping", {"at": coord_panel_stream._iso_utc()})
+                    next_ping = time.monotonic() + 15.0
+                if frame is None or not self._sse_chunk(frame):
+                    return
+        except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
+            pass
+        finally:
+            if q is not None:
+                watcher.unsubscribe(q)
+            self.close_connection = True
+            try:
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+            except OSError:
+                pass
+            with _SSE_LOCK:
+                _SSE_ACTIVE = max(0, _SSE_ACTIVE - 1)
 
     def _html_error(self, message: str, status: int = 404) -> None:
         body = (f"<!doctype html><html lang=pt-BR><meta charset=utf-8>"
@@ -14140,6 +14272,7 @@ class Handler(BaseHTTPRequestHandler):
         }
         if self.path not in allowed_paths:
             self.send_response(404)
+            self.send_header("Content-Length", "0")
             self.end_headers()
             return
         registry = safe_load_projects()
@@ -14321,6 +14454,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path.startswith("/static/v2/"):
             self._serve_v2_asset(path)
+            return
+        if path == "/api/events":
+            self._serve_sse()
             return
         if path == "/api/projects":
             self._json(projects_api())
@@ -14642,6 +14778,11 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
 
+class PanelHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
@@ -14651,9 +14792,12 @@ def main() -> None:
     if args.once:
         print(json.dumps(snapshot(), ensure_ascii=False, indent=2))
         return
-    server = HTTPServer(("127.0.0.1", args.port), Handler)
+    server = PanelHTTPServer(("127.0.0.1", args.port), Handler)
     print(f"painel em http://127.0.0.1:{args.port} (somente leitura)")
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        _reset_state_watcher()
 
 
 if __name__ == "__main__":
