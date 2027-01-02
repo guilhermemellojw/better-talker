@@ -12496,17 +12496,37 @@ def result_summary(filename: str | Path | None = None,
     }
 
 
-def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
+def session_messages(mission_id: str = "", state_dir: Path = STATE_DIR,
+                     seat: str = "") -> dict:
     """Visão ao vivo: busca a conversa da sessão na instância OpenCode.
 
     A senha vem do ambiente do servidor (PW ou OPENCODE_SERVER_PASSWORD)
     e nunca vai para a página; só o conteúdo buscado é devolvido.
     """
     state = _read_json(state_dir / "dispatcher" / "state.json") or {}
-    mission = (state.get("missions") or {}).get(mission_id) or {}
+    missions = state.get("missions") or {}
+    mission_id = (mission_id or "").strip()
+    seat = (seat or "").strip()
+    if not mission_id and seat:
+        own = [m for m in missions.values()
+               if isinstance(m, dict)
+               and _mission_seat_id(m) == seat
+               and m.get("state") in _ACTIVE_STATES]
+        if len(own) == 0:
+            return {"ok": True, "seat": seat, "active": False,
+                    "reason": "sem missão ativa no assento"}
+        if len(own) > 1:
+            return {"ok": True, "seat": seat, "active": False,
+                    "reason": "ambíguo; reconcilie antes"}
+        mission_id = str(own[0].get("mission_id") or "")
+    mission = missions.get(mission_id) or {}
     session_id = mission.get("session_id")
+    if not mission_id:
+        return {"ok": False, "error": "missão não encontrada",
+                "mission_id": mission_id, "seat": seat}
     if not session_id:
-        return {"ok": False, "error": "missão sem sessão registrada"}
+        return {"ok": False, "error": "missão sem sessão registrada",
+                "mission_id": mission_id, "seat": seat}
     endpoint = (_read_json(state_dir / "endpoint.json") or {}).get(
         "endpoint", "http://127.0.0.1:42623")
     password = os.environ.get("PW") or os.environ.get(
@@ -12519,7 +12539,8 @@ def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
         with urllib.request.urlopen(request, timeout=10) as response:
             data = json.loads(response.read()).get("data", [])
     except Exception as exc:  # instância fora ou senha ausente
-        return {"ok": False, "error": f"não consegui ler a sessão: {exc}"}
+        return {"ok": False, "error": f"não consegui ler a sessão: {exc}",
+                "mission_id": mission_id, "seat": seat}
     parts = []
     for message in data:
         for part in message.get("content", []):
@@ -12540,8 +12561,13 @@ def session_messages(mission_id: str, state_dir: Path = STATE_DIR) -> dict:
         "ferramentas": sum(1 for x in parts if x["type"] == "tool"),
         "sessao": session_id,
     }
-    return {"ok": True, "mission_id": mission_id, "parts": parts,
-            "stats": stats}
+    payload = {"ok": True, "mission_id": mission_id, "parts": parts,
+               "stats": stats}
+    if seat:
+        payload["seat"] = seat
+    if not mission_id and not seat:
+        payload["ok"] = False
+    return payload
 
 
 MANIFEST = {
@@ -14801,7 +14827,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "error": "projeto sem sessão configurada"})
                 return
             self._json(session_messages(
-                (query.get("mission") or [""])[0], state_dir=state_dir))
+                (query.get("mission") or [""])[0], state_dir=state_dir,
+                seat=(query.get("seat") or [""])[0]))
             return
         if path == "/api/result-summary":
             registry = safe_load_projects()
