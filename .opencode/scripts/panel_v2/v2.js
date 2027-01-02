@@ -41,7 +41,11 @@
     }, 150);
   }
 
+  function isDemo() {
+    return document.body && document.body.getAttribute('data-demo') === 'true';
+  }
   function startEventStream() {
+    if (isDemo()) return;
     if (sse.source || document.hidden || typeof EventSource !== 'function') return;
     var es = new EventSource('/api/events');
     sse.source = es;
@@ -62,6 +66,7 @@
   }
 
   function onVisibilityChangeForStream() {
+    if (isDemo()) return;
     if (document.hidden) { stopEventStream(); return; }
     activeRefreshNow();
     startEventStream();

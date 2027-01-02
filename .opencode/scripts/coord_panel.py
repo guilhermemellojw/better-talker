@@ -20,6 +20,7 @@ import hashlib
 import html
 import json
 import os
+import tempfile
 import base64
 import queue
 import re
@@ -41,6 +42,8 @@ import coord_panel_stream
 STATE_DIR = Path(os.environ.get(
     "BETTER_TALKER_STATE_DIR",
     str(Path.home() / ".local" / "state" / "better-talker")))
+DEMO_MODE = False
+DEMO_NOW = None
 SSE_MAX_CLIENTS = 4
 SSE_CSP = (
     "default-src 'self'; connect-src 'self'; script-src 'self'; "
@@ -1089,8 +1092,9 @@ def _stale_unknown_fields(record: dict, *,
     """Classificação somente leitura de UNKNOWN/RESULT_NOT_OBSERVED stale."""
     try:
         import coord_ops
+        now = DEMO_NOW if DEMO_MODE else None
         age = coord_ops.stale_seconds_for_record(
-            record, stale_after_seconds=stale_after_seconds)
+            record, now=now, stale_after_seconds=stale_after_seconds)
     except Exception:
         age = None
     return {"stale_unknown": age is not None, "stale_seconds": age or 0}
@@ -11948,6 +11952,7 @@ def _asset_version() -> str:
 
 
 def _service_worker_js() -> str:
+    prefix = 'bt-panel-demo-' if DEMO_MODE else 'bt-panel-v2-'
     legacy = _asset_version()
     try:
         import coord_panel_v2 as _v2
@@ -11955,7 +11960,7 @@ def _service_worker_js() -> str:
     except Exception:
         v2 = legacy
     template = r"""
-const CACHE = 'bt-panel-v2-__V2__-__LEGACY__';
+const CACHE = '__PREFIX____V2__-__LEGACY__';
 const SHELL = [
   '/static/v2/v2.css?v=__V2__',
   '/static/v2/v2.js?v=__V2__',
@@ -11994,6 +11999,7 @@ self.addEventListener('fetch', event => {
   }
 });
 """
+    template = template.replace("__PREFIX__", prefix)
     return template.replace("__V2__", v2).replace("__LEGACY__", legacy)
 
 
@@ -14058,6 +14064,23 @@ class Handler(BaseHTTPRequestHandler):
                status: int = 200,
                cache_control: str = "no-store",
                extra_headers: dict | None = None) -> None:
+        if DEMO_MODE and content_type.startswith("text/html"):
+            text = body.decode("utf-8", "replace")
+            if 'data-demo="true"' not in text:
+                text = text.replace("<body", '<body data-demo="true"', 1)
+            if "<title>" in text and "MODO DEMO" not in text:
+                text = text.replace("<title>", "<title>MODO DEMO — ", 1)
+            banner = ('<div class="v2-demo-banner" role="status" '
+                      'style="position:fixed;top:0;left:0;right:0;z-index:9999;'
+                      'background:#f59e0b;color:#111;text-align:center;'
+                      'font-weight:700;padding:.5rem;font-size:.9rem;">'
+                      'MODO DEMO — DADOS SIMULADOS</div>')
+            if "MODO DEMO — DADOS SIMULADOS" not in text:
+                if "</body>" in text:
+                    text = text.replace("</body>", banner + "</body>", 1)
+                else:
+                    text += banner
+            body = text.encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
@@ -14411,6 +14434,10 @@ class Handler(BaseHTTPRequestHandler):
                     extra_headers=coord_panel_v2.SECURITY_HEADERS)
 
     def do_POST(self):  # noqa: N802
+        if DEMO_MODE:
+            self._json({"ok": False,
+                        "error": "ação desabilitada em modo demo"}, 403)
+            return
         length = int(self.headers.get("Content-Length") or 0)
         form = urllib.parse.parse_qs(
             self.rfile.read(length).decode("utf-8", "replace"))
@@ -14631,6 +14658,10 @@ class Handler(BaseHTTPRequestHandler):
             self._serve_v2_asset(path)
             return
         if path == "/api/events":
+            if DEMO_MODE:
+                self._json({"ok": False,
+                            "reason": "stream desligado em modo demo"}, 503)
+                return
             self._serve_sse()
             return
         if path == "/api/projects":
@@ -14959,17 +14990,166 @@ class PanelHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
+
+def _demo_prepare() -> tuple[Path, Path]:
+    """Cria estado sintético determinístico para --demo (S5).
+
+    Retorna (demo_state_root, config_path). Nunca toca estado real.
+    """
+    global DEMO_MODE, STATE_DIR
+    global DEMO_MODE, STATE_DIR, DEMO_NOW
+    DEMO_MODE = True
+    DEMO_NOW = 1767360000.0  # 2026-01-02T12:00:00Z fixo para digest
+    os.environ.pop("BETTER_TALKER_STATE_DIR", None)
+    root = Path("/tmp/opencode/bt-panel-demo")
+    import shutil
+    if root.exists():
+        shutil.rmtree(root)
+    root.mkdir(parents=True, exist_ok=True)
+    state_root = root / "state"
+    # 3 projetos: 1 com automação, 2 sem
+    projects = [
+        ("better-talker", "Better Talker", True, state_root),
+        ("alpha", "Projeto Alpha", False, root / "state-alpha"),
+        ("beta", "Projeto Beta", False, root / "state-beta"),
+    ]
+    registry_projects = []
+    for pid, name, auto, sdir in projects:
+        _demo_write_project_state(sdir, pid, auto)
+        registry_projects.append({
+            "id": pid, "name": name, "monogram": pid[:2].upper(),
+            "color": "#3b82f6", "state_dir": str(sdir),
+            "repo_path": str(sdir / "repo"),
+            "capabilities": {"automation": auto, "actions": auto},
+        })
+    config_path = root / "panel-projects.json"
+    config_path.write_text(json.dumps(
+        {"default_project": "better-talker", "projects": registry_projects},
+        ensure_ascii=False, indent=2), encoding="utf-8")
+    fixed = 1735689600  # 2025-01-01T00:00:00Z determinístico
+    for pth in root.rglob("*"):
+        try:
+            os.utime(pth, (fixed, fixed))
+        except OSError:
+            pass
+    STATE_DIR = state_root
+    os.environ["BETTER_TALKER_PANEL_CONFIG"] = str(config_path)
+    return state_root, config_path
+
+
+def _demo_write_project_state(sdir: Path, pid: str, automation: bool) -> None:
+    (sdir / "dispatcher").mkdir(parents=True, exist_ok=True)
+    (sdir / "queue").mkdir(parents=True, exist_ok=True)
+    (sdir / "results").mkdir(parents=True, exist_ok=True)
+    (sdir / "proposals").mkdir(parents=True, exist_ok=True)
+    (sdir / "escalations").mkdir(parents=True, exist_ok=True)
+    (sdir / "worktrees" / "worker-1").mkdir(parents=True, exist_ok=True)
+    (sdir / "worktrees" / "worker-2").mkdir(parents=True, exist_ok=True)
+    (sdir / "worktrees" / "worker-3").mkdir(parents=True, exist_ok=True)
+    (sdir / "approvals.jsonl").write_text("", encoding="utf-8")
+    auto_cfg = {
+        "enabled": automation,
+        "workers": 3,
+        "max_missions_per_day": 80,
+        "max_tokens_per_day": 5000000,
+        "max_paid_cost_per_day": 0.5,
+        "watcher_auto_approve": False,
+        "watcher_cleanup_backlog": False,
+    }
+    (sdir / "dispatcher" / "auto.json").write_text(
+        json.dumps(auto_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    coord_cfg = {"question_policy": "forbid"}
+    (sdir / "dispatcher" / "coordinator.json").write_text(
+        json.dumps(coord_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    (sdir / "dispatcher" / "pr.json").write_text(
+        json.dumps({"enabled": False}, ensure_ascii=False, indent=2),
+        encoding="utf-8")
+
+    if not automation:
+        (sdir / "dispatcher" / "state.json").write_text(json.dumps({
+            "missions": {}, "evaluations": [], "model_limits": {}},
+            ensure_ascii=False, indent=2), encoding="utf-8")
+        return
+
+    OLD_TS = "2027-01-01T10:00:00+00:00"
+    missions = {
+        "MISS-RUN": {
+            "mission_id": "MISS-RUN", "agent": "A",
+            "state": "RUNNING", "task_type": "execucao",
+            "scope": "demo", "instructions": "demo",
+            "authorization_reference": "demo",
+            "attempt": 1, "session_id": "ses_demo_run",
+            "worktree": str(sdir / "worktrees" / "worker-1"),
+            "dispatched_at": "2027-01-02T10:00:00+00:00",
+            "updated_at": "2027-01-02T10:05:00+00:00",
+            "worktree_status_known": True, "changed_files": [],
+            "pending_permissions": 0, "model": "opencode/hy4-flash-free",
+            "coordinator": {"cycle_id": "C-DEMO", "item_id": "AUTO-1"},
+        },
+        "MISS-LIM": {
+            "mission_id": "MISS-LIM", "agent": "B",
+            "state": "MODEL_LIMITED", "task_type": "execucao",
+            "scope": "demo", "instructions": "demo",
+            "authorization_reference": "demo",
+            "attempt": 1, "session_id": "ses_demo_lim",
+            "worktree": str(sdir / "worktrees" / "worker-2"),
+            "dispatched_at": "2027-01-02T09:00:00+00:00",
+            "updated_at": "2027-01-02T09:05:00+00:00",
+            "worktree_status_known": True, "changed_files": [],
+            "pending_permissions": 0, "block_reason": "limite de modelo",
+            "model": "opencode/hy4-flash-free",
+            "coordinator": {"cycle_id": "C-DEMO", "item_id": "AUTO-2"},
+        },
+        "MISS-UNK": {
+            "mission_id": "MISS-UNK", "agent": "C",
+            "state": "UNKNOWN", "task_type": "diagnostico-produto",
+            "scope": "demo", "instructions": "demo",
+            "authorization_reference": "demo",
+            "attempt": 1, "session_id": "ses_demo_unk",
+            "worktree": str(sdir / "worktrees" / "worker-3"),
+            "dispatched_at": OLD_TS, "updated_at": OLD_TS,
+            "worktree_status_known": True, "changed_files": [],
+            "pending_permissions": 0, "model": "opencode/hy4-flash-free",
+            "coordinator": {"cycle_id": "C-DEMO", "item_id": "AUTO-3"},
+            "evidence_final": {"time": {"updated": OLD_TS}},
+            "last_progress_at": OLD_TS,
+        },
+    }
+    # proposals
+    (sdir / "proposals" / "001.json").write_text(json.dumps({
+        "action": "propose",
+        "mission": {"mission_id": "MISS-PROP1"},
+        "instructions": "proposta demo 1",
+        "coordinator": {"item_id": "AUTO-4", "stage": "proposta"},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    (sdir / "proposals" / "002.json").write_text(json.dumps({
+        "action": "propose",
+        "mission": {"mission_id": "MISS-PROP2"},
+        "instructions": "proposta demo 2",
+        "coordinator": {"item_id": "AUTO-5", "stage": "proposta"},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    (sdir / "dispatcher" / "state.json").write_text(json.dumps({
+        "missions": missions, "evaluations": [], "model_limits": {},
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+
 def main() -> None:
+    global DEMO_MODE
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--once", action="store_true",
                         help="imprime o snapshot JSON e sai")
+    parser.add_argument("--demo", action="store_true",
+                        help="modo demo com estado sintético (S5)")
     args = parser.parse_args()
+    if args.demo or os.environ.get("BETTER_TALKER_PANEL_DEMO") == "1":
+        _demo_prepare()
     if args.once:
-        print(json.dumps(snapshot(), ensure_ascii=False, indent=2))
+        print(json.dumps(snapshot(state_dir=STATE_DIR),
+                         ensure_ascii=False, indent=2))
         return
     server = PanelHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"painel em http://127.0.0.1:{args.port} (somente leitura)")
+    mode = " (MODO DEMO — DADOS SIMULADOS)" if DEMO_MODE else ""
+    print(f"painel em http://127.0.0.1:{args.port} (somente leitura){mode}")
     try:
         server.serve_forever()
     finally:
