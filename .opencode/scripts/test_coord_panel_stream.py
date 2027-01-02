@@ -130,28 +130,31 @@ class StateWatcherTest(unittest.TestCase):
 
 
 class PanelSSETest(unittest.TestCase):
+    @staticmethod
+    def _invariant_hash(state_dir: Path, name: str) -> str | None:
+        """Hash do estado real quando existir; None em CI isolado/limpo."""
+        path = state_dir / "dispatcher" / name
+        try:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            return None
+
     @classmethod
     def setUpClass(cls):
         cls.real_state_dir = coord_panel.STATE_DIR
-        cls.auto_sha = hashlib.sha256(
-            (Path.home() / ".local/state/better-talker/dispatcher/auto.json")
-            .read_bytes()).hexdigest()
-        cls.state_sha = hashlib.sha256(
-            (Path.home() / ".local/state/better-talker/dispatcher/state.json")
-            .read_bytes()).hexdigest()
+        cls.auto_sha = cls._invariant_hash(cls.real_state_dir, "auto.json")
+        cls.state_sha = cls._invariant_hash(cls.real_state_dir, "state.json")
 
     @classmethod
     def tearDownClass(cls):
         coord_panel.STATE_DIR = cls.real_state_dir
         coord_panel._reset_state_watcher()
-        self_auto = hashlib.sha256(
-            (Path.home() / ".local/state/better-talker/dispatcher/auto.json")
-            .read_bytes()).hexdigest()
-        self_state = hashlib.sha256(
-            (Path.home() / ".local/state/better-talker/dispatcher/state.json")
-            .read_bytes()).hexdigest()
-        assert self_auto == cls.auto_sha, "auto.json mutado por teste S1"
-        assert self_state == cls.state_sha, "state.json mutado por teste S1"
+        for name, before in (("auto.json", cls.auto_sha),
+                             ("state.json", cls.state_sha)):
+            if before is None:
+                continue
+            after = cls._invariant_hash(cls.real_state_dir, name)
+            assert after == before, f"{name} mutado por teste S1"
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
