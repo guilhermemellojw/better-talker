@@ -1710,8 +1710,11 @@ class V2AssetsAndCspTest(unittest.TestCase):
         js_path = coord_panel_v2.ASSET_DIR / "v2.js"
         self.assertTrue(css_path.is_file())
         self.assertTrue(js_path.is_file())
-        expected = hashlib.sha256(
-            css_path.read_bytes() + js_path.read_bytes()).hexdigest()[:12]
+        digest = hashlib.sha256()
+        for name in sorted(coord_panel_v2.ASSET_FILES):
+            data = (coord_panel_v2.ASSET_DIR / name).read_bytes()
+            digest.update(data)
+        expected = digest.hexdigest()[:12]
         self.assertEqual(version, expected)
 
     def test_asset_response_whitelist(self):

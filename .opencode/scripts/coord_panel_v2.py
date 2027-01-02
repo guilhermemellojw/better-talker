@@ -74,6 +74,7 @@ ASSET_DIR = Path(__file__).resolve().parent / "panel_v2"
 ASSET_FILES = {
     "v2.css": "text/css; charset=utf-8",
     "v2.js": "text/javascript; charset=utf-8",
+    "3d/bt-3d.js": "text/javascript; charset=utf-8",
 }
 ASSET_VERSION_LENGTH = 12
 
@@ -88,7 +89,7 @@ CSP_POLICY = (
     "object-src 'none'; "
     "script-src 'self'; "
     "style-src 'self'; "
-    "img-src 'self'; "
+    "img-src 'self' data:; "
     "font-src 'self'; "
     "connect-src 'self'; "
     "manifest-src 'self'"
@@ -2087,6 +2088,21 @@ def _scene_html(project: dict | None, snapshot: dict | None,
         '</section>')
 
 
+
+def _3d_stage_html(project: dict | None) -> str:
+    if project is None:
+        return ""
+    return (
+        '<section class="v2-3d-stage" data-v2-3d-stage aria-label="Colmeia 3D">'
+        '<button type="button" class="v2-btn v2-btn-secondary" '
+        'data-v2-3d-toggle aria-pressed="false" '
+        'aria-controls="bt-3d-root">Ver colmeia 3D</button>'
+        '<div id="bt-3d-root" data-bt-3d-root hidden></div>'
+        '<p class="v2-reason" data-v2-3d-status>'
+        'A cena 3D carrega sob demanda (WebGL). '
+        'Alternativa: Ver em lista.</p>'
+        '</section>')
+
 def render_central(ctx: dict | None = None) -> str:
     """Renderiza a Central v2 (F1) read-only com dados reais já coletados."""
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -2172,7 +2188,8 @@ def render_central(ctx: dict | None = None) -> str:
         seats = [seat for seat in (scene.get("seats") or [])
                  if isinstance(seat, dict)] if configured else []
         scene_html = (_scene_html(project, snapshot, scene, canonical_count)
-                      + _board_html(scene, configured, paused))
+                      + _board_html(scene, configured, paused)
+                      + _3d_stage_html(project))
         now_html = _now_html(project, canonical, scene, snapshot, configured,
                              projects_map)
         banners_html = _banners_html(project, snapshot, config, paused)
