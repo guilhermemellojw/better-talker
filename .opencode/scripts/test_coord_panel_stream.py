@@ -231,7 +231,8 @@ class PanelSSETest(unittest.TestCase):
         events = parse_events(frame or "")
         self.assertEqual(events[0][0], "hello")
         self.assertEqual(len(events[0][1]["digest"]), 64)
-        self.assertIn("state", events[0][1])
+        self.assertEqual(set(events[0][1]), {"digest", "changed", "at"})
+        self.assertEqual(events[0][1]["changed"], [])
         # tocar arquivo de estado gera event: state com changed
         (self.root / "dispatcher" / "state.json").write_text(
             '{"missions": {"M": {"state": "RUNNING"}}}', encoding="utf-8")
@@ -260,13 +261,14 @@ class PanelSSETest(unittest.TestCase):
             coord_panel._get_state_watcher().subscriber_count(), 0)
 
     def test_host_and_origin_negative(self):
-        _, head, buf = self._raw("GET", "/api/events", host="evil.example:8765")
+        sock, head, buf = self._raw(
+            "GET", "/api/events", host="evil.example:8765")
         self.assertIn("403", head.splitlines()[0])
-        body = self._read_body(None, head, buf)
+        body = self._read_body(sock, head, buf)
         self.assertEqual(json.loads(body)["ok"], False)
-        _, head, buf = self._raw("GET", "/api/events", origin="null")
+        sock, head, buf = self._raw("GET", "/api/events", origin="null")
         self.assertIn("403", head.splitlines()[0])
-        self.assertEqual(json.loads(self._read_body(None, head, buf))["ok"],
+        self.assertEqual(json.loads(self._read_body(sock, head, buf))["ok"],
                          False)
 
     def test_client_cap_and_non_blocking_scene(self):
@@ -277,33 +279,33 @@ class PanelSSETest(unittest.TestCase):
             read_chunk(buf, sock)  # hello
             streams.append(sock)
         self.assertEqual(coord_panel._SSE_ACTIVE, 4)
-        _, head, buf = self._raw("GET", "/api/events")
+        sock503, head, buf = self._raw("GET", "/api/events")
         self.assertIn("503", head.splitlines()[0])
         self.assertIn("retry-after: 5", head.lower())
-        body = json.loads(self._read_body(None, head, buf))
+        body = json.loads(self._read_body(sock503, head, buf))
         self.assertFalse(body["ok"])
         # um cliente SSE aberto não bloqueia /api/scene
-        _, scene_head, scene_buf = self._raw(
+        scene_sock, scene_head, scene_buf = self._raw(
             "GET", "/api/scene?project=better-talker")
         self.assertIn("200", scene_head.splitlines()[0])
-        scene = json.loads(self._read_body(None, scene_head, scene_buf))
+        scene = json.loads(self._read_body(scene_sock, scene_head, scene_buf))
         self.assertIn("ok", scene)
         streams[0].close()
         deadline = time.monotonic() + 2.0
         while time.monotonic() < deadline and coord_panel._SSE_ACTIVE > 3:
             time.sleep(0.05)
-        _, head, buf = self._raw("GET", "/api/events")
+        new_sock, head, buf = self._raw("GET", "/api/events")
         self.assertIn("200", head.splitlines()[0])
-        read_chunk(buf, self.sockets[-1])
+        read_chunk(buf, new_sock)
 
     def test_http11_content_length_on_non_sse_routes(self):
         for path in ("/api/scene?project=better-talker",
                      "/static/v2/v2.js", "/central", "/hoje", "/agentes",
                      "/pagina-inexistente"):
-            _, head, buf = self._raw("GET", path)
+            sock, head, buf = self._raw("GET", path)
             self.assertIn("HTTP/1.1", head.splitlines()[0], path)
             self.assertIn("content-length:", head.lower(), path)
-            body = self._read_body(None, head, buf)
+            body = self._read_body(sock, head, buf)
             if " 302 " in head.splitlines()[0]:
                 self.assertEqual(body, b"")
             else:
@@ -312,10 +314,10 @@ class PanelSSETest(unittest.TestCase):
                                       if ln.lower().startswith(
                                           "content-length:")][0]
                                      .split(":", 1)[1].strip()), path)
-        _, head, buf = self._raw("POST", "/rota-inexistente")
+        sock, head, buf = self._raw("POST", "/rota-inexistente")
         self.assertIn("404", head.splitlines()[0])
         self.assertIn("content-length: 0", head.lower())
-        self.assertEqual(self._read_body(None, head, buf), b"")
+        self.assertEqual(self._read_body(sock, head, buf), b"")
 
 
 if __name__ == "__main__":

@@ -23,6 +23,8 @@ import os
 import base64
 import queue
 import re
+import select
+import socket
 import subprocess
 import sys
 import threading
@@ -13930,6 +13932,20 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
             return False
 
+    def _sse_peer_closed(self) -> bool:
+        """Detecta FIN do cliente sem consumir bytes da requisição."""
+        try:
+            ready, _, _ = select.select([self.connection], [], [], 0)
+            if not ready:
+                return False
+            data = self.connection.recv(
+                1, socket.MSG_PEEK | socket.MSG_DONTWAIT)
+            return data == b""
+        except (BlockingIOError, InterruptedError):
+            return False
+        except OSError:
+            return True
+
     def _serve_sse(self) -> None:
         global _SSE_ACTIVE
         guard = coord_panel_ingest.check_loopback_request(
@@ -13973,12 +13989,18 @@ class Handler(BaseHTTPRequestHandler):
             if not self._sse_chunk(coord_panel_stream.format_event(
                     "hello", watcher.hello_payload())):
                 return
+            next_ping = time.monotonic() + 15.0
             while True:
                 try:
-                    frame = q.get(timeout=20.0)
+                    frame = q.get(timeout=1.0)
                 except queue.Empty:
+                    if self._sse_peer_closed():
+                        return
+                    if time.monotonic() < next_ping:
+                        continue
                     frame = coord_panel_stream.format_event(
                         "ping", {"at": coord_panel_stream._iso_utc()})
+                    next_ping = time.monotonic() + 15.0
                 if frame is None or not self._sse_chunk(frame):
                     return
         except (BrokenPipeError, ConnectionResetError, TimeoutError, OSError):
@@ -13986,6 +14008,7 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             if q is not None:
                 watcher.unsubscribe(q)
+            self.close_connection = True
             try:
                 self.wfile.write(b"0\r\n\r\n")
                 self.wfile.flush()
