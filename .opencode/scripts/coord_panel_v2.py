@@ -304,6 +304,13 @@ INVENTORY = {
             "fields": ["project", "mission_id", "reason"],
             "function": "discard_mission",
         },
+        "/expire-unknown": {
+            "fields": ["project", "mission_id", "allowed=1 (confirmado)"],
+            "function": "coord_ops.expire_unknown_safe (opt-in humano)",
+            "note": "allowed=false/403 sem confirmação explícita; sem "
+                    "reenvio e sem descarte; apenas após reconciliação "
+                    "somente leitura",
+        },
         "/set-mission-model": {
             "fields": ["project", "mission_id", "model_ref", "criterion",
                        "justification"],
@@ -463,6 +470,23 @@ INVENTORY = {
                 },
             },
             "target": ["config_key", "target{}"],
+        },
+        "stale_unknown": {
+            "source": "/api/decisions",
+            "kind_label": "UNKNOWN sem sinal",
+            "severity": "warn",
+            "actions": ["expire_unknown"],
+            "endpoints": {
+                "expire_unknown": {
+                    "method": "POST", "path": "/expire-unknown",
+                    "fields": ["project", "mission_id", "allowed=1"],
+                    "confirm": True,
+                    "note": "allowed=false até clique confirmado (askConfirm); "
+                            "SSE nunca chama POST",
+                },
+            },
+            "target": ["mission_id", "agent", "stale_seconds",
+                       "reconcile_command"],
         },
     },
     "attention_only_kinds": {
@@ -2207,7 +2231,7 @@ _STALE_SECONDS = 3600
 _CALLODS_LIMIT = 8
 _ACTIONABLE_KINDS = {
     "proposal", "mentor_intent", "question", "merge_pr", "model_limited",
-    "escalation", "dirty_worktree",
+    "escalation", "dirty_worktree", "stale_unknown",
 }
 
 
@@ -2301,6 +2325,17 @@ def _consequence_text(kind: str, actions: list[str], target: dict) -> tuple[str,
             "Sem PR aberto confirmado: não há endpoint de merge disponível "
             "para este item; use a verificação manual do PR.",
             "Se você reter: o item segue pendente sem ação automática.",
+        )
+    if kind == "stale_unknown":
+        return (
+            f"Se você confirmar: a missão {mission_id or 'UNKNOWN'} passa por "
+            "reconciliação somente leitura (GET sessão/mensagens); com "
+            "resultado integral fecha COMPLETED; sem resultado, worktree "
+            "limpa e sem permissões pendentes fecha CLOSED_UNKNOWN e libera "
+            "o WIP. Sem reenvio e sem descarte (posts: 0).",
+            "Se você reter: a missão permanece UNKNOWN/RESULT_NOT_OBSERVED "
+            "em ACTIVE_STATES, mantendo WIP 1 ocupado até reconciliação "
+            "explícita.",
         )
     if kind == "dirty_worktree":
         cmd = str(target.get("reconcile_command") or
@@ -2494,6 +2529,20 @@ def _briefing_actions_html(item: dict, read_only_reason: str) -> str:
             forms.append('<p class="v2-empty" data-v2-manual-note>'
                          'Sem PR aberto associado: nenhuma ação de merge '
                          'disponível no painel.</p>')
+    elif kind == "stale_unknown" and "expire_unknown" in actions:
+        effects = (
+            f"Reconciliar {mission_id or 'a missão'} somente leitura e, se "
+            "seguro, encerrar sem resultado (CLOSED_UNKNOWN) liberando o "
+            "WIP; sem reenvio, sem descarte, sem POST fora deste clique "
+            "confirmado.")
+        forms.append(_action_form(
+            item=item, endpoint="/expire-unknown",
+            fields={"project": project, "mission_id": mission_id,
+                    "allowed": "1"},
+            label="Reconciliar / Expirar órfão",
+            btn_cls="v2-btn v2-btn-primary", effect=effects,
+            confirm_text=f"Confirmar reconciliação/expiração segura da "
+                         f"missão {mission_id or item_id}? {effects}"))
     elif kind == "dirty_worktree":
         cmd = str(target.get("reconcile_command") or
                   "python3 .opencode/scripts/coord_ops.py reconcile "

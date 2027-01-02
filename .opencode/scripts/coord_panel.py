@@ -1080,6 +1080,26 @@ def _hrm_io_html(io: dict) -> str:
         '</div>')
 
 
+STALE_UNKNOWN_DEFAULT_SECONDS = 10800.0
+
+
+def _stale_unknown_fields(record: dict, *,
+                          stale_after_seconds: float =
+                          STALE_UNKNOWN_DEFAULT_SECONDS) -> dict:
+    """Classificação somente leitura de UNKNOWN/RESULT_NOT_OBSERVED stale."""
+    try:
+        import coord_ops
+        age = coord_ops.stale_seconds_for_record(
+            record, stale_after_seconds=stale_after_seconds)
+    except Exception:
+        age = None
+    return {"stale_unknown": age is not None, "stale_seconds": age or 0}
+
+
+def _stale_age_text(seconds: int) -> str:
+    return _format_age(seconds).replace("há ", "", 1) if seconds else "pouco"
+
+
 def _collect_missions(state: dict) -> list[dict]:
     missions = []
     for mission_id, mission in (state.get("missions") or {}).items():
@@ -1122,6 +1142,7 @@ def _collect_missions(state: dict) -> list[dict]:
             "coordinator": coord,
         }
         record.update(_mission_role(record))
+        record.update(_stale_unknown_fields(mission))
         missions.append(record)
     missions.sort(key=lambda m: str(m.get("when") or ""), reverse=True)
     return missions
@@ -1580,6 +1601,42 @@ def _decisions_from_snap(snap: dict, *, allowed: bool = True,
             "target": {"pr_url": pr_url, "file": filename,
                        "reason": reason},
         })
+    # 3b) UNKNOWN/RESULT_NOT_OBSERVED sem sinal há mais do limiar
+    for mission in snap.get("missions") or []:
+        if not isinstance(mission, dict) or not mission.get("stale_unknown"):
+            continue
+        mid = str(mission.get("mission_id") or "")
+        secs = int(mission.get("stale_seconds") or 0)
+        age_txt = _stale_age_text(secs)
+        decisions.append({
+            **base,
+            "id": f"stale_unknown:{mid}",
+            "kind": "stale_unknown",
+            "kind_label": "UNKNOWN sem sinal",
+            "severity": "warn",
+            "title": f"sem sinal há {age_txt} — requer reconciliação",
+            "summary": (
+                f"Missão {mid} em {mission.get('state')} segue em "
+                f"ACTIVE_STATES (WIP ocupado). Expiração segura só após "
+                "reconciliação somente leitura e worktree limpa; sem "
+                "reenvio e sem descarte."),
+            "mission_id": mid,
+            "agent": mission.get("agent"),
+            "age_seconds": secs,
+            "stale_unknown": True,
+            "stale_seconds": secs,
+            "actions": ["expire_unknown"] if allowed else [],
+            "action": "expire_unknown" if allowed else None,
+            "target": {
+                "mission_id": mid,
+                "agent": mission.get("agent"),
+                "stale_seconds": secs,
+                "reconcile_command": (
+                    "python3 .opencode/scripts/coord_ops.py "
+                    "expire-unknown --mission " + mid +
+                    " --apply --authorized-by painel"),
+            },
+        })
     # 4) worktrees sujas sem missão ativa
     for item in dirty or []:
         if not isinstance(item, dict):
@@ -2001,10 +2058,20 @@ def _seat_status_from_missions(seat_id: str,
         state = str(active.get("state") or "RUNNING")
         verb = "Iniciando" if state == "DISPATCHING" else "Executando"
         if state in ("UNKNOWN", "RESULT_NOT_OBSERVED"):
+            if active.get("stale_unknown"):
+                secs = int(active.get("stale_seconds") or 0)
+                return {
+                    "state": "stale",
+                    "text": (f"sem sinal há {_stale_age_text(secs)} — "
+                             "requer reconciliação"),
+                    "mission_id": mission_id, "mission": active,
+                    "stale_unknown": True, "stale_seconds": secs,
+                }
             verb = "Em andamento"
         return {"state": "dispatching" if state == "DISPATCHING" else "working",
                 "text": f"{verb} {mission_id} · agente {active.get('agent') or '?'}",
-                "mission_id": mission_id, "mission": active}
+                "mission_id": mission_id, "mission": active,
+                "stale_unknown": False, "stale_seconds": 0}
     latest = own[0] if own else None
     if latest and latest.get("state") in _LIMITED_STATES:
         mission_id = str(latest.get("mission_id") or "")
@@ -6404,11 +6471,23 @@ def _project_seats(project: dict, snap: dict | None = None,
         wt_status = _seat_worktree_status(state_dir, seat_id)
         dirty = bool(wt_status.get("dirty"))
         dirty_files = list(wt_status.get("dirty_files") or [])
+        stale = False
+        stale_secs = 0
         if active is not None:
-            state_name = "dispatching" if active.get("state") == "DISPATCHING" else "working"
-            agent = active.get("agent") or "?"
-            verb = "Iniciando" if state_name == "dispatching" else "Executando"
-            text = f"{verb} {active.get('mission_id')} · agente {agent}"
+            if active.get("state") in ("UNKNOWN", "RESULT_NOT_OBSERVED") \
+                    and active.get("stale_unknown"):
+                state_name = "stale"
+                stale = True
+                stale_secs = int(active.get("stale_seconds") or 0)
+                text = (f"sem sinal há {_stale_age_text(stale_secs)} — "
+                        "requer reconciliação")
+            else:
+                state_name = ("dispatching" if active.get("state")
+                              == "DISPATCHING" else "working")
+                agent = active.get("agent") or "?"
+                verb = "Iniciando" if state_name == "dispatching" \
+                    else "Executando"
+                text = f"{verb} {active.get('mission_id')} · agente {agent}"
         elif dirty:
             state_name = "dirty"
             text = ("Worktree suja — reconciliar antes do próximo ciclo "
@@ -6434,6 +6513,8 @@ def _project_seats(project: dict, snap: dict | None = None,
             "project_color": project["color"],
             "state": state_name,
             "text": text,
+            "stale_unknown": stale,
+            "stale_seconds": stale_secs,
             "mission_id": (mission or {}).get("mission_id") or "",
             "mission_state": (mission or {}).get("state"),
             "agent": (mission or {}).get("agent"),
@@ -6537,7 +6618,7 @@ def _project_scene_state(project: dict) -> dict:
         empty_coord = _coordination_state(
             None, snap={"paused": False, "config_status": {}},
             config={}, attention_count=0)
-        return {"paused": False, "seats": [],
+        return {"paused": False, "seats": [], "stale_unknown": [],
                 "coordination": empty_coord,
                 "program": _hrm_program_summary(
                     {}, None, empty_coord),
@@ -6552,6 +6633,10 @@ def _project_scene_state(project: dict) -> dict:
     paused = ((root / "PAUSED").exists()
               or (dispatcher / "PAUSED").exists())
     seats = _project_seats(project, missions=missions)
+    stale_unknown = [
+        {"mission_id": m.get("mission_id"), "state": m.get("state"),
+         "agent": m.get("agent"), "stale_seconds": m.get("stale_seconds")}
+        for m in missions if m.get("stale_unknown")]
     cfg = config_status(root)
     ops = {
         "queue": _file_count(root / "queue"),
@@ -6574,6 +6659,7 @@ def _project_scene_state(project: dict) -> dict:
     program = _hrm_program_summary(
         {"missions": missions}, project, coordination)
     return {"paused": paused, "seats": seats,
+            "stale_unknown": stale_unknown,
             "coordination": coordination, "program": program,
             "tasks_tv": tasks_tv, "tasks_today": tasks_today,
             "areas": _scene_areas(levels),
@@ -7420,6 +7506,39 @@ def _project_attention_items(project: dict, snap: dict | None) -> list[dict]:
             "actions": ["resume", "discard"] if allowed else [],
             "read_only": not allowed,
         })
+    for mission in snap.get("missions") or []:
+        if not isinstance(mission, dict) or not mission.get("stale_unknown"):
+            continue
+        mid = str(mission.get("mission_id") or "")
+        secs = int(mission.get("stale_seconds") or 0)
+        items.append({
+            **base,
+            "id": f"{project['id']}:stale_unknown:{mid}",
+            "kind": "stale_unknown",
+            "kind_label": "UNKNOWN sem sinal",
+            "severity": "warn",
+            "title": (f"sem sinal há {_stale_age_text(secs)} — "
+                      "requer reconciliação"),
+            "summary": (f"Missão {mid} em {mission.get('state')} segue em "
+                        "ACTIVE_STATES (WIP ocupado); expire só após "
+                        "reconciliação e worktree limpa."),
+            "mission_id": mid,
+            "agent": mission.get("agent"),
+            "age_seconds": secs,
+            "stale_unknown": True,
+            "stale_seconds": secs,
+            "target": {
+                "mission_id": mid,
+                "agent": mission.get("agent"),
+                "stale_seconds": secs,
+                "reconcile_command": (
+                    "python3 .opencode/scripts/coord_ops.py "
+                    "expire-unknown --mission " + mid +
+                    " --apply --authorized-by painel"),
+            },
+            "actions": ["expire_unknown"] if allowed else [],
+            "read_only": not allowed,
+        })
     return items
 
 
@@ -7734,6 +7853,7 @@ def agents_api(project_id: str | None = None,
         "project_id": project["id"],
         "paused": scene["paused"],
         "seats": scene["seats"],
+        "stale_unknown": scene.get("stale_unknown", []),
         "all_seats": all_seats,
         "coordination": scene.get("coordination"),
         "tasks_tv": scene.get("tasks_tv"),
@@ -7991,7 +8111,7 @@ body.zone-drawer-open .mentor-fab,body.live-open .mentor-fab,.mentor-fab[hidden]
  display:inline-block;flex:none}
 .status-dot.working{background:#4ade80}
 .status-dot.limited{background:#fbbf24}
-.status-dot.dirty,.status-dot.blocked,.status-dot.error{background:#f59e0b}
+.status-dot.dirty,.status-dot.blocked,.status-dot.error,.status-dot.stale{background:#f59e0b}
 .status-dot.dispatching{background:#38bdf8}
 /* sala do projeto (nível 2) e prédio (nível 1) */
 .header-building{display:flex;flex-wrap:wrap;gap:.45rem;align-items:center;
@@ -13820,6 +13940,12 @@ def action_message(path: str, result, form: dict) -> str:
             mid = (data.get("mission_id") or
                    (form.get("mission_id") or [""])[0])
             return f"Missão {mid} descartada."
+        if path == "/expire-unknown":
+            mid = (data.get("mission_id") or
+                   (form.get("mission_id") or [""])[0])
+            return (f"Expiração segura de {mid}: "
+                    + (data.get("state") or data.get("reason")
+                       or "sem efeito") + ".")
         if path == "/set-mission-model":
             mid = (data.get("mission_id") or
                    (form.get("mission_id") or [""])[0])
@@ -13880,6 +14006,7 @@ def action_message(path: str, result, form: dict) -> str:
         "/resume": "Não foi possível retomar a fila",
         "/resume-mission": "Não foi possível retomar a missão",
         "/discard-mission": "Não foi possível descartar a missão",
+        "/expire-unknown": "Não foi possível expirar UNKNOWN com segurança",
         "/set-mission-model": "Não foi possível definir o modelo da missão",
         "/set-default-model": "Não foi possível definir o modelo padrão",
         "/reply-question": "Não foi possível responder à pergunta",
@@ -14266,7 +14393,7 @@ class Handler(BaseHTTPRequestHandler):
             "/resume-mission", "/discard-mission",
             "/set-mission-model", "/set-default-model",
             "/reply-question", "/interrupt-question",
-            "/start-item", "/close-pr", "/merge",
+            "/start-item", "/close-pr", "/merge", "/expire-unknown",
             "/archive-artifacts", "/mentor-ask", "/mentor-clear",
             "/mentor-intent", "/mentor-forward",
         }
@@ -14346,6 +14473,22 @@ class Handler(BaseHTTPRequestHandler):
                 result = discard_mission(
                     value, (form.get("reason") or [None])[0],
                     state_dir=state_dir, repo=repo)
+            elif self.path == "/expire-unknown":
+                confirmed = (form.get("allowed") or [""])[0] == "1"
+                if not confirmed:
+                    result = {"ok": False, "allowed": False,
+                              "error": "ação requer confirmação do "
+                                       "mantenedor"}
+                else:
+                    import coord_ops
+                    client = coord_ops._local_client(state_dir)
+                    result = coord_ops.expire_unknown_safe(
+                        state_dir,
+                        (form.get("mission_id") or [""])[0],
+                        dry_run=False, authorized_by="painel",
+                        client=client)
+                    if not result.get("ok"):
+                        result["allowed"] = False
             elif self.path == "/set-mission-model":
                 result = set_mission_model(
                     (form.get("mission_id") or [""])[0],
@@ -14400,7 +14543,13 @@ class Handler(BaseHTTPRequestHandler):
             "application/json" in (self.headers.get("Accept") or "")
             or self.headers.get("X-Requested-With") == "fetch")
         if wants_json:
-            self._json({"ok": ok, "message": msg})
+            payload = {"ok": ok, "message": msg}
+            if isinstance(result, dict):
+                for key in ("allowed", "state", "reason", "error"):
+                    if key in result:
+                        payload[key] = result[key]
+            self._json(payload,
+                       403 if result.get("allowed") is False else 200)
             return
         body = (f"<!doctype html><html lang=pt-BR><meta charset=utf-8>"
                 f"<meta name=viewport content='width=device-width,initial-scale=1'>"
