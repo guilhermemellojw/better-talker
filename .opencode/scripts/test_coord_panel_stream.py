@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Testes host-only do watcher de estado e SSE (S1)."""
+"""Testes host-only do watcher de estado e SSE (S1).
+
+Usa ``socket.socketpair()`` (AF_UNIX) para exercitar o Handler real sem
+abrir nenhum socket TCP: compatível com a guarda de rede host-only do CI
+(`ci_netguard/sitecustomize.py`).
+"""
 from __future__ import annotations
 
-import datetime
 import hashlib
 import json
 import os
@@ -23,6 +27,22 @@ import coord_panel_stream as stream  # noqa: E402
 HOST = "127.0.0.1:8765"
 CSP = ("default-src 'self'; connect-src 'self'; script-src 'self'; "
        "style-src 'self'; img-src 'self' data:; frame-ancestors 'none'")
+
+
+class _FakeServer:
+    server_address = ("127.0.0.1", 8765)
+    server_name = "127.0.0.1"
+    server_port = 8765
+
+
+class _PairHandler(coord_panel.Handler):
+    """Instancia o Handler sem disparar handle() no construtor."""
+
+    def __init__(self, request, client_address, server):
+        self.request = request
+        self.client_address = client_address
+        self.server = server
+        self.setup()
 
 
 def read_headers(sock: socket.socket, buf: bytes = b""
@@ -167,56 +187,69 @@ class PanelSSETest(unittest.TestCase):
         (self.root / "approvals.jsonl").write_text("", encoding="utf-8")
         coord_panel.STATE_DIR = self.root
         coord_panel._reset_state_watcher()
-        self.server = coord_panel.PanelHTTPServer(
-            ("127.0.0.1", 0), coord_panel.Handler)
-        self.thread = threading.Thread(target=self.server.serve_forever,
-                                       daemon=True)
-        self.thread.start()
-        self.sockets: list[socket.socket] = []
+        self.peers: list[socket.socket] = []
+        self.handlers: list[tuple[threading.Thread, socket.socket]] = []
         self.addCleanup(self._cleanup)
 
     def _cleanup(self):
-        for sock in self.sockets:
+        for peer in self.peers:
             try:
-                sock.close()
+                peer.close()
             except OSError:
                 pass
+        for thread, handler_sock in self.handlers:
+            try:
+                handler_sock.close()
+            except OSError:
+                pass
+            thread.join(timeout=1.0)
         coord_panel._reset_state_watcher()
-        self.server.shutdown()
-        self.server.server_close()
-        self.thread.join(timeout=2)
         coord_panel.STATE_DIR = self.real_state_dir
 
     def _raw(self, method: str, path: str, *,
              host: str = HOST, origin: str | None = None,
              body: str = "") -> tuple[socket.socket, str, bytes]:
-        sock = socket.create_connection(self.server.server_address,
-                                        timeout=5)
-        self.sockets.append(sock)
-        req = (f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n")
+        handler_sock, peer = socket.socketpair()
+        self.peers.append(peer)
+        handler = _PairHandler(
+            handler_sock, ("127.0.0.1", 8765), _FakeServer())
+
+        def run():
+            try:
+                handler.handle()
+            finally:
+                try:
+                    handler.finish()
+                except OSError:
+                    pass
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        self.handlers.append((thread, handler_sock))
+        req = f"{method} {path} HTTP/1.1\r\nHost: {host}\r\n"
         if origin:
             req += f"Origin: {origin}\r\n"
         if body:
             req += f"Content-Length: {len(body.encode())}\r\n"
         req += "\r\n" + body
-        sock.sendall(req.encode())
-        head, buf = read_headers(sock)
-        return sock, head, buf
+        peer.sendall(req.encode())
+        head, buf = read_headers(peer)
+        return peer, head, buf
 
-    def _read_body(self, sock: socket.socket, head: str, buf: bytes) -> bytes:
+    def _read_body(self, peer: socket.socket, head: str, buf: bytes) -> bytes:
         length = 0
         for line in head.splitlines()[1:]:
             if line.lower().startswith("content-length:"):
                 length = int(line.split(":", 1)[1].strip())
         while len(buf) < length:
-            chunk = sock.recv(4096)
+            chunk = peer.recv(4096)
             if not chunk:
                 break
             buf += chunk
         return buf[:length]
 
     def test_sse_handshake_headers_hello_and_state(self):
-        sock, head, buf = self._raw("GET", "/api/events")
+        peer, head, buf = self._raw("GET", "/api/events")
         status = head.splitlines()[0]
         self.assertIn("200", status)
         lowered = head.lower()
@@ -230,19 +263,18 @@ class PanelSSETest(unittest.TestCase):
             self.assertIn(expected, lowered, head)
         self.assertNotIn("content-length:", lowered)
         self.assertIn(CSP, head)
-        frame, buf = read_chunk(buf, sock)
+        frame, buf = read_chunk(buf, peer)
         events = parse_events(frame or "")
         self.assertEqual(events[0][0], "hello")
         self.assertEqual(len(events[0][1]["digest"]), 64)
         self.assertEqual(set(events[0][1]), {"digest", "changed", "at"})
         self.assertEqual(events[0][1]["changed"], [])
-        # tocar arquivo de estado gera event: state com changed
         (self.root / "dispatcher" / "state.json").write_text(
             '{"missions": {"M": {"state": "RUNNING"}}}', encoding="utf-8")
         deadline = time.monotonic() + 3.0
         state_event = None
         while time.monotonic() < deadline:
-            frame, buf = read_chunk(buf, sock)
+            frame, buf = read_chunk(buf, peer)
             if frame is None:
                 break
             found = parse_events(frame)
@@ -250,11 +282,10 @@ class PanelSSETest(unittest.TestCase):
                 state_event = found[0][1]
                 break
         self.assertIsNotNone(state_event, "sem event: state")
-        self.assertNotEqual(state_event["digest"],
-                            events[0][1]["digest"])
+        self.assertNotEqual(state_event["digest"], events[0][1]["digest"])
         self.assertIn("dispatcher/state.json", state_event["changed"])
-        sock.close()
-        deadline = time.monotonic() + 2.0
+        peer.close()
+        deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and (
                 coord_panel._SSE_ACTIVE or
                 coord_panel._get_state_watcher().subscriber_count()):
@@ -264,51 +295,52 @@ class PanelSSETest(unittest.TestCase):
             coord_panel._get_state_watcher().subscriber_count(), 0)
 
     def test_host_and_origin_negative(self):
-        sock, head, buf = self._raw(
+        peer, head, buf = self._raw(
             "GET", "/api/events", host="evil.example:8765")
         self.assertIn("403", head.splitlines()[0])
-        body = self._read_body(sock, head, buf)
+        body = self._read_body(peer, head, buf)
         self.assertEqual(json.loads(body)["ok"], False)
-        sock, head, buf = self._raw("GET", "/api/events", origin="null")
+        peer, head, buf = self._raw("GET", "/api/events", origin="null")
         self.assertIn("403", head.splitlines()[0])
-        self.assertEqual(json.loads(self._read_body(sock, head, buf))["ok"],
+        self.assertEqual(json.loads(self._read_body(peer, head, buf))["ok"],
                          False)
 
     def test_client_cap_and_non_blocking_scene(self):
         streams = []
         for _ in range(4):
-            sock, head, buf = self._raw("GET", "/api/events")
+            peer, head, buf = self._raw("GET", "/api/events")
             self.assertIn("200", head.splitlines()[0])
-            read_chunk(buf, sock)  # hello
-            streams.append(sock)
+            read_chunk(buf, peer)  # hello
+            streams.append(peer)
         self.assertEqual(coord_panel._SSE_ACTIVE, 4)
-        sock503, head, buf = self._raw("GET", "/api/events")
+        peer503, head, buf = self._raw("GET", "/api/events")
         self.assertIn("503", head.splitlines()[0])
         self.assertIn("retry-after: 5", head.lower())
-        body = json.loads(self._read_body(sock503, head, buf))
+        body = json.loads(self._read_body(peer503, head, buf))
         self.assertFalse(body["ok"])
         # um cliente SSE aberto não bloqueia /api/scene
-        scene_sock, scene_head, scene_buf = self._raw(
+        scene_peer, scene_head, scene_buf = self._raw(
             "GET", "/api/scene?project=better-talker")
         self.assertIn("200", scene_head.splitlines()[0])
-        scene = json.loads(self._read_body(scene_sock, scene_head, scene_buf))
+        scene = json.loads(
+            self._read_body(scene_peer, scene_head, scene_buf))
         self.assertIn("ok", scene)
         streams[0].close()
-        deadline = time.monotonic() + 2.0
+        deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and coord_panel._SSE_ACTIVE > 3:
             time.sleep(0.05)
-        new_sock, head, buf = self._raw("GET", "/api/events")
+        new_peer, head, buf = self._raw("GET", "/api/events")
         self.assertIn("200", head.splitlines()[0])
-        read_chunk(buf, new_sock)
+        read_chunk(buf, new_peer)
 
     def test_http11_content_length_on_non_sse_routes(self):
         for path in ("/api/scene?project=better-talker",
                      "/static/v2/v2.js", "/central", "/hoje", "/agentes",
                      "/pagina-inexistente"):
-            sock, head, buf = self._raw("GET", path)
+            peer, head, buf = self._raw("GET", path)
             self.assertIn("HTTP/1.1", head.splitlines()[0], path)
             self.assertIn("content-length:", head.lower(), path)
-            body = self._read_body(sock, head, buf)
+            body = self._read_body(peer, head, buf)
             if " 302 " in head.splitlines()[0]:
                 self.assertEqual(body, b"")
             else:
@@ -317,10 +349,10 @@ class PanelSSETest(unittest.TestCase):
                                       if ln.lower().startswith(
                                           "content-length:")][0]
                                      .split(":", 1)[1].strip()), path)
-        sock, head, buf = self._raw("POST", "/rota-inexistente")
+        peer, head, buf = self._raw("POST", "/rota-inexistente")
         self.assertIn("404", head.splitlines()[0])
         self.assertIn("content-length: 0", head.lower())
-        self.assertEqual(self._read_body(sock, head, buf), b"")
+        self.assertEqual(self._read_body(peer, head, buf), b"")
 
 
 if __name__ == "__main__":
