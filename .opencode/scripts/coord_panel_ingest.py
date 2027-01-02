@@ -52,8 +52,9 @@ class GuardResult:
                 "reason": self.reason}
 
 
-def _header(headers: Mapping[str, Any] | None, name: str) -> str:
-    if not isinstance(headers, Mapping):
+def _header(headers: Any | None, name: str) -> str:
+    """Lê cabeçalho de dict ou ``email.message.Message`` (BaseHTTPRequestHandler)."""
+    if headers is None or not hasattr(headers, "items"):
         return ""
     target = name.lower()
     for key, value in headers.items():

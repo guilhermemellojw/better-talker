@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 import unittest
+from email.message import Message
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -18,6 +19,14 @@ class LoopbackTest(unittest.TestCase):
             result = ing.check_loopback_request({"Host": host}, port=8765)
             self.assertTrue(result.ok, (host, result))
             self.assertEqual(result.status, 200)
+
+    def test_http_message_headers_de_basehttprequesthandler(self):
+        headers = Message()
+        headers["Host"] = "127.0.0.1:8765"
+        headers["Origin"] = "http://127.0.0.1:8765"
+        self.assertTrue(ing.check_loopback_request(headers, port=8765).ok)
+        headers["x-bt-panel-token"] = "tok"
+        self.assertTrue(ing.check_token(headers, "tok").ok)
 
     def test_host_ausente_e_invalido(self):
         missing = ing.check_loopback_request({}, port=8765)
